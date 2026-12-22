@@ -140,6 +140,30 @@ std::string SymbolOf(DWORD64 address) {
 std::string Chain(const CONTEXT& start, int frames = 6, bool rva = false) {
   std::lock_guard dbghelp(DbgHelpMutex());
   CONTEXT c = start;
+#if defined(_M_ARM64) || defined(__aarch64__)
+  std::string out;
+  for (int i = 0; i < frames; ++i) {
+    DWORD64 image = 0;
+    PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Pc, &image, nullptr);
+    if (!fn) {  // leaf: the return address is in LR
+      c.Pc = c.Lr;
+    } else {
+      void* handler_data = nullptr;
+      DWORD64 frame = 0;
+      RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Pc, fn, &c, &handler_data, &frame, nullptr);
+    }
+    if (!c.Pc) break;
+    std::string name = SymbolOf(c.Pc);
+    if (const size_t plus = name.find('+'); plus != std::string::npos) name.resize(plus);
+    if (name.rfind("__imp__", 0) == 0) name = name.substr(7);
+    if (rva) {
+      const auto exe = reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr));
+      if (c.Pc > exe) name += "@" + std::to_string(c.Pc - exe);
+    }
+    out += (out.empty() ? "" : " <- ") + name;
+  }
+  return out;
+#else
   STACKFRAME64 f{};
   f.AddrPC.Offset = c.Rip;
   f.AddrPC.Mode = AddrModeFlat;
@@ -162,9 +186,15 @@ std::string Chain(const CONTEXT& start, int frames = 6, bool rva = false) {
     out += (out.empty() ? "" : " <- ") + name;
   }
   return out;
+#endif
 }
 
 LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+  // Hardware watchpoints (DR0-DR7) are x64-only; Arm() is a no-op on ARM64.
+  (void)info;
+  return EXCEPTION_CONTINUE_SEARCH;
+#else
   if (info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
   CONTEXT* c = info->ContextRecord;
   const DWORD64 hit = c->Dr6 & 0xF;
@@ -192,6 +222,7 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
     REXLOG_INFO("[watch] {:08X} <- {} by {}", g_watches[i].guest, value, Chain(*c));
   }
   return EXCEPTION_CONTINUE_EXECUTION;
+#endif
 }
 
 LONG CALLBACK OnAccessViolation(EXCEPTION_POINTERS* info) {
@@ -207,9 +238,14 @@ LONG CALLBACK OnAccessViolation(EXCEPTION_POINTERS* info) {
     const auto* r = info->ExceptionRecord;
     SYSTEMTIME t;
     GetLocalTime(&t);
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const DWORD64 fault_pc = info->ContextRecord->Pc;
+#else
+    const DWORD64 fault_pc = info->ContextRecord->Rip;
+#endif
     std::fprintf(f, "%02d:%02d:%02d.%03d t%lu access violation (%s %016llX) in %s\n  %s\n  exe offsets: %s\n", t.wHour,
                  t.wMinute, t.wSecond, t.wMilliseconds, GetCurrentThreadId(), r->ExceptionInformation[0] ? "write" : "read",
-                 (unsigned long long)r->ExceptionInformation[1], SymbolOf(info->ContextRecord->Rip).c_str(), chain.c_str(),
+                 (unsigned long long)r->ExceptionInformation[1], SymbolOf(fault_pc).c_str(), chain.c_str(),
                  offsets.c_str());
     std::fclose(f);
   }
@@ -217,6 +253,9 @@ LONG CALLBACK OnAccessViolation(EXCEPTION_POINTERS* info) {
 }
 
 void Arm(DWORD tid) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+  (void)tid;
+#else
   HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, tid);
   if (!t) return;
   if (SuspendThread(t) != DWORD(-1)) {
@@ -237,12 +276,27 @@ void Arm(DWORD tid) {
     ResumeThread(t);
   }
   CloseHandle(t);
+#endif
 }
 
 // The return addresses on a paused thread's stack (RtlVirtualUnwind: no locks or
 // allocation, so the paused thread may hold any of them).
 int Unwind(CONTEXT c, DWORD64* out, int max) {
   int n = 0;
+#if defined(_M_ARM64) || defined(__aarch64__)
+  while (n < max && c.Pc) {
+    out[n++] = c.Pc;
+    DWORD64 image = 0;
+    PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Pc, &image, nullptr);
+    if (!fn) {  // leaf: the return address is in LR
+      c.Pc = c.Lr;
+      continue;
+    }
+    void* handler_data = nullptr;
+    DWORD64 frame = 0;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Pc, fn, &c, &handler_data, &frame, nullptr);
+  }
+#else
   while (n < max && c.Rip) {
     out[n++] = c.Rip;
     DWORD64 image = 0;
@@ -256,6 +310,7 @@ int Unwind(CONTEXT c, DWORD64* out, int max) {
     DWORD64 frame = 0;
     RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, fn, &c, &handler_data, &frame, nullptr);
   }
+#endif
   return n;
 }
 

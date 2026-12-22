@@ -95,15 +95,26 @@ int Unwind(HANDLE thread, CONTEXT ctx, const uint8_t* copy, uint64_t orig_lo, ui
   g_copy_lo = orig_lo;
   g_copy_hi = orig_hi;
   STACKFRAME64 sf{};
+#if defined(_M_ARM64) || defined(__aarch64__)
+  sf.AddrPC.Offset = ctx.Pc;
+  sf.AddrPC.Mode = AddrModeFlat;
+  sf.AddrStack.Offset = ctx.Sp;
+  sf.AddrStack.Mode = AddrModeFlat;
+  sf.AddrFrame.Offset = ctx.Fp;
+  sf.AddrFrame.Mode = AddrModeFlat;
+  const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+#else
   sf.AddrPC.Offset = ctx.Rip;
   sf.AddrPC.Mode = AddrModeFlat;
   sf.AddrStack.Offset = ctx.Rsp;
   sf.AddrStack.Mode = AddrModeFlat;
   sf.AddrFrame.Offset = ctx.Rbp;
   sf.AddrFrame.Mode = AddrModeFlat;
+  const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+#endif
   int n = 0;
   while (n < kMaxFrames &&
-         StackWalk64(IMAGE_FILE_MACHINE_AMD64, GetCurrentProcess(), thread, &sf, &ctx,
+         StackWalk64(machine, GetCurrentProcess(), thread, &sf, &ctx,
                      ReadSampleMemory, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
     if (!sf.AddrPC.Offset) break;
     frames[n++] = sf.AddrPC.Offset;
@@ -243,6 +254,28 @@ void Run(double delay_s, double seconds) {
       if (SuspendThread(it->second) == DWORD(-1)) continue;
       const BOOL ok = GetThreadContext(it->second, &ctx);
       // Paused: only plain memory copies here, no locks or allocation.
+#if defined(_M_ARM64) || defined(__aarch64__)
+      if (ok && t.want_stacks && t.stack_hi && ctx.Sp >= t.stack_lo && ctx.Sp < t.stack_hi) {
+        copied = size_t(std::min<uint64_t>(kStackCopyBytes, t.stack_hi - ctx.Sp));
+        std::memcpy(stack_copy.data(), reinterpret_cast<const void*>(ctx.Sp), copied);
+      }
+      ResumeThread(it->second);
+      if (!ok) continue;
+      if (!t.stack_hi) {
+        // First sample of this thread: find its committed stack region. Done
+        // after resuming; the next sample uses it.
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<void*>(ctx.Sp), &mbi, sizeof(mbi))) {
+          t.stack_lo = uint64_t(mbi.BaseAddress);
+          t.stack_hi = uint64_t(mbi.BaseAddress) + mbi.RegionSize;
+        }
+      }
+      if (copied) {
+        nframes = Unwind(it->second, ctx, stack_copy.data(), ctx.Sp, ctx.Sp + copied, frames);
+      }
+      ++t.samples;
+      ++t.rips[ctx.Pc];
+#else
       if (ok && t.want_stacks && t.stack_hi && ctx.Rsp >= t.stack_lo && ctx.Rsp < t.stack_hi) {
         copied = size_t(std::min<uint64_t>(kStackCopyBytes, t.stack_hi - ctx.Rsp));
         std::memcpy(stack_copy.data(), reinterpret_cast<const void*>(ctx.Rsp), copied);
@@ -263,6 +296,7 @@ void Run(double delay_s, double seconds) {
       }
       ++t.samples;
       ++t.rips[ctx.Rip];
+#endif
       if (nframes) t.stacks.insert(t.stacks.end(), frames, frames + kMaxFrames);
     }
     ++ticks;

@@ -555,7 +555,11 @@ static LONG CALLBACK Vp6TrapHandler(PEXCEPTION_POINTERS xp) {
   for (int i = 0; i < g_trap_page_count; ++i) {
     VirtualProtect(g_trap_pages[i], 4096, PAGE_READWRITE, &old);
   }
+#if defined(_M_ARM64) || defined(__aarch64__)
+  void* rip = (void*)xp->ContextRecord->Pc;
+#else
   void* rip = (void*)xp->ContextRecord->Rip;
+#endif
   void* mod = nullptr;
   RtlPcToFileHeader(rip, &mod);
   // Guest-side context of the faulting thread: lr = guest caller of the

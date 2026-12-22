@@ -192,11 +192,20 @@ void AddThreadName() {
 }
 
 void AddRegisters(const CONTEXT& c) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+  Add("registers (ARM64):\n");
+  for (int i = 0; i < 29; i += 2)
+    Add("  x%-2d %016llX x%-2d %016llX\n", i, (unsigned long long)c.X[i], i + 1, (unsigned long long)c.X[i + 1]);
+  Add("  fp  %016llX lr  %016llX sp  %016llX pc  %016llX\n  cpsr %08lX\n  guest base %016llX\n",
+      (unsigned long long)c.Fp, (unsigned long long)c.Lr, (unsigned long long)c.Sp, (unsigned long long)c.Pc,
+      (unsigned long)c.Cpsr, (unsigned long long)uintptr_t(g_guest_base));
+#else
   Add("registers:\n  rax %016llX rbx %016llX rcx %016llX rdx %016llX\n  rsi %016llX rdi %016llX rbp %016llX rsp %016llX\n"
       "  r8  %016llX r9  %016llX r10 %016llX r11 %016llX\n  r12 %016llX r13 %016llX r14 %016llX r15 %016llX\n"
       "  guest base %016llX\n",
       c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi, c.Rbp, c.Rsp, c.R8, c.R9, c.R10, c.R11, c.R12, c.R13, c.R14, c.R15,
       (unsigned long long)uintptr_t(g_guest_base));
+#endif
 }
 
 // The host call stack from `start` (RtlVirtualUnwind: .pdata only, no debug info needed).
@@ -204,6 +213,23 @@ void AddStack(CONTEXT c) {
   ULONG_PTR low = 0, high = 0;
   GetCurrentThreadStackLimits(&low, &high);
   Add("stack:\n");
+#if defined(_M_ARM64) || defined(__aarch64__)
+  for (int i = 0; i < 64 && c.Pc; ++i) {
+    Add("  #%02d ", i);
+    AddWhere(uintptr_t(c.Pc));
+    Add("\n");
+    if (c.Sp < low || c.Sp >= high) break;
+    DWORD64 image = 0;
+    PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Pc, &image, nullptr);
+    if (!fn) {  // leaf: the return address is in LR
+      c.Pc = c.Lr;
+      continue;
+    }
+    void* handler_data = nullptr;
+    DWORD64 frame = 0;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Pc, fn, &c, &handler_data, &frame, nullptr);
+  }
+#else
   for (int i = 0; i < 64 && c.Rip; ++i) {
     Add("  #%02d ", i);
     AddWhere(uintptr_t(c.Rip));
@@ -220,6 +246,7 @@ void AddStack(CONTEXT c) {
     DWORD64 frame = 0;
     RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, fn, &c, &handler_data, &frame, nullptr);
   }
+#endif
 }
 
 void FlushLog() {

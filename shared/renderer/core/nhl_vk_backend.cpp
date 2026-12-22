@@ -138,6 +138,45 @@ uint32_t PresentAhead() {
   }();
   return ahead;
 }
+
+// NHL_PERF_TRACE=1: once a second, how long the game waits for the presenter
+// and how often it hits the 50 ms timeout. Off by default.
+struct PresenterWaitTrace {
+  bool init = false;
+  bool enabled = false;
+  uint64_t waits = 0;
+  uint64_t presenting_waits = 0;
+  uint64_t timeouts = 0;
+  double total_ms = 0.0;
+  double max_ms = 0.0;
+  int64_t window_start_ns = 0;
+  void Init() {
+    if (init) return;
+    init = true;
+    const char* v = std::getenv("NHL_PERF_TRACE");
+    enabled = v && *v && *v != '0';
+    window_start_ns = SteadyNowNs();
+  }
+  void Add(double ms, bool presenting, int64_t now_ns) {
+    if (!enabled) return;
+    ++waits;
+    if (presenting) ++presenting_waits;
+    if (ms >= 49.0) ++timeouts;
+    total_ms += ms;
+    if (ms > max_ms) max_ms = ms;
+    if (now_ns - window_start_ns >= 1'000'000'000LL) {
+      REXLOG_INFO("[nhl-wait] n={} presenting={} avg_ms={:.2f} max_ms={:.1f} timeouts={}", waits,
+                  presenting_waits, total_ms / double(waits), max_ms, timeouts);
+      waits = presenting_waits = timeouts = 0;
+      total_ms = max_ms = 0.0;
+      window_start_ns = now_ns;
+    }
+  }
+};
+PresenterWaitTrace& presenter_wait_trace() {
+  static PresenterWaitTrace t;
+  return t;
+}
 }  // namespace
 
 void NotePresentedSwap(uint64_t swap) {
@@ -152,12 +191,15 @@ void NotePresentedSwap(uint64_t swap) {
 }
 
 void WaitForPresenter(uint64_t swap) {
+  PresenterWaitTrace& trace = presenter_wait_trace();
+  trace.Init();
   const uint32_t ahead = PresentAhead();
   // Not presenting (not yet, minimized, hidden, or presents stalled): wait for
   // a present for at most one 60 Hz frame instead of letting the game run
   // free. Running free floods the GPU, which stalls presents further.
   const int64_t last = g_last_present_ns.load(std::memory_order_relaxed);
   const bool presenting = last && SteadyNowNs() - last <= 250'000'000;
+  const int64_t wait_start_ns = trace.enabled ? SteadyNowNs() : 0;
   std::unique_lock<std::mutex> lock(g_present_mutex);
   g_present_cv.wait_for(lock, std::chrono::milliseconds(presenting ? 50 : 16), [&] {
     // Shown frames jump to the newest swap, so "ahead" counts swaps that were
@@ -166,6 +208,10 @@ void WaitForPresenter(uint64_t swap) {
     // takes GPU time from the frames that are shown.
     return swap < g_presented_swap.load(std::memory_order_relaxed) + ahead;
   });
+  if (trace.enabled) {
+    const int64_t wait_end_ns = SteadyNowNs();
+    trace.Add(double(wait_end_ns - wait_start_ns) / 1e6, presenting, wait_end_ns);
+  }
 }
 
 void PublishVkPerf(const NhlVkPerfSnapshot& snapshot) {

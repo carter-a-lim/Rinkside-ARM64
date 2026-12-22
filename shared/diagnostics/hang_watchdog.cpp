@@ -117,6 +117,24 @@ int Unwind(CONTEXT c, const uint8_t* copy, uint64_t orig_lo, size_t size, uint64
   const uint64_t copy_lo = uint64_t(copy), orig_hi = orig_lo + size;
   int n = 0;
   __try {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    ToCopy(c.Sp, orig_lo, orig_hi, copy_lo);
+    ToCopy(c.Fp, orig_lo, orig_hi, copy_lo);
+    while (n < kMaxFrames && c.Pc) {
+      out[n++] = c.Pc;
+      if (c.Sp < copy_lo || c.Sp + 8 > copy_lo + size) break;
+      DWORD64 image = 0;
+      const PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Pc, &image, nullptr);
+      if (!fn) {  // leaf: the return address is in LR
+        c.Pc = c.Lr;
+        continue;
+      }
+      void* handler_data = nullptr;
+      DWORD64 frame = 0;
+      RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Pc, fn, &c, &handler_data, &frame, nullptr);
+      ToCopy(c.Fp, orig_lo, orig_hi, copy_lo);  // a frame pointer restored from the copy points into the original stack
+    }
+#else
     ToCopy(c.Rsp, orig_lo, orig_hi, copy_lo);
     ToCopy(c.Rbp, orig_lo, orig_hi, copy_lo);
     while (n < kMaxFrames && c.Rip) {
@@ -134,6 +152,7 @@ int Unwind(CONTEXT c, const uint8_t* copy, uint64_t orig_lo, size_t size, uint64
       RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, fn, &c, &handler_data, &frame, nullptr);
       ToCopy(c.Rbp, orig_lo, orig_hi, copy_lo);  // a frame pointer restored from the copy points into the original stack
     }
+#endif
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
   return n;
@@ -175,6 +194,20 @@ std::vector<ThreadDump> DumpThreads() {
     if (SuspendThread(h) == DWORD(-1)) continue;
     const BOOL ok = GetThreadContext(h, &c);
     // Paused: only a plain copy here, no locks or allocation.
+#if defined(_M_ARM64) || defined(__aarch64__)
+    if (ok && bounds && c.Sp >= low && c.Sp < high) {
+      copied = size_t(std::min<uint64_t>(kStackCopyBytes, high - c.Sp));
+      std::memcpy(copy.data(), reinterpret_cast<const void*>(c.Sp), copied);
+    }
+    ResumeThread(h);
+    if (!ok) continue;
+    if (copied)
+      d.frames = Unwind(c, copy.data(), c.Sp, copied, d.pc);
+    else {
+      d.pc[0] = c.Pc;
+      d.frames = 1;
+    }
+#else
     if (ok && bounds && c.Rsp >= low && c.Rsp < high) {
       copied = size_t(std::min<uint64_t>(kStackCopyBytes, high - c.Rsp));
       std::memcpy(copy.data(), reinterpret_cast<const void*>(c.Rsp), copied);
@@ -187,6 +220,7 @@ std::vector<ThreadDump> DumpThreads() {
       d.pc[0] = c.Rip;
       d.frames = 1;
     }
+#endif
   }
   for (auto& [tid, h] : threads) CloseHandle(h);
   return out;
