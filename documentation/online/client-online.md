@@ -333,9 +333,9 @@ These run in the front end and the pre-game setup; the ones marked sim-relevant 
 
 | Function | What it is | What the hook changes | Sim relevance |
 |---|---|---|---|
-| `sub_82F999C8` | card record: custom subtype (+672) | when the game's value is 0, derives the kind from DBID (+616): logo 6000000-6099999 -> 1, arena 6200000-6299999 -> 4, home jersey 6300000-6399999 -> 2, away 6400000-6499999 -> 3, a team's other jersey 6500000 + number * 1000 + team -> 2, + 50000 -> 3 (without kind 4 an arena card was a blank jersey card and could stop the pack reveal) | UI |
-| `sub_82F999D0` | card record: asset (+680) | logo -> team (+676); arena -> DBID - 6200000 (its `cards_stadium_<n>` picture); jersey -> byte at card+88 | UI |
-| `sub_82FE5670` | describes a card for My Collection | sets ASSET_ID string (logo team id, or jersey picture name via `sub_82F720E0`; an other jersey's team is DBID % 1000) | UI |
+| `sub_82F999C8` | card record: custom subtype (+672) | when the game's value is 0, derives the kind from DBID (+616): logo 6000000-6099999 -> 1, home jersey 6300000-6399999 -> 2, away 6400000-6499999 -> 3 (kind 4, arena, is not derived) | UI |
+| `sub_82F999D0` | card record: asset (+680) | logo -> team (+676); jersey -> byte at card+88 | UI |
+| `sub_82FE5670` | describes a card for My Collection | sets ASSET_ID string (logo team id, or jersey picture name via `sub_82F720E0`) | UI |
 | `sub_826F2770` | ION_Uniform.GetIDs(team, filter, column, order) | a HUT club (team >= 100000) lists its kits' NHL jerseys (`ClubJerseys`) | UI, but decides the uniforms played in (both consoles read kits from the server) |
 | `sub_826F0128` | ION_GameSetup.GetUniform(side) | maps a club kit to its NHL jersey (`KitJersey`) | same |
 | `sub_82F7A7E8` | hands out a club's stadium + share for a game | online: local club's share is rounded the way the sender (`sub_82F7B0E0`) truncates it (`int(share*100)*0.01`) so both consoles agree | sim (pre-game inputs) |
@@ -343,9 +343,6 @@ These run in the front end and the pre-game setup; the ones marked sim-relevant 
 | `sub_82FCF050` (`hut_goalie.cpp`) | rolls "backup goalie starts" (manager +6816) | forces the byte to 0 so the club's starter starts | pre-game; both copies run it |
 | `sub_82F82668` (`hut_boosts.cpp`) | HUT team builder: 20 squad entries of 120 bytes (+0 player id, +16 position, +52 five u32 category boosts = the card's boosted category minus its base, i.e. its training TRNG at card record +768+c; +72 one signed boost byte per rating, from card +97, added to the roster rating capped at 99) | adds each category boost to that category's ratings (skater slots alphabetical: 1 acceleration .. 25 wrist power; goalie 1 aggression .. 19 vision; groups as tools/content/hut_cards.py) before the game adds +72; the game itself never did, so training and the coach changed only the card | sim (both copies build both clubs from the same card data) |
 | `sub_82FA53A8` (`hut_favorite.cpp`) | HUT createPack RPC stub (CardHouse 401), request in r5: +0x10 PTYP, +0x14 DCID | DCID 0 becomes `0x7F000000 \| favourite team` (profile byte setting 28 at `*0x83BD3074 + 0x7D0`, or Seattle/Vegas from `schedule::ExtraFavorite`), so the server gives a new club that team's logo and jerseys | UI thread, no sim effect |
-| `sub_82FEB640` (`hut_coins.cpp`) | getConfig's award table (CFGL 27-50 through `sub_82FEAA28`; config object `vcall(vcall(u32[0x83BFDB70], 4), 488)`, slot i at +8i) | also reads CFGL slot 1, the online percent (servers send `Values[1]`, 200; 0 or none: 100) | UI |
-| `sub_82FA7F80` (`hut_coins.cpp`) | HUT matchRegisterStart RPC stub (CardHouse 1000), at each HUT game's start | latches online = the Blaze game's `OSDK_gameMode` is 6 (`OnlineGameMode`); logs `[hut-coins] HUT game start: online` | UI |
-| `sub_82FDFC50` (`hut_coins.cpp`) | an award's rate (r5 0) or cap (r5 1), award r4 0..11, from the table at manager +0x20000-3060 | an online game's rates x the percent: every Game Awards line, the total and the playGame CRED are the online amount (servers pay it as sent) | UI; the coins paid |
 | `sub_82F74128` (`hut_store.cpp`) | does the Marketplace offer for pack type exist | returns 0 so packs are coin-only | UI |
 
 Club ids: 130000 local user's club, 140000 single-player opponent, 130001 the online opponent (`online/client/hut/online_lineup.cpp` comments).

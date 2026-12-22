@@ -78,7 +78,6 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | The Rust harnesses on Linux | Docker commands in section 10, "The Rust harnesses on Linux (Docker)"; results and glibc in [../servers/rust-linux.md](../servers/rust-linux.md) |
 | Blue/green deploy script tests in containers | `tools/deploy/test/slots.sh`, `tools/deploy/test/staging.sh` |
 | Blaze handlers over the real protocol: before sign-in, signed in, connection dropped mid-command; HUT viewCards list kinds; no handler exception in the server log | `tools/tests/test_blaze_protocol.ps1`, `tools/tests/test_blaze_protocol_client.cs` (throwaway database on the portable PostgreSQL, port 16867; artifacts in `out/blaze-protocol-<time>`) |
-| Hockey Ultimate Team's menus in the game: hub (no Team of the Week item), Stats > Leaderboards and Challenge Team on a row, Friends Records, Player Statistics, Team Overview; fails on a refused or unknown CardHouse/Stats request or a missing screen (on a running rig: `online_test.ps1 -Keep`, `online_local.ps1 -DevPad`, a club made) | `tools/e2e/hut_menus_e2e.ps1` (artifact `out/hut-menus/<date>/`: a screenshot a step, `sheet.png`, `report.md`) |
 | Blue/green slots on this PC (processes, no Docker) | `tools/tests/test_slot_processes.ps1`, `tools/tests/test_slot_client.cs`, `tools/tests/test_slot_matchserver.py` |
 | CI definitions | `.github/workflows/ci.yml`, `ci-linux.yml` |
 | Test-only environment switches | section "NHL_* test switches" below |

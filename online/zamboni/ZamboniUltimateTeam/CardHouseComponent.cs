@@ -18,32 +18,18 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
         var gamerInfo = await HutManager.GetGamerInfo(userId);
         if (gamerInfo == null) return new LoginResponse();
-        // The day's first login pays its daily reward; DLRW, the streak's day, has the hub show it.
-        // A failed claim leaves the login as it was (nothing paid; the next login tries again).
-        ushort dailyDay = 0;
-        try
-        {
-            dailyDay = (ushort)await HutDailyReward.Claim(userId);
-        }
-        catch (Exception e)
-        {
-            Logger.Warn(e, $"HUT: {userId} daily reward");
-        }
         return new LoginResponse
         {
-            mDailyRewardDay = dailyDay,
             mTeamAbbreviation = gamerInfo.Value.mTeamAbbreviation,
             mBonusAwarded = 0,
             mCVER = new List<int>
             {
                 1, 2, 3
             },
-            // Coins and record as an offline opponent: with coins there the hub says "Your team has earned
-            // you N Coins for being an opponent in the EAUHL 24/7", and no such coins are paid.
-            mDRRC = 0,
-            mDRRL = 0,
-            mDRRO = 0,
-            mDRRW = 0,
+            mDRRC = 1,
+            mDRRL = 1,
+            mDRRO = 1,
+            mDRRW = 1,
             mTeamName = gamerInfo.Value.mTeamName,
             mRewardType = 0,
             mRewardValue = 0,
@@ -192,7 +178,6 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
         return new DeckInfoResponse
         {
-            mAuctionHistory = request.mAuctionHistory ? await Prices(escrowList.Concat(unassignedList)) : new List<AHCardData>(),
             mDuplicateEscrowCardIdPairList = await HutManager.FindDuplicates(userId, escrowList),
             mDuplicateUnassignedCardIdPairList = await HutManager.FindDuplicates(userId, unassignedList),
             mEscrowCardDataList = escrowList,
@@ -211,65 +196,6 @@ public class CardHouseComponent : CardHouseComponentBase.Server
         {
             mConfigList = UltimateTeam.HutConfig.ClientConfig()
         };
-    }
-
-    // Tournaments (HutTournamentRuns): one category of 12 cups from tournaments.yml.
-    public override Task<TrnmntCategoriesResponse> TrnmntCategoriesAsync(TrnmntCategoriesRequest request, BlazeRpcContext context)
-    {
-        return Task.FromResult(new TrnmntCategoriesResponse
-        {
-            mCategories = [new TrnmtCategory { mId = 1, mName = HutTournamentRuns.CategoryName, mDescription = HutTournamentRuns.CategoryDescription }]
-        });
-    }
-
-    // The cups won (distinct trophies of tournaments.yml) open the next ones (TrophiesRequiredToEnter).
-    private static async Task<List<int>> TrophiesWon(long userId)
-    {
-        var won = new List<int>();
-        foreach (var t in UltimateTeam.TournamentConfig.Tournaments)
-            if ((await HutManager.GetCard((uint)t.TrophyCardDbId, userId)).Card.mCardId != 0) won.Add(t.TrophyCardDbId);
-        return won;
-    }
-
-    public override async Task<TrnmntsListResponse> TrnmntsListAsync(TrnmntsListRequest request, BlazeRpcContext context)
-    {
-        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
-        var won = await TrophiesWon(userId);
-        var all = UltimateTeam.TournamentConfig.Tournaments;
-        var size = (int)Math.Clamp(request.mNumTournaments, 1u, 50u);
-        var items = all.Skip((int)request.mPage * size).Take(size).Select(t => new TrnmtsInfo
-        {
-            mTournamentId = (uint)t.TournamentId, mName = HutTournamentRuns.Name(t.TournamentId), mCategory = 1,
-            mPrize = (uint)Math.Max(0, t.Prize), mAiGroup = (uint)t.AiGroup, mDifficulty = (uint)t.Difficulty,
-            mTGT = 1, mNumGames = 4, mPeriodLength = 4, mDate = (int)UltimateTeam.TimeNowSeconds(),
-            mLocked = won.Count < t.TrophiesRequiredToEnter, mWon = won.Contains(t.TrophyCardDbId),
-            mImage = "", mParams = new List<TrnmtsParam>(), mBonuses = HutTournamentRuns.Bonuses((uint)t.TournamentId),
-        }).ToList();
-        return new TrnmntsListResponse { mTournaments = items, mTotal = (uint)all.Count };
-    }
-
-    public override async Task<TrnmntEnterResponse> TrnmntEnterAsync(TrnmntEnterRequest request, BlazeRpcContext context)
-    {
-        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
-        if (UltimateTeam.TournamentConfig.Tournaments.All(t => t.TournamentId != request.mTournamentId))
-            throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
-        var run = await HutTournamentRuns.Enter(userId, (int)request.mTournamentId);
-        return new TrnmntEnterResponse { mGames = HutTournamentRuns.Games(run), mStage = HutTournamentRuns.Progress(run) };
-    }
-
-    // The last eligibility check per club (tournament, time): Play Next Match checks before it
-    // matchmakes, so the next game started is that tournament's (the game sends its TID with a win only).
-    private static readonly ConcurrentDictionary<long, (int Tid, uint At)> _trnChecked = new();
-    private static readonly ConcurrentDictionary<long, int> _trnGame = new();
-
-    public override async Task<TrnmntEligibilityResponse> TrnmntEligibilityAsync(TrnmntEligibilityRequest request, BlazeRpcContext context)
-    {
-        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
-        var t = UltimateTeam.TournamentConfig.Tournaments.FirstOrDefault(x => x.TournamentId == request.mTournamentId)
-                ?? throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
-        var eligible = (await TrophiesWon(userId)).Count >= t.TrophiesRequiredToEnter;
-        if (eligible) _trnChecked[userId] = (t.TournamentId, UltimateTeam.TimeNowSeconds());
-        return new TrnmntEligibilityResponse { mEligible = eligible, mTournamentId = request.mTournamentId };
     }
 
     // No live tournaments run: none to come (the hub waits on this list).
@@ -445,14 +371,9 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
         return new ViewCardsResponse
         {
-            mCardDataList = cardDataList,
-            mAuctionHistory = request.mAuctionHistory ? await Prices(cardDataList) : new List<AHCardData>()
+            mCardDataList = cardDataList
         };
     }
-
-    // The Auction Assistant's prices (AHST) of cards a reply shows.
-    private static Task<List<AHCardData>> Prices(IEnumerable<CardData> cards) =>
-        HutTradeManager.AuctionHistory(cards.Where(c => c.mCardDbId != 0).Select(c => (int)c.mCardDbId).Distinct().ToList());
 
     public override async Task<SquadSaveResponse> SquadSaveAsync(SquadSaveRequest request, BlazeRpcContext context)
     {
@@ -846,11 +767,7 @@ public class CardHouseComponent : CardHouseComponentBase.Server
             });
         }
 
-        // AHSD asks for the Auction Assistant's prices of the card VALU names (its DBID).
-        var history = request.mAuctionHistory
-            ? await HutTradeManager.AuctionHistory(new[] { request.mValue })
-            : new List<AHCardData>();
-        return new StickerBookStats2Response { mStats = stats, mTotals = new List<StickerBookStatTotals>(), mAuctionHistory = history };
+        return new StickerBookStats2Response { mStats = stats, mTotals = new List<StickerBookStatTotals>() };
     }
 
 
@@ -862,10 +779,7 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
         return new StickerBookSearchResponse
         {
-            mSearchResults = cardDatas,
-            mAuctionHistory = request.mAuctionHistory
-                ? await HutTradeManager.AuctionHistory(cardDatas.Select(c => (int)c.mCardDbId).Distinct().ToList())
-                : new List<AHCardData>(),
+            mSearchResults = cardDatas
         };
     }
 
@@ -1210,30 +1124,6 @@ public class CardHouseComponent : CardHouseComponentBase.Server
         return Task.FromResult(new GetGameRewardsResponse { mGameId = request.mGameId });
     }
 
-    // playedGameReward (306): sent after a single player game's playGame ENDING (seen after a Team
-    // of the Week challenge). The game's coins are paid at ENDING, so no extra reward: an empty
-    // answer. Unanswered it was an ERR_COMMAND_NOT_FOUND on the way out of the game.
-    public override Task<PlayedGameRewardResponse> PlayedGameRewardAsync(PlayedGameRewardRequest request, BlazeRpcContext context)
-    {
-        return Task.FromResult(new PlayedGameRewardResponse());
-    }
-
-    // The HUT REWARDS popup's 7 days, each its coins (HutDailyReward; login pays them).
-    public override Task<GetDailyRewardsInfoResponse> GetDailyRewardsInfoAsync(GetDailyRewardsInfoRequest request, BlazeRpcContext context)
-    {
-        return Task.FromResult(new GetDailyRewardsInfoResponse
-        {
-            mRewards = HutDailyReward.Coins.Select(n => (ushort)n).ToList()
-        });
-    }
-
-    // Extras > Returning User Reward sends it after getPersistenceInfo (no earlier HUT here, so
-    // no reward to set). Unanswered it was a "command not found" error.
-    public override Task<SetSpecialRewardResponse> SetSpecialRewardAsync(SetSpecialRewardRequest request, BlazeRpcContext context)
-    {
-        return Task.FromResult(new SetSpecialRewardResponse());
-    }
-
     public override async Task<ChangePlayersResponse> ChangePlayersAsync(ChangePlayersRequest request, BlazeRpcContext context)
     {
         var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
@@ -1328,17 +1218,8 @@ public class CardHouseComponent : CardHouseComponentBase.Server
                 case MatchResult.CARDHOUSE_MATCHRESULT_LOST_CUP: await HutHelper.IncrementGeneralInfo(userId, HutHelper.Outcome.LOSS); break;
             }
 
-            // A tournament game (HutTournamentRuns) moves the club's bracket on and is not a season
-            // game. The game sends its TID with a win only (a loss comes with 0), so the tournament
-            // is the one its start or its eligibility check named.
-            _trnGame.TryRemove(userId, out var startedTid);
-            var trnTid = request.mTournamentId > 0 ? (int)request.mTournamentId : startedTid;
-            var won = request.mMatchResult is MatchResult.CARDHOUSE_MATCHRESULT_WON or MatchResult.CARDHOUSE_MATCHRESULT_WON_CUP;
-            Logger.Info($"HUT: {userId} game ended: result {request.mMatchResult}, tournament {trnTid} (sent {request.mTournamentId})");
-            var trn = trnTid > 0 ? await HutTournamentRuns.Record(userId, trnTid, won, UltimateTeam.TakeGameGoals?.Invoke(userId)) : null;
-
             // A season game counts once, however often its end is reported.
-            if (_seasonGames.TryRemove(userId, out var seasonGame) && seasonGame != 0 && trn == null &&
+            if (_seasonGames.TryRemove(userId, out var seasonGame) && seasonGame != 0 &&
                 !(_lastSeasonGame.TryGetValue(userId, out var last) && last == seasonGame) &&
                 UltimateTeam.SeasonGameFinished != null)
             {
@@ -1352,35 +1233,17 @@ public class CardHouseComponent : CardHouseComponentBase.Server
                 // The Game Awards screen's Total Coins: the client adds up its awards (Completion,
                 // Skill Bonus, Fan Appreciation; HutConfig.Awards) and sends the total, so the club
                 // gets what the screen shows. More than every award at its cap is not the client's.
-                // An online game pays Values[1] % (ZamboniUltimateTeam's online multiplier): the
-                // client scales its award rates by it (getConfig CFGL slot 1, online/client/hut/
-                // hut_coins.cpp), so its CRED is already the online amount, capped at the most times it.
-                var online = _onlineGames.TryRemove(userId, out var isOnline) && isOnline;
-                var max = (long)UltimateTeam.HutConfig.MaxGameCredits();
-                if (online) max = max * UltimateTeam.HutConfig.OnlinePercent() / 100;
-                // A tournament game's awards are its round's multiplier more (TBNS: the client's
-                // "Tournament Bonus" line).
-                if (trn is { } r) max = max * HutTournamentRuns.RoundBonus[Math.Min(r.Stage, 3)] / 100;
-                var credits = (int)Math.Clamp((long)request.mCredits, 0, max);
-                Logger.Info($"HUT: {userId} game awards {request.mCredits} coins, {credits} paid{(online ? " (online)" : "")}");
+                var credits = Math.Clamp(request.mCredits, 0, UltimateTeam.HutConfig.MaxGameCredits());
+                _onlineGames.TryRemove(userId, out _);
+                Logger.Info($"HUT: {userId} game awards {request.mCredits} coins, {credits} paid");
                 await HutHelper.Deposit(userId, credits);
             }
 
             // Only a tournament of tournaments.yml gives a trophy (an id the client makes up does not).
-            // The cup: the client's WON_CUP, or the final of the club's run won. It pays the
-            // tournament's Coin Bonus (Prize) besides its trophy, for a game long enough to pay.
-            var tournament = UltimateTeam.TournamentConfig.Tournaments.FirstOrDefault(t => t.TournamentId == trnTid);
-            var cup = request.mMatchResult == MatchResult.CARDHOUSE_MATCHRESULT_WON_CUP || trn is { Cup: true };
-            if (tournament != null && cup && !UltimateTeam.Sandbox && UltimateTeam.TimeNowSeconds() >= startedTimeStamp + 240)
+            var tournament = UltimateTeam.TournamentConfig.Tournaments
+                .FirstOrDefault(t => t.TournamentId == request.mTournamentId);
+            if (tournament != null && request.mMatchResult == MatchResult.CARDHOUSE_MATCHRESULT_WON_CUP)
             {
-                Logger.Info($"HUT: {userId} won tournament {trnTid}: {tournament.Prize} coins");
-                await HutHelper.Deposit(userId, tournament.Prize);
-            }
-            if (tournament != null && cup)
-            {
-                // The hub's "Tournament Wins" is club stat 11.
-                await HutManager.IncrementStat(userId, HutHelper.TournamentWinsStat);
-                await HutManager.IncrementVersionInfo(userId, HutManager.VersionType.General);
                 // Looked up by the id it is made with, so a second cup adds to the first.
                 var trophyDbId = (uint)tournament.TrophyCardDbId;
                 var card = await HutManager.GetCard(trophyDbId, userId);
@@ -1402,13 +1265,6 @@ public class CardHouseComponent : CardHouseComponentBase.Server
         {
             _userIdStartedTimeStampMap[userId] = UltimateTeam.TimeNowSeconds();
             _gameCards[userId] = request.mGameCards ?? new List<long>();
-            // A tournament game: named by the start, or else by an eligibility check (trnmnt 908) in
-            // the last 15 minutes before an online game. Taken either way.
-            var isChecked = _trnChecked.TryRemove(userId, out var check) && UltimateTeam.TimeNowSeconds() < check.At + 900;
-            var tid = request.mTournamentId > 0 ? (int)request.mTournamentId
-                : isChecked && _onlineGames.TryGetValue(userId, out var onl) && onl ? check.Tid : 0;
-            if (tid > 0) _trnGame[userId] = tid; else _trnGame.TryRemove(userId, out _);
-            Logger.Info($"HUT: {userId} game started: tournament {tid} (sent {request.mTournamentId})");
         }
 
         var generalInfo = await HutManager.GetGeneralInfo(userId);
@@ -1443,7 +1299,6 @@ public class CardHouseComponent : CardHouseComponentBase.Server
         return new SquadLoadActiveResponse
         {
             mActiveCards = activeCards,
-            mAuctionHistory = await Prices(activeCards.Concat(activeSquad.mPlayers ?? new List<CardData>())),
             mSquadInfo = activeSquad,
             mTargetUserId = request.mTargetUserId,
         };
@@ -1468,18 +1323,7 @@ public class CardHouseComponent : CardHouseComponentBase.Server
             makeActive = false;
         }
 
-        // Another club with no squad id (Stats > Leaderboards' "play this team", which knows the
-        // row's club alone): its active squad (listed first). Unanswered the game said "This team
-        // does not have a valid roster".
-        var squadId = request.mSquadId;
-        if (!makeActive && squadId < 1)
-        {
-            var list = await HutManager.GetSquadList(userId);
-            if (list.Count == 0) throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
-            squadId = list[0].mSquadId;
-        }
-
-        var squadPromise = await HutManager.GetSquad(userId, squadId, makeActive);
+        var squadPromise = await HutManager.GetSquad(userId, request.mSquadId, makeActive);
         if (squadPromise == null) throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
         // The game shows this as the club's name (single player's opponent, the online lobby):
         // the club's own name, not its squad's ("Squad 1").

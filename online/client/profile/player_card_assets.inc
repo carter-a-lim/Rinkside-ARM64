@@ -7,9 +7,7 @@
 // property (EA's stat ids) finds none of ours. _loadUserAttributes is
 // rewritten in its own body to read the cells by position: gamertag, record
 // W-L, rank "All-Star (#2)", Elo, games played (in the skill row), no DNF
-// row or versus level (Hockey Ultimate Team's board has its columns in the same
-// places, # Team Overall Division PTS W L GP: a season's points, always
-// under 100 where a rating is not, make the Elo row say "Points:"), and the rank badge (artAssets/ranks/<rank>.swf, see
+// row or versus level, and the rank badge (artAssets/ranks/<rank>.swf, see
 // WriteRankIcons) loaded into a clip in the empty bottom right of the card
 // (card coordinates: centred, 302 x 380). Its new strings take
 // the records of trace texts and of the stat-id names only the old body read
@@ -33,8 +31,7 @@ Bytes WithRankCard(const Bytes &original) {
            {0x2A, "ENUM_SKILL"}, {0x2B, "maxLevel_txt"}, {0x2C, "/"}, {0x2D, "MAX_SKILL_VALUE"},
            {0x2F, "gamerTag_txt"}, {0x30, "recordData_txt"}, {0x31, "ENUM_WINS"}, {0x32, "-"},
            {0x33, "ENUM_LOSSES"}, {0x34, "ENUM_OT_LOSSES"}, {0x36, "rankData_txt"},
-           {0x38, "rpointsData_txt"}, {0x39, "ENUM_POINTS"},
-           {0x3A, "skillData_txt"}, {0x3B, "notfinishData_txt"},
+           {0x38, "rpointsData_txt"}, {0x3A, "skillData_txt"}, {0x3B, "notfinishData_txt"},
            {0x3F, "value"}, {0x41, "Shutdown()"}, {0x42, "Shutdown() no more reference"}}) {
     const size_t record = 32 + index * 8;
     const size_t offset = Word(pool, record + 4), length = std::strlen(name);
@@ -75,13 +72,6 @@ Bytes WithRankCard(const Bytes &original) {
   text(0x30), cell(5), a({0xA2, 0x32, 0x47}), cell(6), a({0x47, 0x4F});
   text(0x36), cell(3), a({0xA2, 0x10, 0x47}), cell(0), a({0x47, 0xA2, 0x41, 0x47, 0x4F});
   text(0x1A), a({0xA2, 0x34, 0x4F});
-  {  // if (mData[4].value < 100) its label is "Points:"
-    const unsigned elo = a.Label();
-    cell(4), a({0xB5, 100, 0x48, 0x12});
-    a.Branch(0x9D, elo);
-    text(0x1A), a({0xA2, 0x39, 0x4F});
-    a.Bind(elo);
-  }
   text(0x38), cell(4), a({0x4F});
   text(0x1C), a({0xA2, 0x42, 0x4F});
   text(0x3A), cell(7), a({0x4F});
@@ -115,7 +105,7 @@ Bytes WithRankCard(const Bytes &original) {
   test[4] = 0x17, test[5] = 0x74;
   for (const auto &[index, value] : std::initializer_list<std::pair<unsigned, const char *>>{
            {0x28, "artAssets/ranks/"}, {0x06, ".swf"}, {0x10, " (#"}, {0x41, ")"},
-           {0x34, "Elo Rating:"}, {0x39, "Points:"}, {0x42, "Games Played:"}, {0x29, "createEmptyMovieClip"},
+           {0x34, "Elo Rating:"}, {0x42, "Games Played:"}, {0x29, "createEmptyMovieClip"},
            {0x2B, "loadMovie"}, {0x2C, "mcRankIcon"}, {0x2A, "_x"}, {0x2D, "_y"},
            {0x31, "_xscale"}, {0x33, "_yscale"}}) {
     Store(pool, 32 + index * 8 + 4, uint32_t(pool.size()));

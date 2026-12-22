@@ -246,9 +246,12 @@ fn player_hub_off() -> R<Vec<(Vec<u8>, Vec<u8>)>> {
 }
 
 const FUT_MENU: &str = "fe/ion/game/menus/cards/futmenuitems.big";
-// Hockey Ultimate Team's menu items to drop: Team of the Week (ui_patch.py's DROPPED_FUT_ITEMS).
-// Packs up to 0.33.12 also dropped Trading, Stats and Tournaments, which are back.
-const DROPPED_FUT_ITEMS: [&str; 1] = ["a201a2f5a20675b502435ab0f1"];
+const DROPPED_FUT_ITEMS: [&str; 4] = [
+    "a201a2f5a20675b502435ab0f1",
+    "a201a2f8a2c3aec8afd6b502435ab0f1",
+    "a201a2f9a2c3aec8afdab502435ab0f1",
+    "a201a30100a20675b502435ab0f1",
+];
 
 fn no_op(length: usize) -> R<Vec<u8>> {
     if length < 2 {
@@ -276,7 +279,6 @@ fn drop_menu_items(mut script: Vec<u8>) -> R<(Vec<u8>, usize)> {
 
 const HUT_SELECT_TEAMS: &str = "fe/ion/game/screens/playnow/01_selectteams08.big";
 const HUT_HUB: &str = "fe/ion/game/screens/cards/gamehub.big";
-const HUT_COLLECTION: &str = "fe/ion/game/screens/cards/cardshop/sa1_stickeralbum.big";
 const CLUB_CAMPUS_MENU: &str = "fe/ion/game/screens/online/clubs/clubcampusmenu.big";
 const DROPPED_CLUB_ITEMS: [&str; 2] = ["59a23b3da23cb502a23d3d5aae22af23b22a", "a202a26da226ae27b502435ab901b22a"];
 const CLUB_DROP_IN_NAME: usize = 0x2F;
@@ -894,15 +896,6 @@ fn patch_hut_hub(raw: &[u8]) -> R<Patched> {
     Ok((out, 1, how))
 }
 
-/// My Collection with a PWHL tab: `ids = ION_League.GetIDs(FILTER_SHIPPED)` (no league 16) is followed by
-/// `ids.push(16)` in place of the dead `r4 = undefined` (ui_patch.py HUT_PWHL_TAB).
-fn patch_hut_collection(raw: &[u8]) -> R<Patched> {
-    let pair = (hx("aff5a301d2528700000000000b1776870000000004175987000000000417"), hx("aff5a301d2528700000000000b17b5105ab90bb25f598700000000000417"));
-    let script = replace_each(entry_data(raw, "0")?, &[pair], true, "Hockey Ultimate Team's My Collection league list was not found (unexpected game version?)")?;
-    let (out, how) = replace_entry(raw, "0", &script)?;
-    Ok((out, 1, how))
-}
-
 fn invites_in_ranked(script: Vec<u8>) -> R<Vec<u8>> {
     let pair = (hx("59b901af5fa291527349129d"), hx("59b901af5fa291521774129d"));
     replace_each(script, &[pair], false, "the side select's invite test was not found (unexpected game version?)")
@@ -1212,14 +1205,13 @@ fn replace_entry(raw: &[u8], name: &str, patched: &[u8]) -> R<(Vec<u8>, String)>
 
 type Patch = fn(&[u8]) -> R<Patched>;
 
-const PATCHES: [(&str, Patch, &str); 17] = [
+const PATCHES: [(&str, Patch, &str); 16] = [
     (MATCHMAKING, patch_matchmaking, "Online Versus with Quick Match and Play a Friend only"),
     (ONLINE_HELPERS, patch_online_helpers, "online period lengths with 3 minutes"),
     (MAIN_MENU, patch_main_menu, "main menu Play, Leaderboards, Lobby, Customize, Featured: Online Versus, EASHL, HUT, GM Connected; Play > Online without Arena and Online Team Play"),
-    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week"),
+    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week, Trading, Stats and Tournaments"),
     (HUT_SELECT_TEAMS, patch_hut_select_teams, "Hockey Ultimate Team's Select Jerseys with the jerseys' own names"),
     (HUT_HUB, patch_hut_hub, "Hockey Ultimate Team's hub without the Getting Started overlay"),
-    (HUT_COLLECTION, patch_hut_collection, "Hockey Ultimate Team's My Collection with a PWHL tab"),
     (CLUB_CAMPUS_MENU, patch_club_campus_menu, "EASHL without Around the League and Club Info's Recent Games; Lobby for Drop-In Game"),
     (SIDE_SELECT, patch_side_select, "Team Play / EASHL side select: captains ready their team with 5 seconds left, invites in club rules lobby sessions, a team nobody is on needs no captain, unranked sessions go on to Position Lock, the row a player's cursor leaves is emptied, a player moving onto a side starts at a position he may take, 3 on 3 positions nobody may take are crossed out"),
     (CUSTOM_LIBRARY, patch_custom_library, "Team Play sessions (Drop-In, Club Rules lobby sessions) can start with nobody on a team: players against CPUs; a team nobody is on needs no captain; 3 on 3 sessions offer C, D and one wing"),

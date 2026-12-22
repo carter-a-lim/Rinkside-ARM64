@@ -6,7 +6,6 @@
 #include "offline/mods/mods.h"
 #include <atomic>
 #include <cstdlib>
-#include <iterator>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <string>
@@ -203,45 +202,20 @@ REX_HOOK_RAW(sub_82BDB1B0) {
   }
 }
 
-// ION_Team.GetIDs' list builder: r4 league, r5 filter, r6 sort column, r7 sort order, r8 the list.
 // FILTER_FRANCHISE (14), SORT_NONE (0), NHL league (0). A read-only scan
 // of all 579 game frontend BIGs found this filter only in the favorite picker.
-// Other GetIDs calls and roster lists are untouched, but for the PWHL's league (16): the game's
-// list is not its teams (128 entries that read as Anaheim; Play Now's team select names them
-// itself, tools/content/pwhl_merge.py), so the list becomes its 12 teams (Hockey Ultimate Team's My Collection, tools/content/ui_patch.py
-// HUT_PWHL_TAB, lists their jersey and logo cards).
-constexpr uint32_t kPwhlLeague = 16;
-constexpr uint32_t kPwhlTeams[] = {478, 479, 480, 481, 482, 483, 484, 485, 508, 486, 509, 487};
+// Other GetIDs calls and roster lists are untouched.
 REX_HOOK_RAW(sub_82BD0FE0) {
   favorite_getter_once = false;
   const bool picker = ctx.r4.u32 == 0 && ctx.r5.u32 == 14 && ctx.r6.u32 == 0 &&
                       ctx.r7.u32 == 0 &&
                       nhl::modern::ArtReady(nhl::modern::kSeattle) &&
                       nhl::modern::ArtReady(nhl::modern::kVegas);
-  const bool pwhl = ctx.r4.u32 == kPwhlLeague;
-  const uint32_t filter = ctx.r5.u32;
   const uint32_t previous = favorite_list;
   const int previous_count = favorite_count;
-  favorite_list = picker || pwhl ? ctx.r8.u32 : 0;
+  favorite_list = picker ? ctx.r8.u32 : 0;
   favorite_count = 0;
   __imp__sub_82BD0FE0(ctx, base);
-  if (pwhl) {
-    const int native = favorite_count;
-    rex::CallFrame call(ctx);
-    call.ctx.r1.u32 -= 0x70;
-    call.ctx.r3.u32 = favorite_list;
-    sub_826EB708(call.ctx, base);  // a new list
-    for (uint32_t i = 0; i < std::size(kPwhlTeams); ++i) {
-      call.ctx.r3.u32 = favorite_list;
-      call.ctx.r4.u32 = i;
-      call.ctx.r5.u32 = kPwhlTeams[i];
-      __imp__sub_826EBA18(call.ctx, base);
-    }
-    static std::atomic<bool> said{false};
-    if (!said.exchange(true))
-      REXLOG_INFO("[pwhl] the PWHL's league lists its {} teams (filter {}, the game's list had {})",
-                  std::size(kPwhlTeams), filter, native);
-  }
   if (picker && favorite_count == 30) {
     rex::CallFrame call(ctx);
     call.ctx.r1.u32 -= 0x70;
@@ -257,31 +231,6 @@ REX_HOOK_RAW(sub_82BD0FE0) {
   }
   favorite_list = previous;
   favorite_count = previous_count;
-}
-// The league attribute provider (r4 league, r5 the attributes; ION_League.GetAllAttributes): the game has the
-// CHL's name and logo for league 16, which is the PWHL's (tools/content/pwhl_merge.py). Its own art is
-// leaguelogos*/l16 (the PWHL update's); Play Now's team select names it itself.
-REX_HOOK_RAW(sub_82A70D30) {
-  const bool pwhl = ctx.r4.u32 == kPwhlLeague;
-  const uint32_t output = ctx.r5.u32;
-  __imp__sub_82A70D30(ctx, base);
-  if (!pwhl || !output)
-    return;
-  rex::CallFrame call(ctx);
-  call.ctx.r1.u32 -= 256;
-  REX_STORE_U32(call.ctx.r1.u32, ctx.r1.u32);
-  call.ctx.r3.u32 = output;
-  call.ctx.r4.u32 = 0x8203CE18;  // ASSET_ID
-  call.ctx.r5.u32 = kPwhlLeague;
-  __imp__sub_826EB0E8(call.ctx, base);
-  constexpr char kName[] = "PWHL";
-  const uint32_t name = call.ctx.r1.u32 + 128;
-  for (size_t i = 0; i < sizeof(kName); ++i)
-    REX_STORE_U8(name + uint32_t(i), uint8_t(kName[i]));
-  call.ctx.r3.u32 = output;
-  call.ctx.r4.u32 = 0x8200EDA4;  // NAME
-  call.ctx.r5.u32 = name;
-  __imp__sub_826EB1D8(call.ctx, base);
 }
 REX_HOOK_RAW(sub_826EBA18) {
   if (favorite_list && ctx.r3.u32 == favorite_list && ctx.r4.u32 < 128)

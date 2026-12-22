@@ -20,8 +20,8 @@ calls; EA SPORTS Arena's
 ({cbDynamic: gDynamicArenaMenuCB, ...}) becomes "push 0, pop" (59 17) of the
 same length. Community stays as a root menu, with Lobby (OSDK_LOBBY) and
 Leaderboards. Its Player Hub (OSDK_AP_VIEW_HUB) and My Highlights (TXT_LOCAL_MEDIA)
-are dropped. Hockey Ultimate Team drops Team of the Week only (older packs also dropped
-Trading, Stats and Tournaments). Leaderboards: A and R3
+are dropped. Hockey Ultimate Team: no Team of the Week, Trading, Stats or Tournaments
+(futmenuitems' items become no-ops). Leaderboards: A and R3
 on a row do nothing (no player popup, no Player Hub).
 
 Online period lengths: 3 minutes besides 5/10/15/20 (the setting itself is
@@ -281,13 +281,16 @@ def returning_first(ret, body):
     return old, bytes.fromhex(ret) + old[2:]
 
 FUT_MENU = "fe/ion/game/menus/cards/futmenuitems.big"
-# Hockey Ultimate Team's menu items to drop: Team of the Week ({name: TXT_HUT_TEAM_OF_THE_WEEK,
-# screenID}; no server runs it). Packs up to 0.33.12 also dropped Trading ({name: FUT_TRADING,
-# subMenu: arrTrading}), Stats ({name: TXT_STATS, subMenu: arrStats}) and Play's Tournaments
-# ({name: EnterTournament, screenID} in arrPlayMatch) while HUT was a sandbox; HUT has a real
-# economy and auction house now, so those are back.
+# Hockey Ultimate Team's menu items to drop. HUT is a mode to mess around in on RinkSide
+# (unlimited coins, nothing ranked; its Online Seasons stay as the online matchmaking, with
+# no season results kept): Team of the Week ({name: TXT_HUT_TEAM_OF_THE_WEEK, screenID}),
+# Trading ({name: FUT_TRADING, subMenu: arrTrading}), Stats ({name: TXT_STATS, subMenu: arrStats})
+# and Play's Tournaments ({name: EnterTournament, screenID} in arrPlayMatch).
 DROPPED_FUT_ITEMS = tuple(bytes.fromhex(h) for h in (
     "a201a2f5a20675b502435ab0f1",
+    "a201a2f8a2c3aec8afd6b502435ab0f1",
+    "a201a2f9a2c3aec8afdab502435ab0f1",
+    "a201a30100a20675b502435ab0f1",
 ))
 
 
@@ -321,15 +324,6 @@ HUT_HUB = "fe/ion/game/screens/cards/gamehub.big"
 # dropped). _InitTutorial's `if (!(showSetting == 0 || menuLevel != 1)) hide the panel` becomes
 # `pop; jump hide the panel`.
 HUT_TUTORIAL_OFF = (bytes.fromhex("5a4912" "9d00000000" "10"), bytes.fromhex("5a4917" "9900000000" "10"))
-
-HUT_COLLECTION = "fe/ion/game/screens/cards/cardshop/sa1_stickeralbum.big"
-# Hockey Ultimate Team's My Collection with a PWHL tab (its teams' jersey and logo cards, tools/content/hut_cards.py):
-# initData lists the leagues of ION_League.GetIDs(FILTER_SHIPPED), which leaves out league 16 (Play Now's
-# FILTER_UNFILTERED has it). After `ids = GetIDs(...)` the dead `r4 = undefined` (r4 is set to 0 next) becomes
-# `ids.push(16)`: push 16, push 1, push r11, CallNamedMethodPop 'push' (constant 0x5f); `r4 = 0` moves up a byte,
-# its StoreRegister operand still on a 4-byte boundary (two pad bytes in place of one). Same length: no jump moves.
-HUT_PWHL_TAB = (bytes.fromhex("aff5a301d2528700000000000b1776870000000004175987000000000417"),
-                bytes.fromhex("aff5a301d2528700000000000b17b5105ab90bb25f598700000000000417"))
 
 CLUB_CAMPUS_MENU = "fe/ion/game/screens/online/clubs/clubcampusmenu.big"
 # EASHL's hub: Around the League (`clubCampusMenu.arrRootMenu.push(buildSubmenu(
@@ -928,15 +922,6 @@ def patch_hut_hub(raw):
     return out, 1, how
 
 
-def patch_hut_collection(raw):
-    script = entry_data(raw, "0")
-    old, new = HUT_PWHL_TAB
-    if script.count(old) != 1 or len(old) != len(new):
-        raise ValueError("Hockey Ultimate Team's My Collection league list was not found (unexpected game version?)")
-    out, how = replace_entry(raw, "0", script.replace(old, new))
-    return out, 1, how
-
-
 # A lobby session with OTP Club Rules on is ranked (online/blazeserver GameManager
 # LobbyDropInSettings: the game runs EASHL Drop-In's game setup only for ranked games, where
 # team captains ready their teams). The side select lets nobody invite into a ranked session
@@ -1319,10 +1304,9 @@ PATCHES = (
     (ONLINE_HELPERS, patch_online_helpers, "online period lengths with 3 minutes"),
     (MAIN_MENU, patch_main_menu, "main menu Play, Leaderboards, Lobby, Customize, Featured: Online Versus, EASHL, HUT, "
                                 "GM Connected; Play > Online without Arena and Online Team Play"),
-    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week"),
+    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week, Trading, Stats and Tournaments"),
     (HUT_SELECT_TEAMS, patch_hut_select_teams, "Hockey Ultimate Team's Select Jerseys with the jerseys' own names"),
     (HUT_HUB, patch_hut_hub, "Hockey Ultimate Team's hub without the Getting Started overlay"),
-    (HUT_COLLECTION, patch_hut_collection, "Hockey Ultimate Team's My Collection with a PWHL tab"),
     (CLUB_CAMPUS_MENU, patch_club_campus_menu, "EASHL without Around the League and Club Info's Recent Games; "
                                               "Lobby for Drop-In Game"),
     (SIDE_SELECT, patch_side_select, "Team Play / EASHL side select: captains ready their team with 5 seconds left, invites in club rules lobby sessions, "

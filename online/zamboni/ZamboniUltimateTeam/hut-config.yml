@@ -1,10 +1,7 @@
 Values:
-  # By index. The client gets the Game Awards slots (27-50, 138: filled from Awards below, not from here),
-  # the auction house's slots 52-59 and 63-79 (named after the client's own keys, guest sub_82F8C9D8:
-  # slot = its offset / 8) and the Consumables pile size 103 (HutConfig.ClientConfig);
-  # every other slot is the server's own or unused, and reaches the client as 0.
+  # Server-side settings by index; the client gets only the Awards below (HutConfig.ClientConfig)
   - 999 # Custom: Friend List Limit
-  - 150 # Online games (matchRegisterStart online) pay their Game Awards total x this % (ZamboniUltimateTeam's: 200; NHL 13-15 paid online as offline)
+  - 200 # Unused since 2026-11-28 (was: online games x this %; a game now pays its Game Awards total)
   - 22
   - 33
   - 44
@@ -55,35 +52,35 @@ Values:
   - 49
   - -2
   - 313
-  - 50     # 52: Starting Price step (client MINIMUMPRICE_INTERVAL)
-  - 200    # 53: Starting Price default (MINIMUMPRICE_DEFAULT)
-  - 200    # 54: Starting Price minimum (MINIMUMPRICE_MINIMUM)
-  - 100000 # 55: Starting Price maximum (MINIMUMPRICE_MAXIMUM)
-  - 250    # 56: Buy Now Price minimum (ASKINGPRICE_MINIMUM)
-  - 100000 # 57: Buy Now Price maximum (ASKINGPRICE_MAXIMUM)
-  - 50     # 58: Buy Now Price step (ASKINGPRICE_INTERVAL)
-  - 0      # 59: Buy Now Price default (ASKINGPRICE_DEFAULT; below the minimum = the minimum)
-  - 603    # 60-62: DURATION_MINIMUM/MAXIMUM/INTERVAL, not sent (the client's own 1 hour to 3 days)
+  - 50  # Create Auction Bid increment
+  - 129
+  - 200    # Default starting price for auction
+  - 200    # Min starting price for auction
+  - 100000 # Max starting price for auction
+  - 250    # Min buyout price for auction
+  - 100000 # Max buyout price for auction
+  - 250    # Starting bid vs buyout differential first jump something idk
+  - 0      # Default buyout price for auction
+  - 603
   - 604
   - 605
-  - 50     # 63: search Minimum Price step (SEARCH_MINIMUMPRICE_INTERVAL)
-  - 50     # 64: search Maximum Price step (SEARCH_MAXIMUMPRICE_INTERVAL)
-  - 50     # 65: search Minimum Buy Now step (SEARCH_MINIMUMBUYNOW_INTERVAL)
-  - 50     # 66: search Maximum Buy Now step (SEARCH_MAXIMUMBUYNOW_INTERVAL)
-  - 200    # 67: search Minimum Price lowest (SEARCH_MINIMUMPRICE_MINIMUM)
-  - 100000 # 68: search Minimum Price highest (SEARCH_MINIMUMPRICE_MAXIMUM)
-  - 200    # 69: search Maximum Price lowest (SEARCH_MAXIMUMPRICE_MINIMUM)
-  - 100000 # 70: search Maximum Price highest (SEARCH_MAXIMUMPRICE_MAXIMUM)
-  - 200    # 71: search Minimum Buy Now lowest (SEARCH_MINIMUMBUYNOW_MINIMUM)
-  - 100000 # 72: search Minimum Buy Now highest (SEARCH_MINIMUMBUYNOW_MAXIMUM)
-  - 200    # 73: search Maximum Buy Now lowest (SEARCH_MAXIMUMBUYNOW_MINIMUM)
-  - 100000 # 74: search Maximum Buy Now highest (SEARCH_MAXIMUMBUYNOW_MAXIMUM)
-  - 100000 # 75: highest bid (SEARCHRESULTS_BID_MAXIMUM)
-  - 50     # 76: bid step (SEARCHRESULTS_BID_INTERVAL)
-  - 0      # 77: trade offer coins, lowest (OFFERTRADE_CREDITS_MINIMUM)
-  - 100000 # 78: trade offer coins, highest (OFFERTRADE_CREDITS_MAXIMUM)
-  - 50     # 79: trade offer coins step (OFFERTRADE_CREDITS_INTERVAL)
-  - 80     # 80: unused
+  - 606
+  - 607
+  - 608
+  - 609
+  - 200    # Search min bet minimum
+  - 100000 # Search min bet maximum
+  - 200    # Search max bet starting
+  - 100000 # Search max bet maximum
+  - 200    # Search min buyout starting
+  - 100000 # Search min buyout maximum
+  - 200    # Search max buyout starting
+  - 100000 # Search max buyout maximum
+  - 100000 # Bid bid Max amount
+  - 50     # Bid bid increment
+  - 616
+  - 100000 # Trade offer bid Max amount
+  - 50     # Trade offer bid increment
   - 311
   - 362
   - 173
@@ -106,8 +103,8 @@ Values:
   - 100
   - 101
   - 102
-  - 100 # 103: Max consumables in the Consumables pile (client; 0 left room for one)
-  - 104
+  - 103
+  - 100 # Max consumables in inventory
   - 105
   - 106
   - 107
@@ -378,18 +375,16 @@ Values:
 # Each award: coins per count (Rate; a deduction is negative) and the most counts paid (Cap).
 # FanAppreciation is the base of the Fan Appreciation Bonus (the client's own formula).
 Awards:
-  # ZamboniUltimateTeam's rates (its hut-config.yml slots 28-49; they never reached the client there, sent
-  # as GCFL). Caps are RinkSide's: the most counts paid. Online games pay the total x Values[1] %.
-  Completion: 2500
+  Completion: 400
   Goals: { Rate: 50, Cap: 10 }
-  Shots: { Rate: 2, Cap: 40 }
-  Hits: { Rate: 2, Cap: 30 }
-  FaceoffsWon: { Rate: 2, Cap: 30 }
+  Shots: { Rate: 5, Cap: 40 }
+  Hits: { Rate: 5, Cap: 30 }
+  FaceoffsWon: { Rate: 5, Cap: 30 }
   TimeOnAttack: { Rate: 5, Cap: 20 }
-  PowerPlay: { Rate: 1, Cap: 100 }
+  PowerPlay: { Rate: 0, Cap: 0 }
   Passes: { Rate: 1, Cap: 100 }
-  GoalsAgainst: { Rate: -50, Cap: 10 }
-  Penalties: { Rate: -2, Cap: 10 }
-  Icings: { Rate: -2, Cap: 5 }
-  Offsides: { Rate: -2, Cap: 5 }
+  GoalsAgainst: { Rate: -25, Cap: 10 }
+  Penalties: { Rate: -5, Cap: 10 }
+  Icings: { Rate: -5, Cap: 5 }
+  Offsides: { Rate: -5, Cap: 5 }
   FanAppreciation: 100

@@ -54,9 +54,8 @@ OFFSETS = {
 LEGACY = 40  # a Legacy card's id: this over the player's id (as the legends' variants)
 LEGENDS = {2096: 8}  # legends of the roster without an NHL 12 legend card: Sakic, Colorado
 NATIONAL = 8  # the national teams' league (Austria, Canada, ...)
-# The PWHL expansion (tools/content/pwhl_merge.py) has no player in HUT: its players (ids from 16384) are not carded
-# and its teams (league 16, which leagues() leaves out) are not player_teams; main() checks both. Its teams' logo and
-# jersey cards are in (team_cards), and so are its teams in fcc12_leagues, which My Collection's lists join.
+# The PWHL expansion (tools/content/pwhl_merge.py) is offline only: no card, team or league of it in HUT. Its teams are
+# in league 16 (leagues() keeps 0-11 only) and its players have ids from 16384; main() checks both.
 PWHL_LEAGUE, FIRST_PWHL_PLAYER = 16, 16384
 RARE_FROM = 80  # gold "rare" cards: the NHL 12 set's are 67-93, its common ones at most 81
 COLUMNS = ("carddbid", "attribute1", "stat1", "attribute8", "attribute6", "firstname", "lastname", "stat3",
@@ -107,12 +106,8 @@ def art_teams(game, arts):
 
 
 def logo_teams(game, arts):
-    """Teams the game has a logo for (teamlogos/t<art id>) and a logo card picture for
-    (teamlogosdynasty/d<art id>, which a logo card draws)."""
-    def ids(folder, prefix):
-        return {int(p.stem[1:]) for a in ARTASSETS for p in (game / a / folder).glob(f"{prefix}*.big")
-                if p.stem[1:].isdigit()}
-    art = ids("teamlogos", "t") & ids("teamlogosdynasty", "d")
+    """Teams the game has a logo for (teamlogos/t<art id>)."""
+    art = {int(p.stem[1:]) for a in ARTASSETS for p in (game / a / "teamlogos").glob("t*.big") if p.stem[1:].isdigit()}
     return {team for team, art_id in arts.items() if art_id in art}
 
 
@@ -287,75 +282,18 @@ def filter_dump(src, dst, keep, edit=None):
     return kept
 
 
-# Leagues whose teams get no jersey or logo card: the national teams, the custom teams (13: "Custom Team 00",
-# ...) and the EASHL's (15).
-NO_TEAM_CARDS = {NATIONAL, 13, 15}
-# A jersey card of one of a team's other jerseys (its third, retro, Winter Classic, Hometown Remix, ... jerseys, any
-# but the current home and away ones of fcc12_kituniforms): 6500000 + 50000 for a light (away) one + its number *
-# 1000 + its team. The game takes the team, the number and home or away from the DBID
-# (online/client/hut/uniforms.cpp) and the servers send the number as the card's jersey (UniformOf).
-OTHER_JERSEYS, AWAY_JERSEY = 6500000, 50000
-
-
-def jersey_art(game, arts, db):
-    """{(team, number): light} of every team's jersey the game has the picture of:
-    jersey_<style>_<art id>_<picture> (stockteamjerseys' RLVc and TccF, as the game names it)."""
-    files = {p.stem for a in ARTASSETS for p in (game / a / "jerseys").glob("jersey_*_*_*.big")}
-    return {(team, number): light for team, number, light, style, picture in roster_jerseys(db)
-            if team in arts and f"jersey_{style}_{arts[team]}_{picture}" in files}
-
-
-def roster_jerseys(db):
-    """[(team, number, light, style, picture)] of stockteamjerseys."""
-    j = db.tables["wgjx"]
-    return [tuple(j.get(r, f) for f in ("gXCm", "xnYt", "rhgU", "RLVc", "TccF")) for r in range(j.cur_rec)]
-
-
-def team_cards(game, static, arts, db, uniforms):
+def team_cards(game, static, arts):
     """Jersey and logo cards only for teams the game has the art for (a card without it
     stops HUT's item lists waiting for the picture). A logo card is 6000000 + its team's art
     id: My Collection draws a logo card's picture from its DBID (online/client/hut/uniforms.cpp,
-    sub_82FE5670), and the server maps it back to the team (UltimateTeam.LogoOf).
-    NHL 12's home and away jersey cards (Static/source; not its alternative ones, 6500000-6500248, which the game
-    never drew) and logo cards first, then the teams they lack (the WHL's, the new AHL clubs, the Winter
-    Classic teams, ...) and every team's other jerseys (OTHER_JERSEYS)."""
+    sub_82FE5670), and the server maps it back to the team (UltimateTeam.LogoOf)."""
     jerseys, logos = art_teams(game, arts), logo_teams(game, arts)
-    clubs = {team for team, league in db_leagues(db).items() if league not in NO_TEAM_CARDS}
-    kit_rows, badge_rows = [], []
     kits = filter_dump(static / "source" / "nhl12_kitcards.sql", static / "fcc12_kitcards.sql",
-                       lambda r: int(r["carddbid"]) < OTHER_JERSEYS and has_art(int(r["teamid"]), jerseys)
-                       and not kit_rows.append(int(r["carddbid"])))
+                       lambda r: has_art(int(r["teamid"]), jerseys))
     badges = filter_dump(static / "source" / "nhl12_badges.sql", static / "fcc12_badges.sql",
-                         lambda r: has_art(int(r["teamid"]), logos) and not badge_rows.append(arts[int(r["teamid"])]),
+                         lambda r: has_art(int(r["teamid"]), logos),
                          lambda r: {**r, "carddbid": 6000000 + arts[int(r["teamid"])]})
-    have_kits, have_logos = set(kit_rows), set(badge_rows)
-    new_kits, new_badges = [], []
-    art = jersey_art(game, arts, db)
-    for team in sorted(clubs & jerseys):
-        for dbid, away, number in ((6300000 + team, "f", uniforms.get(team, (None,))[0]),
-                                   (6400000 + team, "t", uniforms.get(team, (None, None))[1])):
-            if dbid not in have_kits and (team, number) in art:
-                new_kits.append((dbid, "f", team, away))
-    for team in sorted(clubs & logos):
-        if arts[team] not in have_logos:
-            have_logos.add(arts[team])
-            new_badges.append((6000000 + arts[team], team))
-    for (team, number), light in sorted(art.items()):
-        if team not in clubs or team >= 1000 or number >= 50 or number in uniforms.get(team, ()):
-            continue
-        dbid = OTHER_JERSEYS + (AWAY_JERSEY if light else 0) + number * 1000 + team
-        new_kits.append((dbid, "t", team, "t" if light else "f"))
-    append_rows(static / "fcc12_kitcards.sql", new_kits)
-    append_rows(static / "fcc12_badges.sql", new_badges)
-    return kits + len(new_kits), badges + len(new_badges)
-
-
-def append_rows(path, rows):
-    """Adds rows to a pg_dump file's (only) COPY block."""
-    lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
-    end = lines.index("\\.")
-    lines[end:end] = ["\t".join(map(str, row)) for row in rows]
-    pathlib.Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return kits, badges
 
 
 def db_leagues(db):
@@ -445,17 +383,17 @@ def main():
     legacy = legacy_cards(orig, db, old, teams)
     rows += legacy
     pwhl_teams = {team for team, league in db_leagues(db).items() if league == PWHL_LEAGUE}
-    if any(r["carddbid"] & 0xFFFFFF >= FIRST_PWHL_PLAYER for r in rows) or pwhl_teams & set(teams):  # a Legacy card: variant << 24 | player
-        raise SystemExit("a PWHL player would be in HUT: only the PWHL's logo and jersey cards are")
+    if any(r["carddbid"] >= FIRST_PWHL_PLAYER for r in rows) or pwhl_teams & set(teams):
+        raise SystemExit("a PWHL player or team would be in HUT: the PWHL expansion is offline only")
     write_dump(rows, args.out)
     gold = sum(r["rare"] for r in rows)
     print(f"{len(rows)} player cards ({gold} gold, {len(legacy)} Legacy) from {roster} -> {args.out}")
     uniforms = kit_uniforms(db)
     write_kit_uniforms(uniforms, pathlib.Path(args.out).parent / "fcc12_kituniforms.sql")
     print(f"{len(uniforms)} teams' home and away uniforms for the club's jersey")
-    kits, badges = team_cards(game, pathlib.Path(args.out).parent, arts, db, uniforms)
+    kits, badges = team_cards(game, pathlib.Path(args.out).parent, arts)
     print(f"{kits} jersey cards, {badges} logo cards (teams with art)")
-    teams_leagues = {**leagues(db), **{team: PWHL_LEAGUE for team in pwhl_teams}}
+    teams_leagues = leagues(db)
     write_leagues(teams_leagues, pathlib.Path(args.out).parent / "fcc12_leagues.sql")
     print(f"{len(teams_leagues)} teams' leagues")
 

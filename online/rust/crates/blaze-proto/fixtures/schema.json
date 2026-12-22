@@ -16323,14 +16323,6 @@
       "tdf_id": 0,
       "fields": [
         {
-          "tag": "AHSD",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
           "tag": "PERS",
           "name": "mPersona",
           "ty": {
@@ -16456,19 +16448,6 @@
             "enum": "ZamboniUltimateTeam.Structs.UltimateTeamClientType"
           }
         },
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Requests.GetDailyRewardsInfoRequest": {
-      "tdf_id": 0,
-      "fields": [
         {
           "tag": "UID",
           "name": "mUserId",
@@ -17274,49 +17253,6 @@
         }
       ]
     },
-    "ZamboniUltimateTeam.Requests.PlayedGameRewardRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Requests.SetSpecialRewardRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "PARM",
-          "name": "mPARM",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "RWRD",
-          "name": "mRewardFlag",
-          "ty": {
-            "k": "int",
-            "w": "i32",
-            "enum": "ZamboniUltimateTeam.Structs.RewardFlag"
-          }
-        },
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
     "ZamboniUltimateTeam.Requests.SquadDeleteRequest": {
       "tdf_id": 0,
       "fields": [
@@ -17600,14 +17536,6 @@
       "tdf_id": 0,
       "fields": [
         {
-          "tag": "AHSD",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
           "tag": "BASE",
           "name": "mBASE",
           "ty": {
@@ -17727,14 +17655,6 @@
     "ZamboniUltimateTeam.Requests.StickerBookStats2Request": {
       "tdf_id": 0,
       "fields": [
-        {
-          "tag": "AHSD",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
         {
           "tag": "BASE",
           "name": "mBASE",
@@ -17935,114 +17855,6 @@
         }
       ]
     },
-    "ZamboniUltimateTeam.Requests.TrnmntCategoriesRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Requests.TrnmntEligibilityRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Requests.TrnmntEnterRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TMID",
-          "name": "mTeamId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Requests.TrnmntsListRequest": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "NUMT",
-          "name": "mNumTournaments",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "PAGE",
-          "name": "mPage",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TRDT",
-          "name": "mTRDT",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "TYPE",
-          "name": "mCategory",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "UID",
-          "name": "mUserId",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
     "ZamboniUltimateTeam.Requests.TrnmntsUpcomingRequest": {
       "tdf_id": 0,
       "fields": [
@@ -18067,14 +17879,6 @@
     "ZamboniUltimateTeam.Requests.ViewCardsRequest": {
       "tdf_id": 0,
       "fields": [
-        {
-          "tag": "AHSD",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
         {
           "tag": "CARD",
           "name": "mCardIdList",
@@ -18259,17 +18063,6 @@
       "tdf_id": 0,
       "fields": [
         {
-          "tag": "AHST",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.AHCardData"
-            }
-          }
-        },
-        {
           "tag": "DUPE",
           "name": "mDuplicateEscrowCardIdPairList",
           "ty": {
@@ -18408,22 +18201,6 @@
             "e": {
               "k": "int",
               "w": "i64"
-            }
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Responses.GetDailyRewardsInfoResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "RWDS",
-          "name": "mRewards",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "int",
-              "w": "u16"
             }
           }
         }
@@ -18699,14 +18476,6 @@
           }
         },
         {
-          "tag": "DLRW",
-          "name": "mDailyRewardDay",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        },
-        {
           "tag": "DRRC",
           "name": "mDRRC",
           "ty": {
@@ -18896,23 +18665,6 @@
         }
       ]
     },
-    "ZamboniUltimateTeam.Responses.PlayedGameRewardResponse": {
-      "tdf_id": 0,
-      "fields": []
-    },
-    "ZamboniUltimateTeam.Responses.SetSpecialRewardResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "RET",
-          "name": "mRET",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        }
-      ]
-    },
     "ZamboniUltimateTeam.Responses.SquadListResponse": {
       "tdf_id": 0,
       "fields": [
@@ -18948,17 +18700,6 @@
             "e": {
               "k": "struct",
               "n": "ZamboniUltimateTeam.Structs.CardData"
-            }
-          }
-        },
-        {
-          "tag": "AHST",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.AHCardData"
             }
           }
         },
@@ -19192,17 +18933,6 @@
       "tdf_id": 0,
       "fields": [
         {
-          "tag": "AHST",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.AHCardData"
-            }
-          }
-        },
-        {
           "tag": "SRES",
           "name": "mSearchResults",
           "ty": {
@@ -19218,17 +18948,6 @@
     "ZamboniUltimateTeam.Responses.StickerBookStats2Response": {
       "tdf_id": 0,
       "fields": [
-        {
-          "tag": "AHST",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.AHCardData"
-            }
-          }
-        },
         {
           "tag": "STAT",
           "name": "mStats",
@@ -19361,91 +19080,6 @@
         }
       ]
     },
-    "ZamboniUltimateTeam.Responses.TrnmntCategoriesResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "TCTS",
-          "name": "mCategories",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.TrnmtCategory"
-            }
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Responses.TrnmntEligibilityResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "ELBL",
-          "name": "mEligible",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Responses.TrnmntEnterResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "TNGL",
-          "name": "mGames",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.TrnmtGame"
-            }
-          }
-        },
-        {
-          "tag": "TPGS",
-          "name": "mStage",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Responses.TrnmntsListResponse": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "TNLT",
-          "name": "mTournaments",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.TrnmtsInfo"
-            }
-          }
-        },
-        {
-          "tag": "TTAL",
-          "name": "mTotal",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
     "ZamboniUltimateTeam.Responses.TrnmntsUpcomingResponse": {
       "tdf_id": 0,
       "fields": [
@@ -19519,17 +19153,6 @@
       "tdf_id": 0,
       "fields": [
         {
-          "tag": "AHST",
-          "name": "mAuctionHistory",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.AHCardData"
-            }
-          }
-        },
-        {
           "tag": "CDAT",
           "name": "mCardDataList",
           "ty": {
@@ -19538,123 +19161,6 @@
               "k": "struct",
               "n": "ZamboniUltimateTeam.Structs.CardData"
             }
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Structs.AHCardData": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "AHAS",
-          "name": "mAveragePrice",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "AHAT",
-          "name": "mAvailable",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "AHLS",
-          "name": "mLastPrice",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "AHRR",
-          "name": "mRarity",
-          "ty": {
-            "k": "int",
-            "w": "u8"
-          }
-        },
-        {
-          "tag": "BAP",
-          "name": "mBuyAvg",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "BHP",
-          "name": "mBuyHigh",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "BLP",
-          "name": "mBuyLow",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "CAP",
-          "name": "mCurAvg",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "CHP",
-          "name": "mCurHigh",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "CLP",
-          "name": "mCurLow",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "DBID",
-          "name": "mDbId",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "SAP",
-          "name": "mSoldAvg",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "SHP",
-          "name": "mSoldHigh",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "SLP",
-          "name": "mSoldLow",
-          "ty": {
-            "k": "int",
-            "w": "u32"
           }
         }
       ]
@@ -21345,411 +20851,6 @@
         }
       ]
     },
-    "ZamboniUltimateTeam.Structs.TrnmtBonus": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "BNUS",
-          "name": "mBonus",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        },
-        {
-          "tag": "ID",
-          "name": "mId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "NMGM",
-          "name": "mRound",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        },
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Structs.TrnmtCategory": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "DESC",
-          "name": "mDescription",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "ID",
-          "name": "mId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "NAME",
-          "name": "mName",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Structs.TrnmtGame": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "DISC",
-          "name": "mDisconnected",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "ID",
-          "name": "mId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "OT",
-          "name": "mOvertime",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "QUIT",
-          "name": "mQuit",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "SCRA",
-          "name": "mScoreA",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        },
-        {
-          "tag": "SCRB",
-          "name": "mScoreB",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        },
-        {
-          "tag": "TEMA",
-          "name": "mTeamA",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "TEMB",
-          "name": "mTeamB",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "TGTM",
-          "name": "mTGTM",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TMAA",
-          "name": "mAbbrA",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TMAB",
-          "name": "mAbbrB",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TMNA",
-          "name": "mNameA",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TMNB",
-          "name": "mNameB",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TMPL",
-          "name": "mPlayed",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "USRA",
-          "name": "mUserA",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        },
-        {
-          "tag": "USRB",
-          "name": "mUserB",
-          "ty": {
-            "k": "int",
-            "w": "i64"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Structs.TrnmtsInfo": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "ASET",
-          "name": "mAiGroup",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "DFLT",
-          "name": "mDifficulty",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "DTST",
-          "name": "mDate",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "LOCK",
-          "name": "mLocked",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "NGMS",
-          "name": "mNumGames",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "PLEN",
-          "name": "mPeriodLength",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "PRGS",
-          "name": "mProgress",
-          "ty": {
-            "k": "int",
-            "w": "u8"
-          }
-        },
-        {
-          "tag": "PRPK",
-          "name": "mPrizePack",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "PRZE",
-          "name": "mPrize",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TBNS",
-          "name": "mBonuses",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.TrnmtBonus"
-            }
-          }
-        },
-        {
-          "tag": "TGT",
-          "name": "mTGT",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TID",
-          "name": "mTournamentId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "TIMG",
-          "name": "mImage",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TNME",
-          "name": "mName",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "TPRS",
-          "name": "mParams",
-          "ty": {
-            "k": "list",
-            "e": {
-              "k": "struct",
-              "n": "ZamboniUltimateTeam.Structs.TrnmtsParam"
-            }
-          }
-        },
-        {
-          "tag": "TWON",
-          "name": "mWon",
-          "ty": {
-            "k": "int",
-            "w": "bool"
-          }
-        },
-        {
-          "tag": "TYPE",
-          "name": "mCategory",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        }
-      ]
-    },
-    "ZamboniUltimateTeam.Structs.TrnmtsParam": {
-      "tdf_id": 0,
-      "fields": [
-        {
-          "tag": "PDSC",
-          "name": "mDescription",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "PID",
-          "name": "mId",
-          "ty": {
-            "k": "int",
-            "w": "u32"
-          }
-        },
-        {
-          "tag": "PMAX",
-          "name": "mMax",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "PMIN",
-          "name": "mMin",
-          "ty": {
-            "k": "int",
-            "w": "i32"
-          }
-        },
-        {
-          "tag": "PNME",
-          "name": "mName",
-          "ty": {
-            "k": "string"
-          }
-        },
-        {
-          "tag": "POPR",
-          "name": "mOperator",
-          "ty": {
-            "k": "int",
-            "w": "u16"
-          }
-        }
-      ]
-    },
     "ZamboniUltimateTeam.Structs.UpcomingTournament": {
       "tdf_id": 0,
       "fields": [
@@ -23121,24 +22222,6 @@
         "CARDHOUSE_STICKERBOOK_STAT_RESULT_TYPE_STARS_OF_THE_WEEK": "70",
         "CARDHOUSE_STICKERBOOK_STAT_RESULT_TYPE_LEGENDS": "71",
         "CARDHOUSE_STICKERBOOK_STAT_RESULT_TYPE_MAX": "255"
-      }
-    },
-    "ZamboniUltimateTeam.Structs.RewardFlag": {
-      "w": "i32",
-      "values": {
-        "CARDHOUSE_REWARD_FLAG_NONE": "0",
-        "CARDHOUSE_REWARD_FLAG_ONLINE_PASS": "1",
-        "CARDHOUSE_REWARD_FLAG_WELCOME": "2",
-        "CARDHOUSE_REWARD_FLAG_DEMO_PLAY": "3",
-        "CARDHOUSE_REWARD_FLAG_DEMO_TOURNY_WON": "4",
-        "CARDHOUSE_REWARD_FLAG_DEMO_FRIEND_INVITED": "5",
-        "CARDHOUSE_REWARD_FLAG_WEB_1": "6",
-        "CARDHOUSE_REWARD_FLAG_WEB_2": "7",
-        "CARDHOUSE_REWARD_FLAG_WEB_3": "8",
-        "CARDHOUSE_REWARD_FLAG_WEB_4": "9",
-        "CARDHOUSE_REWARD_FLAG_WEB_5": "10",
-        "CARDHOUSE_REWARD_FLAG_COLLECTION": "11",
-        "CARDHOUSE_REWARD_FLAG_PERSISTENCE": "1024"
       }
     },
     "ZamboniUltimateTeam.Structs.SaveTournamentType": {

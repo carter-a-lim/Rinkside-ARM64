@@ -258,9 +258,6 @@ public static class HutManager
                 SET active = (squad_id = @squad_id)
                 WHERE user_id = @user_id
                 AND @make_active = true
-                -- Only a squad of the user's: another id left every squad inactive (and the club out
-                -- of Single Player's opponents).
-                AND EXISTS (SELECT 1 FROM hut_squad_info o WHERE o.user_id = @user_id AND o.squad_id = @squad_id)
             )
             SELECT s.*, g.team_abbreviation 
             FROM hut_squad_info AS s 
@@ -328,18 +325,16 @@ public static class HutManager
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
 
-        // Ten other clubs at random, each with its active squad (or its first, if none is active).
-        const string sql = "SELECT * FROM (SELECT DISTINCT ON (user_id) * FROM hut_squad_info WHERE user_id <> @user_id " +
-                           "ORDER BY user_id, active DESC, squad_id) s ORDER BY RANDOM() LIMIT 10;";
+        const string sql = "SELECT * FROM hut_squad_info WHERE active = true ORDER BY RANDOM() LIMIT 10;";
 
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("user_id", excludedUserId);
         await using var reader = await cmd.ExecuteReaderAsync();
 
         var offlineTeams = new List<OfflineOpponentTeam>();
         while (await reader.ReadAsync())
         {
             var loopUserId = reader.GetInt64(reader.GetOrdinal("user_id"));
+            if (loopUserId == excludedUserId) continue;
 
             var logoCardResult = await GetCardList(loopUserId, DeckType.CARDHOUSE_DECK_STICKERBOOK, CardState.CARDHOUSE_CARDSTATE_ACTIVE_BADGE);
             var logoCardDbId = logoCardResult.FirstOrDefault().mCardDbId;

@@ -17,8 +17,8 @@ use crate::log::{log_info, log_warn};
 pub const CLUBS_GENERATION: i32 = 1;
 
 /// The tables a club lives in (the reset empties them).
-const CLUB_TABLES: [&str; 11] = [
-    "hut_watching", "hut_offer_info", "hut_trade_info", "hut_sales", "hut_cards", "hut_squad_info",
+const CLUB_TABLES: [&str; 10] = [
+    "hut_watching", "hut_offer_info", "hut_trade_info", "hut_cards", "hut_squad_info",
     "hut_gamer_info", "hut_version_info", "hut_general_info", "hut_tournaments", "hut_name_reservations",
 ];
 
@@ -145,21 +145,6 @@ const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS hut_credit_grants (user_id BIGINT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS hut_offer_info_trade ON hut_offer_info (trade_id);
                 CREATE INDEX IF NOT EXISTS hut_trade_info_state ON hut_trade_info (trade_state);
-                -- The Auction Assistant: a card's trades, by its DBID.
-                CREATE INDEX IF NOT EXISTS hut_trade_info_card ON hut_trade_info (card_id);
-                CREATE INDEX IF NOT EXISTS hut_cards_db_id ON hut_cards (db_id);
-                -- Every trade done, for good: a trade's own rows go once a side has seen it closed.
-                CREATE TABLE IF NOT EXISTS hut_sales (
-                    sale_id BIGSERIAL PRIMARY KEY,
-                    db_id INTEGER,
-                    credits INTEGER,
-                    cards INTEGER,
-                    seller_id BIGINT,
-                    buyer_id BIGINT,
-                    sold_at_seconds BIGINT
-                );
-                CREATE INDEX IF NOT EXISTS hut_sales_card ON hut_sales (db_id, sold_at_seconds);
-                CREATE INDEX IF NOT EXISTS hut_sales_pair ON hut_sales (seller_id, buyer_id, sold_at_seconds);
                 CREATE INDEX IF NOT EXISTS hut_squad_info_user ON hut_squad_info (user_id);",
     "CREATE TABLE IF NOT EXISTS hut_reset (generation INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS hut_static_files (file VARCHAR PRIMARY KEY, sha VARCHAR)",
@@ -343,9 +328,6 @@ pub async fn fix_up(db: &Db) -> Result<(), Error> {
           FROM fcc_healingcards x WHERE x.carddbid = h.db_id AND h.sub_type IN (95, 96, 97, 98, 211, 212, 213, 214) AND cardinality(h.attributes) = 0", &[]).await?;
     db.exec("UPDATE hut_cards h SET db_id = b.carddbid FROM fcc_badges b \
           WHERE h.sub_type = 13 AND h.team_id = b.teamid AND h.db_id = 6000000 + h.team_id AND h.db_id <> b.carddbid", &[]).await?;
-    // A club with no active squad (older servers unset them all on a squad id that was not the club's):
-    // its first squad is.
-    db.exec("UPDATE hut_squad_info s SET active = true WHERE s.squad_id = (SELECT min(x.squad_id) FROM hut_squad_info x WHERE x.user_id = s.user_id) AND NOT EXISTS (SELECT 1 FROM hut_squad_info y WHERE y.user_id = s.user_id AND y.active)", &[]).await?;
     db.exec("UPDATE hut_cards c SET state_id = 1 WHERE c.state_id = 4 \
           AND NOT EXISTS (SELECT 1 FROM hut_trade_info t WHERE t.card_id = c.card_id AND t.trade_state = 1) \
           AND NOT EXISTS (SELECT 1 FROM hut_offer_info o WHERE c.card_id = ANY(o.card_ids) AND o.offer_state IN (1, 7))", &[]).await

@@ -17,7 +17,7 @@ use crate::state::Server;
 
 const STICKERBOOK: DeckType = DeckType::CARDHOUSE_DECK_STICKERBOOK;
 
-pub(super) fn fail(command: u16, e: HutError) -> Fail {
+fn fail(command: u16, e: HutError) -> Fail {
     match e {
         HutError::Code(c) => Fail::Code(c),
         HutError::Other(why) => {
@@ -31,19 +31,15 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
     let Some(hut) = srv.hut.get() else { return Err(Fail::Code(ERR_SYSTEM)) };
     let me = srv.player_of(conn).ok_or(Fail::Code(ERR_AUTHENTICATION_REQUIRED))?;
     let c = Ctx { srv, hut, user: me.id(), name: &me.name };
-    if let Some(a) = super::card_house_trnmnt::dispatch(hut, c.user, command, req).await {
-        return a;
-    }
     let r = match command {
         101 => c.login().await,
         102 | 1001 => Ok(NumericResponse::default().to_struct()),
         103 => c.set_gamer_info(GamerSetInfoRequest::from_struct(req)?).await,
         104 => c.gamer_info().await,
-        // The client's config list: its Game Awards (hut-config.yml Awards), auction and
-        // Consumables pile slots (hut-config.yml Values, hut::config::CLIENT_VALUE_SLOTS).
-        106 => Ok(GetConfigResponse { config_list: Some(hut::config::client_config(&hut.files.values, &hut.files.awards)) }.to_struct()),
+        // The client's config list: only its Game Awards slots are set (hut-config.yml Awards).
+        106 => Ok(GetConfigResponse { config_list: Some(hut.files.awards.client_config()) }.to_struct()),
         108 => c.reset_user().await,
-        301 => c.deck_info(DeckInfoRequest::from_struct(req)?).await,
+        301 => c.deck_info().await,
         304 => c.move_card(MoveCardRequest::from_struct(req)?).await,
         305 => c.play_game(PlayGameRequest::from_struct(req)?).await,
         307 => c.assign_cards(AssignCardsRequest::from_struct(req)?).await,
@@ -59,22 +55,14 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
             // Any club's cards (to show them), in one query.
             let q = ViewCardsRequest::from_struct(req)?;
             let cards = hut.cards(q.card_id_list.as_deref().unwrap_or_default(), None, None).await.map_err(|e| fail(402, e))?;
-            let ids: Vec<i32> = cards.iter().map(|c| c.card_db_id as i32).collect();
-            let history = if q.auction_history { hut.auction_history(&ids).await.map_err(|e| fail(402, e))? } else { vec![] };
-            Ok(ViewCardsResponse { card_data_list: Some(cards), auction_history: Some(history) }.to_struct())
+            Ok(ViewCardsResponse { card_data_list: Some(cards) }.to_struct())
         }
         403 => c.discard_card(DiscardCardRequest::from_struct(req)?).await,
         405 => c.apply_card(ApplyCardRequest::from_struct(req)?).await,
         406 => c.change_players(ChangePlayersRequest::from_struct(req)?).await,
         407 => c.sticker_book_card(StickerBookCardRequest::from_struct(req)?).await,
         408 => Ok(StaffBonusResponse::default().to_struct()),
-        // playedGameReward: after a single player game's playGame ENDING. Its coins are paid at
-        // ENDING, so no extra reward; unanswered it was a "command not found" error.
-        306 => Ok(Struct::new()),
         409 => c.apply_salary_cap(ApplySalaryCapRequest::from_struct(req)?).await,
-        // Extras > Returning User Reward sends it after getPersistenceInfo (no earlier HUT, so
-        // no reward); unanswered it was a "command not found" error. Nothing to set: no RET list.
-        410 => Ok(Struct::new()),
         701 => {
             let q = ISStartRequest::from_struct(req)?;
             let id = hut.insert_trade(&q, c.user, c.name).await.map_err(|e| fail(701, e))?;
@@ -106,20 +94,10 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
             Ok(Struct::new())
         }
         713 => Ok(SquadSearchResponse { result_list: Some(hut.offline_opponents(c.user).await.map_err(|e| fail(713, e))?) }.to_struct()),
-        // AHSD asks for the Auction Assistant's prices (AHST, hut/trade.rs auction_history): of
-        // the card VALU names (its DBID) for the stats, of the cards found for a search.
         800 => c.sticker_book_stats(StickerBookStats2Request::from_struct(req)?).await,
         802 => {
-            let q = StickerBookSearchRequest::from_struct(req)?;
-            let cards = hut.sticker_search(c.user, &q).await.map_err(|e| fail(802, e))?;
-            let mut ids: Vec<i32> = cards.iter().map(|c| c.card_db_id as i32).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            let history = if q.auction_history { hut.auction_history(&ids).await.map_err(|e| fail(802, e))? } else { vec![] };
-            if q.auction_history {
-                log_info!("CardHouseComponent", "HUT: auction assistant (802) for {} cards: {} rows", ids.len(), history.len());
-            }
-            Ok(StickerBookSearchResponse { search_results: Some(cards), auction_history: Some(history) }.to_struct())
+            let cards = hut.sticker_search(c.user, &StickerBookSearchRequest::from_struct(req)?).await.map_err(|e| fail(802, e))?;
+            Ok(StickerBookSearchResponse { search_results: Some(cards) }.to_struct())
         }
         803 => c.activate_card(ActivateCardRequest::from_struct(req)?).await,
         804 => {
@@ -137,11 +115,6 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
         }
         808 => Ok(c.pack_types().to_struct()),
         810 => Ok(StorePackQuantitiesResponse { pack_quantities_list: Some(vec![10, 20]) }.to_struct()),
-        // getDailyRewardsInfo (the hub's HUT REWARDS popup, Extras > View Daily Reward Status):
-        // the streak's 7 days, each its coins (hut/daily.rs; login pays them).
-        817 => Ok(GetDailyRewardsInfoResponse {
-            rewards: Some(hut::daily::DAILY_COINS.iter().map(|&n| n as u16).collect()),
-        }.to_struct()),
         901 => Ok(TournamentListResponse {
             server_time: hut::now(),
             tournaments: Some(hut.files.tournaments.iter().map(|t| t.info.clone()).collect()),
@@ -177,17 +150,13 @@ type A = R<Struct>;
 impl Ctx<'_> {
     async fn login(&self) -> A {
         let Some(g) = self.hut.gamer_info(self.user).await? else { return Ok(LoginResponse::default().to_struct()) };
-        // The day's first login pays its daily reward; DLRW, the streak's day, has the hub show it.
-        // A failed claim leaves the login as it was (nothing paid; the next login tries again).
-        let daily = self.hut.daily_reward(self.user).await
-            .inspect_err(|e| log_warn!("CardHouseComponent", "HUT: {} daily reward: {e:?}", self.user)).ok().filter(|d| d.new);
-        // DRRC, DRRW, DRRL, DRRO (coins and record as an offline opponent) stay 0: with coins there
-        // the hub says "Your team has earned you N Coins for being an opponent in the EAUHL 24/7",
-        // and no such coins are paid.
         Ok(LoginResponse {
-            daily_reward_day: daily.map_or(0, |d| d.streak as u16),
             team_abbreviation: g.team_abbreviation,
             cver: Some(vec![1, 2, 3]),
+            drrc: 1,
+            drrl: 1,
+            drro: 1,
+            drrw: 1,
             team_name: g.team_name,
             ..Default::default()
         }.to_struct())
@@ -221,7 +190,7 @@ impl Ctx<'_> {
 
     /// The club's decks; its coins and versions made on its first visit (the starting credits
     /// for a player's first club only, once for good).
-    async fn deck_info(&self, q: DeckInfoRequest) -> A {
+    async fn deck_info(&self) -> A {
         let h = self.hut;
         let check = {
             let mut clubs = h.clubs.lock().unwrap();
@@ -250,9 +219,7 @@ impl Ctx<'_> {
             None => h.create_version_info(VersionInfo { version_escrow: 1, version_general: 1, version_unassigned: 1 }, self.user).await?,
         };
         let (dup_escrow, dup_unassigned) = tokio::try_join!(h.find_duplicates(self.user, &escrow), h.find_duplicates(self.user, &unassigned))?;
-        let ids: Vec<i32> = escrow.iter().chain(&unassigned).map(|c| c.card_db_id as i32).collect();
         Ok(DeckInfoResponse {
-            auction_history: Some(if q.auction_history { h.auction_history(&ids).await? } else { vec![] }),
             duplicate_escrow_card_id_pair_list: Some(dup_escrow),
             duplicate_unassigned_card_id_pair_list: Some(dup_unassigned),
             escrow_count: escrow.len() as u8,
@@ -404,11 +371,7 @@ impl Ctx<'_> {
             }
             _ => {}
         }
-        let history = if q.auction_history { h.auction_history(&[q.value]).await? } else { vec![] };
-        if q.auction_history {
-            log_info!("CardHouseComponent", "HUT: {u} auction assistant (800) for card {}: {} rows", q.value, history.len());
-        }
-        Ok(StickerBookStats2Response { stats: Some(stats), totals: Some(vec![]), auction_history: Some(history) }.to_struct())
+        Ok(StickerBookStats2Response { stats: Some(stats), totals: Some(vec![]) }.to_struct())
     }
 
     /// A card into the collection, from the trade pile or the unassigned items (a swap card back
@@ -562,7 +525,6 @@ impl Ctx<'_> {
         let mut clubs = self.hut.clubs.lock().unwrap();
         let c = clubs.entry(self.user).or_default();
         c.season_game = Some(if season { q.game_id as i64 } else { 0 });
-        c.online = online;
         Ok(MatchRegisterStartResponse::default().to_struct())
     }
 
@@ -625,53 +587,18 @@ impl Ctx<'_> {
                     _ => false,
                 }
             };
-            // A tournament game (trnmntEnter's run, matchmade like a season game) moves the club's
-            // bracket on and is not a season game. The game sends its TID with a win only (a loss
-            // comes with 0), so the tournament is the one its start or its eligibility check named.
-            let trn_tid = if q.tournament_id > 0 {
-                h.clubs.lock().unwrap().entry(self.user).or_default().trn_game = None;
-                q.tournament_id
-            } else {
-                h.clubs.lock().unwrap().entry(self.user).or_default().trn_game.take().unwrap_or(0)
-            };
-            log_info!("CardHouseComponent", "HUT: {} game ended: result {}, tournament {} (sent {})", self.user,
-                q.match_result.0, trn_tid, q.tournament_id);
-            let trn = if trn_tid > 0 {
-                super::card_house_trnmnt::record(h, self.user, trn_tid, won).await?
-            } else {
-                None
-            };
-            if season && trn.is_none() {
+            if season {
                 hut::seasons::record_result(self.srv, h, self.user, q.match_result.0).await;
             }
-            let paid_game = !h.eco.sandbox() && hut::now() >= started + 240;
-            if paid_game {
+            if !h.eco.sandbox() && hut::now() >= started + 240 {
                 // The Game Awards screen's Total Coins, which the client works out and sends; more
                 // than every award at its cap is not the client's own reckoning.
-                // An online game pays Values[1] % (ZamboniUltimateTeam's online multiplier): the
-                // client scales its award rates by it (getConfig CFGL slot 1, online/client/hut/
-                // hut_coins.cpp), so its CRED is already the online amount, capped at the most times it.
-                let online = std::mem::take(&mut h.clubs.lock().unwrap().entry(self.user).or_default().online);
-                let max = h.files.awards.max_game_credits() as i64;
-                let max = if online { max * hut::config::online_percent(&h.files.values) as i64 / 100 } else { max };
-                // A tournament game's awards are its round's multiplier more (TBNS: the client's
-                // "Tournament Bonus" line).
-                let max = trn.as_ref().map_or(max, |r| max * super::card_house_trnmnt::ROUND_BONUS[r.stage.min(3)] as i64 / 100);
-                let credits = (q.credits as i64).clamp(0, max) as i32;
-                log_info!("CardHouseComponent", "HUT: {} game awards {} coins, {credits} paid{}", self.user, q.credits,
-                    if online { " (online)" } else { "" });
+                let credits = q.credits.clamp(0, h.files.awards.max_game_credits());
+                log_info!("CardHouseComponent", "HUT: {} game awards {} coins, {credits} paid", self.user, q.credits);
                 h.deposit(self.user, credits).await?;
             }
-            let tournament = h.files.tournaments.iter().find(|t| t.info.tournament_id == trn_tid);
-            // The cup: the client's WON_CUP, or the final of the club's run won. It pays the
-            // tournament's Coin Bonus (Prize) besides its trophy, for a game long enough to pay.
-            let cup = q.match_result == MatchResult::CARDHOUSE_MATCHRESULT_WON_CUP || trn.as_ref().is_some_and(|r| r.cup);
-            if let (Some(t), true, true) = (tournament, cup, paid_game) {
-                log_info!("CardHouseComponent", "HUT: {} won tournament {trn_tid}: {} coins", self.user, t.info.prize);
-                h.deposit(self.user, t.info.prize).await?;
-            }
-            if let (Some(t), true) = (tournament, cup) {
-                h.count_cup(self.user).await?;
+            let tournament = h.files.tournaments.iter().find(|t| t.info.tournament_id == q.tournament_id);
+            if let (Some(t), MatchResult::CARDHOUSE_MATCHRESULT_WON_CUP) = (tournament, q.match_result) {
                 // Looked up by the id it is made with, so a second cup adds to the first.
                 let trophy = t.info.trophy_card_db_id as u32;
                 let (mut card, d) = h.card_by_db_id(trophy, self.user).await?;
@@ -696,11 +623,6 @@ impl Ctx<'_> {
             let c = clubs.entry(self.user).or_default();
             c.game_cards = Some(q.game_cards.clone().unwrap_or_default());
             c.started = Some(hut::now());
-            // A tournament game: named by the start, or else by an eligibility check (trnmnt 908,
-            // sent as Play Next Match goes to matchmaking) in the last 15 minutes. Taken either way.
-            let checked = c.trn_checked.take().filter(|&(_, at)| hut::now() < at + 900).map(|(t, _)| t);
-            c.trn_game = if q.tournament_id > 0 { Some(q.tournament_id) } else if c.online { checked } else { None };
-            log_info!("CardHouseComponent", "HUT: {} game started: tournament {:?} (sent {})", self.user, c.trn_game, q.tournament_id);
         }
         let Some(general) = h.general_info(self.user).await? else { return other("no hut_general_info row") };
         Ok(PlayGameResponse {
@@ -724,32 +646,36 @@ impl Ctx<'_> {
             CardState::CARDHOUSE_CARDSTATE_ACTIVE_HOME_KIT, CardState::CARDHOUSE_CARDSTATE_ACTIVE_STADIUM] {
             active.extend(h.card_list(self.user, STICKERBOOK, s).await?);
         }
-        let ids: Vec<i32> = active.iter().chain(squad.players.iter().flatten()).map(|c| c.card_db_id as i32).collect();
-        Ok(SquadLoadActiveResponse { auction_history: Some(h.auction_history(&ids).await?), active_cards: Some(active), squad_info: squad, target_user_id: q.target_user_id }.to_struct())
+        Ok(SquadLoadActiveResponse { active_cards: Some(active), squad_info: squad, target_user_id: q.target_user_id }.to_struct())
     }
 
-    /// The caller's squad (made active), another club's (read only: an opponent's lineup).
+    /// The caller's squad (made active), or another club's (read only: an opponent's lineup).
     async fn squad_load(&self, q: SquadLoadRequest) -> A {
         let h = self.hut;
         let (user, make_active) = if q.user_id >= 1 { (q.user_id, false) } else { (self.user, true) };
-        // Another club with no squad id (Stats > Leaderboards' "play this team", which knows the
-        // row's club alone): its active squad. Unanswered the game said "This team does not have a
-        // valid roster".
-        let mut squad_id = q.squad_id;
-        if user != self.user && squad_id < 1 {
-            match h.squad_list(user).await?.first() {
-                Some(first) => squad_id = first.squad_id,
-                None => return code(hut::ERR_UNKNOWN),
-            }
-        }
         // The game shows the club's name: the club's own, not its squad's.
-        let (s, gamer) = tokio::try_join!(h.squad(user, squad_id, make_active), h.gamer_info(user))?;
+        let (s, gamer) = tokio::try_join!(h.squad(user, q.squad_id, make_active), h.gamer_info(user))?;
         let Some(s) = s else { return code(hut::ERR_UNKNOWN) };
-        let logo = h.logo_of(s.logo_card_db_id);
-        let team_name = gamer.and_then(|g| g.team_name).or(s.squad_name.clone());
-        Ok(squad_response(s, team_name, logo, q.user_id))
+        Ok(SquadLoadResponse {
+            chemistry: s.chemistry as i32,
+            chng: s.chng as i32,
+            formation: s.formation_id as i32,
+            jersey_away_db_id: s.jersey_away_db_id,
+            jersey_home_db_id: s.jersey_home_db_id,
+            jersey_away_asset: s.jersey_away_asset,
+            jersey_home_asset: s.jersey_home_asset,
+            lines: s.lines,
+            logo_card_db_id: h.logo_of(s.logo_card_db_id),
+            manager: s.manager,
+            team_name: gamer.and_then(|g| g.team_name).or(s.squad_name),
+            players: s.players,
+            star_rating: s.star_rating as i32,
+            squad_id: s.squad_id,
+            stadium_db_id: s.stadium_db_id,
+            team_abbreviation: s.team_abbreviation,
+            user_id: q.user_id,
+        }.to_struct())
     }
-
 
     /// A pack of the store by its store id, one off the shelf (the starter pack) by its type; the
     /// one off the shelf is a new club's only (a club that has players has had it).
@@ -789,27 +715,4 @@ impl Ctx<'_> {
             server_time: hut::now(),
         }
     }
-}
-
-/// squadLoad's answer for a squad, under this name and logo.
-fn squad_response(s: SquadInfo, team_name: Option<String>, logo_card_db_id: u32, user_id: i64) -> Struct {
-    SquadLoadResponse {
-        chemistry: s.chemistry as i32,
-        chng: s.chng as i32,
-        formation: s.formation_id as i32,
-        jersey_away_db_id: s.jersey_away_db_id,
-        jersey_home_db_id: s.jersey_home_db_id,
-        jersey_away_asset: s.jersey_away_asset,
-        jersey_home_asset: s.jersey_home_asset,
-        lines: s.lines,
-        logo_card_db_id,
-        manager: s.manager,
-        team_name,
-        players: s.players,
-        star_rating: s.star_rating as i32,
-        squad_id: s.squad_id,
-        stadium_db_id: s.stadium_db_id,
-        team_abbreviation: s.team_abbreviation,
-        user_id,
-    }.to_struct()
 }

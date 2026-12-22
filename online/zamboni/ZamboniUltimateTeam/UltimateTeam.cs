@@ -47,15 +47,8 @@ public static class UltimateTeam
         BadgeTeams.TryGetValue(logoCardDbId, out var team) ? team
         : logoCardDbId >= 6000000 ? logoCardDbId - 6000000 : logoCardDbId;
 
-    // One of a team's other jerseys (tools/content/hut_cards.py OTHER_JERSEYS: 6500000 + 50000 for an
-    // away one + number * 1000 + team): its number. The game names the jersey from the DBID too
-    // (online/client/hut/uniforms.cpp).
-    public static uint? OtherJersey(CardData kit) =>
-        kit.mCardId != 0 && kit.mCardDbId >= 6500000 && kit.mCardDbId < 6600000 ? kit.mCardDbId % 50000 / 1000 : null;
-
     public static uint UniformOf(CardData kit, bool away)
     {
-        if (OtherJersey(kit) is uint number) return number;
         var team = kit.mCardId != 0 ? kit.mTeamId : 0;
         if (!KitUniforms.TryGetValue(team, out var uniforms) && !KitUniforms.TryGetValue(0, out uniforms)) return 0;
         return away ? uniforms.Away : uniforms.Home;
@@ -64,10 +57,6 @@ public static class UltimateTeam
     // game (its Blaze game id) is a season game, and a season game's result.
     public static Func<long, long, bool>? IsSeasonGame { get; set; }
     public static Func<long, MatchResult, Task>? SeasonGameFinished { get; set; }
-
-    // The goals (for, against) the game report gave the club's last game, taken (a tournament game's
-    // bracket score; the host's season goals).
-    public static Func<long, (int For, int Against)?>? TakeGameGoals { get; set; }
     private static string _packConfigPath;
     private static string _tournamentConfigPath;
     private static string _hutConfigConfigPath;

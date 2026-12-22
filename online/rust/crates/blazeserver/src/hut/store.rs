@@ -152,14 +152,6 @@ impl Hut {
         Ok(true)
     }
 
-    /// One more cup won: the hub's "Tournament Wins" is club stat 11 (SQL 12).
-    pub async fn count_cup(&self, user: i64) -> R<()> {
-        self.db.exec("UPDATE hut_general_info SET stats[12] = stats[12] + 1 \
-            WHERE user_id = $1::bigint AND array_length(stats, 1) >= 12", args![user]).await?;
-        self.increment_version(user, Version::General).await?;
-        Ok(())
-    }
-
     /// One more win, loss or overtime loss (stats 8, 9, 10; SQL arrays count from 1).
     pub async fn count_game(&self, user: i64, o: Outcome) -> R<()> {
         let i = match o {
@@ -282,13 +274,6 @@ impl Hut {
         let rows = self.db.rows("SELECT * FROM hut_cards WHERE db_id = $1::int AND user_id = $2::bigint", args![db_id as i32, user]).await?;
         Ok(rows.first().map(|r| (self.card(r), DeckType(col::<i32>(r, "deck_type") as u32)))
             .unwrap_or((CardData::default(), DeckType::CARDHOUSE_DECK_GENERAL)))
-    }
-
-    /// The card db ids from `lo` to `hi` the club owns (each once).
-    pub async fn owned_db_ids(&self, user: i64, lo: i32, hi: i32) -> R<Vec<i32>> {
-        let rows = self.db.rows("SELECT DISTINCT db_id FROM hut_cards WHERE user_id = $1::bigint AND db_id BETWEEN $2::int AND $3::int",
-            args![user, lo, hi]).await?;
-        Ok(rows.iter().map(|r| col::<i32>(r, "db_id")).collect())
     }
 
     pub async fn card_list(&self, user: i64, d: DeckType, state: CardState) -> R<Vec<CardData>> {
@@ -678,15 +663,12 @@ impl Hut {
         }).collect())
     }
 
-    /// One of the user's squads with its cards (made the active one when asked; only when the squad is
-    /// the user's: a squad id that is not left every squad inactive, and the club was then never an
-    /// offline opponent).
+    /// One of the user's squads with its cards (made the active one when asked).
     pub async fn squad(&self, user: i64, squad_id: i32, make_active: bool) -> R<Option<SquadInfo>> {
         // Only the squads whose flag changes: loading the active squad writes nothing, so it does not
         // wait for a WAL flush (most of a write's time under load).
         let rows = self.db.rows("WITH updated AS (UPDATE hut_squad_info SET active = (squad_id = $2::int) \
-                WHERE user_id = $1::bigint AND $3::boolean = true AND active IS DISTINCT FROM (squad_id = $2::int) \
-                AND EXISTS (SELECT 1 FROM hut_squad_info o WHERE o.user_id = $1::bigint AND o.squad_id = $2::int)) \
+                WHERE user_id = $1::bigint AND $3::boolean = true AND active IS DISTINCT FROM (squad_id = $2::int)) \
             SELECT s.*, g.team_abbreviation FROM hut_squad_info AS s INNER JOIN hut_gamer_info AS g ON s.user_id = g.user_id \
             WHERE s.user_id = $1::bigint AND s.squad_id = $2::int", args![user, squad_id, make_active]).await?;
         let Some(r) = rows.first() else { return Ok(None) };
@@ -725,13 +707,14 @@ impl Hut {
     }
 
     /// Up to ten other clubs' active squads, at random (single player's opponents).
-    /// Single Player's opponents: ten other clubs at random, each with its active squad (or its first, if
-    /// none is active). With none, the game offers only its own teams.
     pub async fn offline_opponents(&self, excluded: i64) -> R<Vec<OfflineOpponentTeam>> {
-        let rows = self.db.rows("SELECT * FROM (SELECT DISTINCT ON (user_id) * FROM hut_squad_info WHERE user_id <> $1::bigint ORDER BY user_id, active DESC, squad_id) s ORDER BY RANDOM() LIMIT 10", args![excluded]).await?;
+        let rows = self.db.rows("SELECT * FROM hut_squad_info WHERE active = true ORDER BY RANDOM() LIMIT 10", &[]).await?;
         let mut out = Vec::new();
         for r in rows {
             let user: i64 = col(&r, "user_id");
+            if user == excluded {
+                continue;
+            }
             let logo = self.card_list(user, DECK_STICKERBOOK, CardState::CARDHOUSE_CARDSTATE_ACTIVE_BADGE).await?
                 .first().map(|c| c.card_db_id).unwrap_or(0);
             let gamer = self.gamer_info(user).await?;

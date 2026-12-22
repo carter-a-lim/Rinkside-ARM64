@@ -33,13 +33,6 @@ const CLUB_BOARDS: [&str; 2] = ["ClubRankLB", "ClubRankSeasonalLB"];
 /// Hockey Ultimate Team's Online Seasons > Leaderboards: every HUT club by division, then points.
 const HUT_FOLDER: &str = "HUTSeasonalPlay";
 const HUT_BOARD: &str = "HUTSeasonRankLB";
-/// Hockey Ultimate Team's hub > Stats > Leaderboards asks for the "HUT" folder: the same board.
-/// Answered with another folder's tree, the screen waited on its spinner for good.
-const HUT_STATS_FOLDER: &str = "HUT";
-
-fn is_hut_folder(name: &str) -> bool {
-    name == HUT_FOLDER || name == HUT_STATS_FOLDER
-}
 const USER: ObjectType = ObjectType { component: 0x7802, ty: 1 };
 const CLUB: ObjectType = ObjectType { component: 11, ty: 1 };
 
@@ -113,7 +106,7 @@ fn tree(conn: &Arc<Conn>, folder: String) {
     last_folder().lock().unwrap().insert(conn.id, folder.clone());
     let (folder, boards, desc): (&str, &[&str], &[&str]) = match folder.as_str() {
         CLUB_FOLDER => (CLUB_FOLDER, &CLUB_BOARDS, &["Club rankings", "Club season rankings"]),
-        f if is_hut_folder(f) => (if f == HUT_FOLDER { HUT_FOLDER } else { HUT_STATS_FOLDER }, &[HUT_BOARD], &["Online Seasons"]),
+        HUT_FOLDER => (HUT_FOLDER, &[HUT_BOARD], &["Online Seasons"]),
         _ => (FOLDER, &[BOARD], &["Elo rating"]),
     };
     let s = |v: &str| Some(v.to_string());
@@ -162,15 +155,15 @@ async fn leaderboard_group(srv: &Arc<Server>, conn: &Conn, r: LeaderboardGroupRe
             column("name", "Club", "~nam", 200, "left"), num("points", "PTS", 62), num("wins", "W", 62), num("losses", "L", 62),
             num("otl", "OTL", 62), num("games", "GP", 62)]);
     }
-    if board.is_empty() && last_folder().lock().unwrap().get(&conn.id).is_some_and(|f| is_hut_folder(f)) {
+    if board.is_empty() && last_folder().lock().unwrap().get(&conn.id).map(String::as_str) == Some(HUT_FOLDER) {
         board = HUT_BOARD.into();
     }
     if board == HUT_BOARD {
         let size = crate::hut::seasons::standings(srv).await.len();
         return group(HUT_BOARD, "Online Seasons", "HUT Online Seasons", size, USER, vec![column("rank", "#", "~rnk", 44, "center"),
-            column("name", "Team", "~nam", 160, "left"), column("overall", "Overall", "~nam", 90, "center"),
-            column("division", "Division", "~nam", 110, "left"), num("points", "PTS", 52), num("wins", "W", 48),
-            num("losses", "L", 48), num("games", "GP", 48)]);
+            column("name", "Team", "~nam", 170, "left"), num("division", "DIV", 52), num("points", "PTS", 52),
+            column("record", "Season", "~nam", 90, "center"), column("goals", "GF-GA", "~nam", 70, "center"),
+            column("overall", "Overall", "~nam", 100, "center")]);
     }
     if is_player_board(&board) {
         return group(&board, "Players", "EASHL players", 0, USER, vec![column("rank", "#", "~rnk", 50, "center"),
@@ -245,7 +238,7 @@ async fn entries(srv: &Server, board: &str) -> Vec<Entry> {
             }
         };
     }
-    // The leaderboard's player card (HUT's board as well: Standing::board) (shared/frontend/branding_assets.cpp, WithRankCard) reads the Elo board's
+    // The leaderboard's player card (shared/frontend/branding_assets.cpp, WithRankCard) reads the Elo board's
     // cells by position: rank, player, then these. Keep this order. Status: what a signed-in
     // player is doing now (presence), else the match server's (RinkSide open), else Offline.
     let list = players(srv).await;

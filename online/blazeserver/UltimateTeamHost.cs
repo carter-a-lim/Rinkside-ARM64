@@ -57,7 +57,6 @@ public class UltimateTeamHost : IServerProvider
                 game.ServerPlayers.ContainsKey(userId);
             UltimateTeam.SeasonGameFinished = (userId, result) =>
                 Components.Blaze.SportsSeasonsComponent.RecordResult(userId, (int)result);
-            UltimateTeam.TakeGameGoals = Components.Blaze.SportsSeasonsComponent.TakeGoals;
             Logger.Info("Hockey Ultimate Team on");
             return true;
         }
@@ -182,7 +181,7 @@ public class UltimateTeamHost : IServerProvider
 
     private static readonly string[] ClubTables =
     {
-        "hut_watching", "hut_offer_info", "hut_trade_info", "hut_sales", "hut_cards", "hut_squad_info",
+        "hut_watching", "hut_offer_info", "hut_trade_info", "hut_cards", "hut_squad_info",
         "hut_gamer_info", "hut_version_info", "hut_general_info", "hut_tournaments", "hut_name_reservations"
     };
 

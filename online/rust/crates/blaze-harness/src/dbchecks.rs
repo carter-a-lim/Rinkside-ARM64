@@ -397,7 +397,7 @@ pub fn hut(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) {
         let r = c.call("CardHouseComponent.login", &Struct::new().with("PERS", "hut_user")).map_err(e)?;
         report.check("HUT: login names the club", r.body.str("NAME") == Some("Harness HT"), format!("{:?}", r.body.str("NAME")));
         let credits = crate::hutchecks::deck_credits(&mut c)?;
-        report.check("HUT: a new club starts on 1000 credits (HutStartingCredits' default, ZamboniUltimateTeam's)", credits == 1000, credits.to_string());
+        report.check("HUT: a new club starts on 0 credits (HutStartingCredits' default)", credits == 0, credits.to_string());
         let me = c.id as i128;
         crate::eashl::hut_board(report, &mut c, me, "Harness HT");
         Ok(())

@@ -162,7 +162,7 @@ pub fn run(report: &Report, core: SocketAddr, fake: &FakeMatch) {
         let t = tree(&mut c, "HUTSeasonalPlay")?;
         let g = ok(&mut c, "StatsComponent.getLeaderboardGroup", Struct::new().with("LBID", -1))?;
         report.check("stats: after the HUT folder the default board is HUT's", t.len() == 2 && g.str("BNAM") == Some("HUTSeasonRankLB")
-            && g.list("LIST").map(<[Value]>::len) == Some(8), format!("{:?}", g.str("BNAM")));
+            && g.list("LIST").map(<[Value]>::len) == Some(7), format!("{:?}", g.str("BNAM")));
         let r = rows(&ok(&mut c, "StatsComponent.getFilteredLeaderboard", Struct::new().with("NAME", "ClubInviteLB").with("IDLS", client::ints(&[me])))?);
         report.check("stats: a player board row: the player's name and a new player's zeros",
             r.len() == 1 && r[0].0 == me && r[0].1 == "stats_me" && r[0].3 == "0" && r[0].4 == ["1", "stats_me", "0", "0", "0", "0", "0"], format!("{r:?}"));
@@ -362,7 +362,7 @@ pub fn hut_board(report: &Report, c: &mut Client, user: i128, team: &str) {
         report.check("HUT board: the group counts every HUT club", g.str("BNAM") == Some("HUTSeasonRankLB") && g.int("LBSZ") == Some(1), format!("{:?}", g.int("LBSZ")));
         let b = board(c, "HUTSeasonRankLB")?;
         report.check("HUT board: the club by division, points and record", b == vec![(user, team.to_string(), 1, "0".to_string(),
-            ["1", team, "0-0-0", "Division 10", "0", "0", "0", "0"].map(String::from).to_vec())], format!("{b:?}"));
+            ["1", team, "10", "0", "0-0-0", "0-0", "0-0-0"].map(String::from).to_vec())], format!("{b:?}"));
         Ok(())
     });
 }

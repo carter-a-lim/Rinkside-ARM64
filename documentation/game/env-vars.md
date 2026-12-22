@@ -195,7 +195,6 @@ See [simulation-and-netplay.md](simulation-and-netplay.md) for the design. Netpl
 | `NHL_3V3_TEST_GAP` | Ticks of penalty clock between test penalties (default 1200) | `shared/gameplay/overtime.cpp` |
 | `NHL_3V3_TEST_ROSTER` | Roster skater index to call test penalties on | `shared/gameplay/overtime.cpp` |
 | `NHL_3V3_TEST_DELAYED` | `1`: call the `NHL_3V3_TEST_PENALTIES` in live play (a delayed penalty, boxed at its whistle) instead of at stoppages; also in Club Rules off Team Play lobby sessions | `shared/gameplay/overtime.cpp` |
-| `NHL_ANIM_GUARD` | `0` turns off the skater animation-object guard: a skater left with no animation object at a faceoff placement (sub_83355BE8; seen in an online HUT game after a forced test `end`) gets the normal one instead of crashing every copy at guest 0x0. Logs `[anim-guard]` (first 8) | `shared/gameplay/anim_object_guard.cpp` |
 | `NHL_3V3_TEST_SECONDS` | Length of EASHL 3 on 3 penalties in game-clock seconds instead of 60 (test: overlapping penalties) | `shared/gameplay/overtime.cpp` |
 | `NHL_3V3` | `1` forces EASHL 3 on 3 mode (dev, any mode) | `online/client/match/three_on_three.cpp`, `online/client/network/online.h` |
 | `NHL_COOP_VERSUS` | `0` turns co-op Play a Friend off (both friends on one side vs the CPU) | `online/client/match/match_rules.cpp` `CoopVersus` |

@@ -68,11 +68,6 @@ internal class StatsComponent : StatsComponentBase.Server
     // folder: every HUT club by division, then season points (SportsSeasonsComponent.Standings).
     private const string HutFolder = "HUTSeasonalPlay";
     private const string HutBoard = "HUTSeasonRankLB";
-    // The hub's Stats > Leaderboards asks for the "HUT" folder: the same board. Answered with
-    // another folder's tree, the screen waited on its spinner for good.
-    private const string HutStatsFolder = "HUT";
-
-    private static bool IsHutFolder(string? name) => name == HutFolder || name == HutStatsFolder;
 
     // A leaderboard screen asks for its folder's tree, then for the default group (no board
     // name, id -1) and shows the board that answer names: the default is the board of the
@@ -103,7 +98,7 @@ internal class StatsComponent : StatsComponentBase.Server
         var (folder, boards, desc) = request.mFolderName switch
         {
             ClubFolder => (ClubFolder, ClubBoards, new[] { "Club rankings", "Club season rankings" }),
-            HutFolder or HutStatsFolder => (request.mFolderName!, new[] { HutBoard }, new[] { "Online Seasons" }),
+            HutFolder => (HutFolder, new[] { HutBoard }, new[] { "Online Seasons" }),
             _ => (Folder, new[] { Board }, new[] { "Elo rating" })
         };
         _ = Task.Run(async () =>
@@ -150,7 +145,7 @@ internal class StatsComponent : StatsComponentBase.Server
                 }
             };
         if (string.IsNullOrEmpty(request.mBoardName) && LastFolder.TryGetValue(context.Connection.ID, out var last) &&
-            IsHutFolder(last))
+            last == HutFolder)
             request.mBoardName = HutBoard;
         if (request.mBoardName == HutBoard)
             return new LeaderboardGroupResponse
@@ -161,10 +156,10 @@ internal class StatsComponent : StatsComponentBase.Server
                 mKeyScopeNameValueListMap = new SortedDictionary<string, ScopeValues>(),
                 mStatKeyColumns = new List<StatDescSummary>
                 {
-                    Column("rank", "#", "~rnk", 44), Column("name", "Team", "~nam", 160, "left"),
-                    Column("overall", "Overall", "~nam", 90), Column("division", "Division", "~nam", 110, "left"),
-                    Column("points", "PTS", width: 52), Column("wins", "W", width: 48), Column("losses", "L", width: 48),
-                    Column("games", "GP", width: 48)
+                    Column("rank", "#", "~rnk", 44), Column("name", "Team", "~nam", 170, "left"),
+                    Column("division", "DIV", width: 52), Column("points", "PTS", width: 52),
+                    Column("record", "Season", "~nam", 90), Column("goals", "GF-GA", "~nam", 70),
+                    Column("overall", "Overall", "~nam", 100)
                 }
             };
         if (IsPlayerBoard(request.mBoardName))
@@ -219,10 +214,9 @@ internal class StatsComponent : StatsComponentBase.Server
             return (await SportsSeasonsComponent.Standings()).Select(c => new Entry(c.UserId, c.Name,
                 c.Season.Points.ToString(), new[]
                 {
-                    // The board's player card reads cells by position, as on the Elo board.
-                    $"{c.Wins}-{c.Losses}-{c.OvertimeLosses}", $"Division {c.Season.Division}", c.Season.Points.ToString(),
-                    c.Season.Wins.ToString(), c.Season.Losses.ToString(),
-                    (c.Season.Wins + c.Season.Losses + c.Season.OvertimeLosses).ToString()
+                    c.Season.Division.ToString(), c.Season.Points.ToString(),
+                    $"{c.Season.Wins}-{c.Season.Losses}-{c.Season.OvertimeLosses}",
+                    $"{c.Season.GoalsFor}-{c.Season.GoalsAgainst}", $"{c.Wins}-{c.Losses}-{c.OvertimeLosses}"
                 })).ToList();
         if (IsClubBoard(board))
             return Clubs.Standings().Select(c => new Entry(c.ClubId, c.Name, c.Points.ToString(),

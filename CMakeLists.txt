@@ -71,8 +71,6 @@ set(NHLLEGACY_SOURCES
     offline/rosters/player_type_guard.cpp
     shared/runtime/guard_patches.cpp
     shared/runtime/guard_patched.gen.cpp
-    # A skater with no animation object at a faceoff placement gets the normal one.
-    shared/gameplay/anim_object_guard.cpp
     shared/media/vp6_bridge.cpp
     # Game-side present_grade_* cvar definitions: the SDK-side color-grade pass
     # was never captured in the title patch, so a from-public-source runtime
@@ -318,10 +316,6 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE online/client/hut/hut_boosts.cpp)
     # HUT: a new club's logo and jerseys are the favourite team's (online/client/hut/hut_favorite.cpp).
     target_sources(nhllegacy PRIVATE online/client/hut/hut_favorite.cpp)
-    # HUT: an online game's Game Awards show the online multiplier's amount (online/client/hut/hut_coins.cpp).
-    target_sources(nhllegacy PRIVATE online/client/hut/hut_coins.cpp)
-    # HUT: the Auction Assistant's prices of a card already seen this session (online/client/hut/auction_prices.cpp).
-    target_sources(nhllegacy PRIVATE online/client/hut/auction_prices.cpp)
     # A dedicated game after a peer game: the peer game's tunnel is left out (online/client/network/tunnel_reuse.cpp).
     target_sources(nhllegacy PRIVATE online/client/network/tunnel_reuse.cpp)
     # Current NHL overtime: 3 on 3, a penalty gives the other team a skater.

@@ -7,13 +7,7 @@
 # Zcat: db sub-category column used to separate card tiers within a CardType
 # Zrating, zvictory, zlegendary, filter on real rating or card visuals
 # CardTypes: Player, Coach, Kit, Badge, Stadium, Training, Healing (no Contract: contracts are off, players never run out)
-# The store packs are upstream Zamboni's (github.com/ZamboniDevelopment/ZamboniUltimateTeam packs.yml): their prices,
-# card counts and odds, without their contract cards. Their rare arena (Zcat 4, which has no picture) is Zcat 3's.
-# The Starter Pack's jerseys and logo are the favourite team's.
-# Prices are RinkSide's (2026-12-21), set for a grind of about 5 offline games per 80+ player (a game pays
-# about 2,600): Peewee 750, Standard 2,000, Premium 3,500, Jumbo 7,000 (its rare 80+ weight 8, upstream 28.5),
-# Consumables 300, Team Items 500, Legacy 12,000. Every pack quick-sells for at most about half its price on
-# average and under 1% of packs for more than it (documentation/servers/zamboni-hut.md, pack economy).
+# Jerseys, logos and arenas are left out: NHL Legacy never finishes showing those cards.
 Packs:
 - PackId: 1
   PackStoreId: 0
@@ -32,12 +26,6 @@ Packs:
   ArtId: 0
   Loot:
     Guaranteed:
-    - CardType: Stadium
-      Count: 1
-      Filters:
-        Zcat:
-          RangeStart: 0
-          RangeEnd: 0
     - CardType: Training
       Count: 1
       Filters:
@@ -94,7 +82,7 @@ Packs:
         Rare: 0
 - PackId: 2
   PackStoreId: 60
-  CoinCost: 750
+  CoinCost: 250
   Attributes: 0
   Availability: 1
   StartDate: 0
@@ -142,7 +130,7 @@ Packs:
             RangeEnd: 1
 - PackId: 5
   PackStoreId: 61
-  CoinCost: 2000
+  CoinCost: 600
   Attributes: 0
   Availability: 1
   StartDate: 0
@@ -151,7 +139,7 @@ Packs:
   SaleType: 0
   State: 1
   Name: Standard Pack
-  Description: '12 items: 6 players and 6 more (a rare player, training, jerseys, logos).'
+  Description: '12 items: 6 players and 6 more (players, training).'
   Folder: 1
   Category: 0
   ArtId: 1
@@ -169,8 +157,6 @@ Packs:
       Weights:
         Player: 12
         Training: 29
-        Kit: 15
-        Badge: 15
       Items:
       - Category: Player
         CardType: Player
@@ -185,15 +171,9 @@ Packs:
           Zcat:
             RangeStart: 0
             RangeEnd: 2
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: false
-      - Category: Badge
-        CardType: Badge
 - PackId: 8
   PackStoreId: 62
-  CoinCost: 3500
+  CoinCost: 1200
   Attributes: 0
   Availability: 1
   StartDate: 0
@@ -202,7 +182,7 @@ Packs:
   SaleType: 0
   State: 1
   Name: Premium Pack
-  Description: '14 items: 4 players and 10 more (players, training, healing, coaches, jerseys, logos).'
+  Description: 14 items with at least 4 players rated 73 or more.
   Folder: 1
   Category: 0
   ArtId: 2
@@ -224,9 +204,6 @@ Packs:
         Training: 20
         Healing: 6
         Coach: 1.5
-        Stadium: 1.5
-        Kit: 3
-        Badge: 3
       Items:
       - Category: Player
         CardType: Player
@@ -251,24 +228,12 @@ Packs:
         CardType: Coach
         Filters:
           Rare: 0
-      - Category: Stadium
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 0
-            RangeEnd: 3
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: false
     - Count: 4
       Weights:
         Player: 17
         Training: 35
         Healing: 10
         Coach: 1
-        Stadium: 0.1
-        Kit: 13.9
       Items:
       - Category: Player
         CardType: Player
@@ -293,21 +258,9 @@ Packs:
         CardType: Coach
         Filters:
           Rare: 1
-      - Category: Stadium
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 3
-            RangeEnd: 3
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: true
-      - Category: Badge
-        CardType: Badge
 - PackId: 9
   PackStoreId: 63
-  CoinCost: 7000
+  CoinCost: 2500
   Attributes: 0
   Availability: 1
   StartDate: 0
@@ -316,7 +269,7 @@ Packs:
   SaleType: 0
   State: 1
   Name: Jumbo Pack
-  Description: '22 items: 6 players and 16 more (players, training, healing, coaches, jerseys, logos).'
+  Description: 22 items with at least 6 players rated 74 or more.
   Folder: 1
   Category: 0
   ArtId: 3
@@ -339,9 +292,6 @@ Packs:
         Training: 22
         Healing: 13
         Coach: 1.5
-        Stadium: 1.5
-        Kit: 3
-        Badge: 3
       Items:
       - Category: Player
         CardType: Player
@@ -349,7 +299,7 @@ Packs:
           ZRating:
             RangeStart: 73
             RangeEnd: 84
-        Rare: 0
+          Rare: 0
       - Category: Training
         CardType: Training
         Filters:
@@ -366,24 +316,12 @@ Packs:
         CardType: Coach
         Filters:
           Rare: 0
-      - Category: Stadium
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 0
-            RangeEnd: 3
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: false
     - Count: 4
       Weights:
-        Player: 8
+        Player: 28.5
         Training: 37
         Healing: 8
         Coach: 1
-        Stadium: 0.5
-        Kit: 5
       Items:
       - Category: Player
         CardType: Player
@@ -408,21 +346,9 @@ Packs:
         CardType: Coach
         Filters:
           Rare: 1
-      - Category: Stadium
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 3
-            RangeEnd: 3
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: true
-      - Category: Badge
-        CardType: Badge
 - PackId: 13
   PackStoreId: 64
-  CoinCost: 300
+  CoinCost: 150
   Attributes: 0
   Availability: 1
   StartDate: 0
@@ -485,69 +411,9 @@ Packs:
           Zcat:
             RangeStart: 3
             RangeEnd: 4
-- PackId: 25
-  PackStoreId: 65
-  CoinCost: 500
-  Attributes: 0
-  Availability: 1
-  StartDate: 0
-  EndDate: 0
-  Quantity: 0
-  SaleType: 0
-  State: 1
-  Name: Team Items Pack
-  Description: '8 team items: jerseys, logos, coaches and arenas.'
-  Folder: 1
-  Category: 0
-  ArtId: 5
-  Loot:
-    Limits:
-      Coach: 1
-      Stadium: 1
-    Randomized:
-    - Count: 8
-      Weights:
-        Kit: 30
-        KitAlternative: 15
-        Badge: 45
-        Coach: 3
-        CoachRare: 2
-        Stadium: 4.9
-        StadiumRare: 0.1
-      Items:
-      - Category: Kit
-        CardType: Kit
-        Filters:
-          Alternative: false
-      - Category: KitAlternative
-        CardType: Kit
-        Filters:
-          Alternative: true
-      - Category: Badge
-        CardType: Badge
-      - Category: Coach
-        CardType: Coach
-        Filters:
-          Rare: 0
-      - Category: CoachRare
-        CardType: Coach
-        Filters:
-          Rare: 1
-      - Category: Stadium
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 0
-            RangeEnd: 3
-      - Category: StadiumRare
-        CardType: Stadium
-        Filters:
-          Zcat:
-            RangeStart: 3
-            RangeEnd: 3
 - PackId: 38
   PackStoreId: 66
-  CoinCost: 12000
+  CoinCost: 1500
   Attributes: 0
   Availability: 1
   StartDate: 0

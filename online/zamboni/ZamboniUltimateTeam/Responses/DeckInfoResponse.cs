@@ -6,10 +6,6 @@ namespace ZamboniUltimateTeam.Responses;
 [TdfStruct]
 public struct DeckInfoResponse
 {
-    // The Auction Assistant's prices of the cards (HutTradeManager.AuctionHistory).
-    [TdfMember("AHST")]
-    public List<AHCardData> mAuctionHistory;
-
     [TdfMember("DUPE")] 
     public List<CardIdPair> mDuplicateEscrowCardIdPairList;
 

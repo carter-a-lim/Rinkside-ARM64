@@ -85,7 +85,7 @@ pub struct HutFiles {
     pub folders: Vec<Folder>,
     pub packs: Vec<Pack>,
     pub tournaments: Vec<Tournament>,
-    /// Settings by index ([0] the friend list limit); the client gets only CLIENT_VALUE_SLOTS.
+    /// Server-side settings by index ([0] the friend list limit); the client does not get them.
     pub values: Vec<i32>,
     pub awards: Awards,
 }
@@ -122,48 +122,16 @@ const fn award(rate: i32, cap: i32) -> Award {
 impl Default for Awards {
     fn default() -> Self {
         Awards {
-            // ZamboniUltimateTeam's rates (hut-config.yml); the caps are RinkSide's.
-            completion: 2500, goals: award(50, 10), shots: award(2, 40), hits: award(2, 30), faceoffs_won: award(2, 30),
-            time_on_attack: award(5, 20), power_play: award(1, 100), passes: award(1, 100), goals_against: award(-50, 10),
-            penalties: award(-2, 10), icings: award(-2, 5), offsides: award(-2, 5), fan_appreciation: 100,
+            completion: 400, goals: award(50, 10), shots: award(5, 40), hits: award(5, 30), faceoffs_won: award(5, 30),
+            time_on_attack: award(5, 20), power_play: award(0, 0), passes: award(1, 100), goals_against: award(-25, 10),
+            penalties: award(-5, 10), icings: award(-5, 5), offsides: award(-5, 5), fan_appreciation: 100,
         }
     }
 }
 
-/// The slots of hut-config.yml's Values the client reads (getConfig's CFGL). The auction house's
-/// (52-59 listing prices, 63-74 search ranges and steps, 75-76 bids, 77-79 trade offer coins) are
-/// named by the client itself: guest sub_82F8C9D8 copies them into its data under keys such as
-/// MINIMUMPRICE_INTERVAL, at CFGL offset slot * 8. A probe (each slot sent as 1000 + its index)
-/// agreed: Starting Price showed 1,054 (its default 53 under its minimum 54), Buy Now Price 1,057
-/// (its maximum 57), search Maximum Price 1,069. 103 is the Consumables pile's size (New Items
-/// showed "1/1,103"). Sent as 0 until 2026-12-19, they left every price fixed and room for one
-/// consumable. 60-62 (DURATION_*) are left out: the client lists 1 hour to 3 days by itself.
-pub const CLIENT_VALUE_SLOTS: [usize; 26] = [
-    52, 53, 54, 55, 56, 57, 58, 59, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 103,
-];
-
-/// getConfig's CFGL (144 entries): the Game Awards slots from `awards`, the slots in
-/// CLIENT_VALUE_SLOTS from `values` (a slot past its end stays 0); every other slot stays 0.
-/// Online games (matchRegisterStart's online flag) pay their Game Awards total x Values[1] %
-/// (ZamboniUltimateTeam's online multiplier is 200; the shipped file's 150); 100 without it.
-pub fn online_percent(values: &[i32]) -> i32 {
-    values.get(1).copied().filter(|v| *v > 0).unwrap_or(100)
-}
-
-pub fn client_config(values: &[i32], awards: &Awards) -> Vec<i64> {
-    let mut list = awards.client_config();
-    // Slot 1: the online percent, which the client scales an online game's award rates by
-    // (online/client/hut/hut_coins.cpp; an older client does not read it).
-    list[1] = online_percent(values) as i64;
-    for i in CLIENT_VALUE_SLOTS {
-        list[i] = values.get(i).copied().unwrap_or(0) as i64;
-    }
-    list
-}
-
 impl Awards {
-    /// The award slots of getConfig's CFGL (144 entries): each rate at an odd index from 27 and
-    /// its cap at the next, the Fan Appreciation base at 138; every other slot 0.
+    /// getConfig's CFGL (144 entries): only the award slots are set, each rate at an odd index from
+    /// 27 and its cap at the next, the Fan Appreciation base at 138; every other slot stays 0.
     pub fn client_config(&self) -> Vec<i64> {
         let mut list = vec![0i64; 144];
         let pairs = [award(self.completion, 1), self.goals, self.shots, self.hits, self.faceoffs_won, self.time_on_attack,

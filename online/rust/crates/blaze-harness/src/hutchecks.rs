@@ -31,14 +31,14 @@ pub const NO_TOURNAMENT_DATA: u32 = 6293604;
 /// The HutStartingCredits the HUT set's server runs with, so its clubs can buy packs and bid (the
 /// default is 0: dbchecks::hut checks it).
 pub const STARTING_CREDITS: i64 = 20_000;
-/// hut-config.yml's Awards at their caps (HutConfig.MaxGameCredits): 2500 + 50*10 + 2*40 + 2*30 +
-/// 2*30 + 5*20 + 1*100 + 1*100 + 100*10.
-pub const MAX_GAME_CREDITS: i64 = 4500;
+/// hut-config.yml's Awards at their caps (HutConfig.MaxGameCredits): 400 + 50*10 + 5*40 + 5*30 +
+/// 5*30 + 5*20 + 0 + 1*100 + 100*10.
+pub const MAX_GAME_CREDITS: i64 = 2600;
 /// fcc_headcoachcards 2000010: amount 36, skating +4 and shooting +4.
 const COACH: (i64, [i64; 5]) = (2_000_010, [4, 4, 0, 0, 0]);
 /// Store packs of packs.yml: PackStoreId (what createPack's PTYP takes) and CoinCost.
-pub const PEEWEE: (u32, i64) = (60, 750);
-pub const CONSUMABLES: (u32, i64) = (64, 300);
+pub const PEEWEE: (u32, i64) = (60, 250);
+pub const CONSUMABLES: (u32, i64) = (64, 150);
 /// A starter pack is PackId 1, free, once per club.
 const STARTER: u32 = 1;
 
@@ -182,7 +182,7 @@ pub fn compat_write(chk: &dyn Fn(&str, bool, String) -> bool, c: &mut Client) ->
     let sq = squad_save(c, 0, COMPAT_SQUAD, 1, &[1, 2, 3], &team)?;
     let listed = *cards.iter().find(|x| !team.contains(x)).ok_or("no card to list")?;
     let tid = list_card(c, listed, 100, 500, 86_400)?;
-    chk("HUT: a club (on HutStartingCredits' default, 1000), its starter pack, a squad and a listing are written", credits == 1000 && team.len() == 3 && sq.error == 0 && tid > 0,
+    chk("HUT: a club (on HutStartingCredits' default, 0), its starter pack, a squad and a listing are written", credits == 0 && team.len() == 3 && sq.error == 0 && tid > 0,
         format!("credits {credits}, {} cards, squad {}, trade {tid}", cards.len(), err(sq.error)));
     Ok(())
 }
@@ -193,7 +193,7 @@ pub fn compat_read(chk: &dyn Fn(&str, bool, String) -> bool, owner: &mut Client,
     let r = must(owner, "login", Struct::new().with("PERS", name.clone()))?;
     chk("HUT: login names the club the other server made", r.body.str("NAME") == Some(COMPAT_CLUB), format!("{:?}", r.body.str("NAME")));
     let credits = deck_credits(owner)?;
-    chk("HUT: the club's credits are as the other server left them, and the day's first login paid 250 (1250)", credits == 1250, credits.to_string());
+    chk("HUT: the club's credits are as the other server left them (0)", credits == 0, credits.to_string());
     let (list, active) = squad_list(owner)?;
     let loaded = match list.first() {
         Some((id, _)) => must(owner, "squadLoad", Struct::new().with("SQID", *id))?.body,
@@ -285,16 +285,14 @@ fn packs(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Stri
             !got.is_empty() && db == coins && deck == coins && rows == cards && mine == got.len() as i64 && r.body.int("NUM") == Some(got.len() as i128),
             format!("{} cards, coins hut_general_info {db} getDeckInfo {deck} want {coins}, rows {rows} want {cards}, owned {mine}", got.len()));
     }
-    // A Peewee pack's and a Consumables pack's coins: one Peewee pack, then a Consumables pack's
-    // left, which a Peewee pack cannot be bought with.
-    let left = CONSUMABLES.1;
-    pg.sql(&format!("UPDATE hut_general_info SET pucks = {} WHERE user_id = {id}", PEEWEE.1 + left))?;
+    // 400 coins: one Peewee pack (250), then 150 left, which a Peewee pack cannot be bought with.
+    pg.sql(&format!("UPDATE hut_general_info SET pucks = 400 WHERE user_id = {id}"))?;
     must(&mut c, "createPack", Struct::new().with("PTYP", PEEWEE.0))?;
     let rows = n(pg, &format!("SELECT count(*) FROM hut_cards WHERE user_id = {id}"));
     let r = ch(&mut c, "createPack", Struct::new().with("PTYP", PEEWEE.0))?;
     report.check("HUT: packs: a pack the club cannot pay for: NOT_ENOUGH_CREDITS, coins and cards unchanged",
-        r.error == NOT_ENOUGH_CREDITS && pucks(pg, id) == left && n(pg, &format!("SELECT count(*) FROM hut_cards WHERE user_id = {id}")) == rows,
-        format!("{} coins {} (want {left})", err(r.error), pucks(pg, id)));
+        r.error == NOT_ENOUGH_CREDITS && pucks(pg, id) == 150 && n(pg, &format!("SELECT count(*) FROM hut_cards WHERE user_id = {id}")) == rows,
+        format!("{} coins {} (want 150)", err(r.error), pucks(pg, id)));
     let r = ch(&mut c, "createPack", Struct::new().with("PTYP", CONSUMABLES.0))?;
     report.check("HUT: packs: a pack that costs exactly the coins left is bought, down to 0", r.error == 0 && pucks(pg, id) == 0,
         format!("{} coins {}", err(r.error), pucks(pg, id)));
@@ -432,41 +430,11 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     let late = bid(&mut c, tid, 1200)?;
     report.check("HUT: trades: a bid on a closed trade is refused and takes no coins", late.error != 0 && pucks(pg, cc) == STARTING_CREDITS, err(late.error));
 
-    // The Auction Assistant: the sale's price on the card's type, by any reply that shows the card;
-    // kept when a side clears the closed trade (the game does so once it has shown it).
-    ch(&mut a, "ISViewTrade", Struct::new().with("TID", tid).with("REM", 1))?;
-    let cleared = n(pg, &format!("SELECT count(*) FROM hut_trade_info WHERE trade_id = {tid}")) == 0;
-    let db = n(pg, &format!("SELECT db_id FROM hut_cards WHERE card_id = {x}"));
-    let v = must(&mut c, "viewCards", Struct::new().with("CARD", ids_value(&[x, z])).with("AHSD", true))?;
-    let price = |id: i64, tag: &str| v.body.list("AHST").unwrap_or(&[]).iter().filter_map(|a| a.as_struct())
-        .find(|a| a.int("DBID") == Some(id as i128)).and_then(|a| a.int(tag));
-    let zdb = n(pg, &format!("SELECT db_id FROM hut_cards WHERE card_id = {z}"));
-    report.check("HUT: trades: the Auction Assistant (AHST) has the sold card's average and last price, zeros for a card never sold",
-        cleared && price(db, "AHAS") == Some(1000) && price(db, "AHLS") == Some(1000) && price(db, "AHAT") == Some(0) && price(zdb, "AHAS") == Some(0),
-        format!("{:?} {:?} {:?}, unsold {:?}", price(db, "AHAS"), price(db, "AHLS"), price(db, "AHAT"), price(zdb, "AHAS")));
-    // Coins cannot be moved to a second account through a junk card.
-    let high = list_card(&mut a, cards[5], 1, 900_000, 3600)?;
-    let at = n(pg, &format!("SELECT buy_out_price FROM hut_trade_info WHERE trade_id = {high}"));
-    let own = list_card(&mut a, cards[4], 100, 0, 3600)?;
-    let mine = bid(&mut a, own, 50)?;
-    let over = bid(&mut b, own, 900_000)?;
-    report.check("HUT: trades: a buy-out over the card's ceiling is listed at the ceiling; a bid over it and a bid on one's own listing are refused",
-        (1_500..=225_000).contains(&at) && mine.error != 0 && over.error != 0 && n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {own}")) == 1,
-        format!("listed at {at} own {} bid {}", err(mine.error), err(over.error)));
-    pg.sql(&format!("INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) \
-        SELECT {zdb}, 100, 0, {ca}, {cc}, EXTRACT(EPOCH FROM now())::bigint FROM generate_series(1, 3)"))?;
-    let fourth = bid(&mut c, own, 50)?;
-    let other = bid(&mut b, own, 50)?;
-    report.check("HUT: trades: a club that bought 3 cards of one seller today cannot buy a fourth, another club can",
-        fourth.error != 0 && other.error == 0, format!("{} {}", err(fourth.error), err(other.error)));
-    pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 5000 WHERE trade_id = {own}"))?;
-    search(&mut c, false)?;
-
     // A short listing with a bid that met the reserve. The bid lands in the last 30 s of the
     // period, which C# answers by adding 30 s (an auction sniper's extension): the expiry is
     // brought forward in the database instead, so both servers are held to the same settlement.
     let (before_a, before_b) = (pucks(pg, ca), pucks(pg, cb));
-    let t2 = list_card(&mut a, y, 100, 1500, 2)?;
+    let t2 = list_card(&mut a, y, 100, 5000, 2)?;
     let r = bid(&mut b, t2, 150)?;
     pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 600 WHERE trade_id = {t2}"))?;
     search(&mut c, false)?;
@@ -661,14 +629,6 @@ fn discard(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), St
     let again = ch(&mut c, "discardCard", Struct::new().with("CID", x).with("CRED", 99_999))?;
     report.check("HUT: discardCard of the same card a second time is refused and pays nothing", again.error != 0 && pucks(pg, id) == before + price,
         format!("{} coins {}", err(again.error), pucks(pg, id)));
-    // The starter pack is free and comes again for a club with no players (or a deleted one): its
-    // cards quick-sell for 1 coin, so selling it and taking it again makes no coins.
-    report.check("HUT: a starter pack card quick-sells for 1 coin (a free pack makes no coins)", price == 1, format!("price {price}"));
-    let r = must(&mut c, "createPack", Struct::new().with("PTYP", PEEWEE.0))?;
-    let bought = cids(&r.body, "CDAT");
-    let prices: Vec<i64> = self::view(&mut c, &bought)?.iter().map(|x| x.int("PRIC").unwrap_or(0) as i64).collect();
-    report.check("HUT: a bought pack's cards keep their quick-sell price (15 and up)", !prices.is_empty() && prices.iter().all(|p| *p >= 15),
-        format!("prices {prices:?}"));
     Ok(())
 }
 
@@ -863,12 +823,10 @@ fn awards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     club(&mut c, "HUT Awards")?;
     let r = must(&mut c, "getConfig", Struct::new())?;
     let l = ints_of(&r.body, "CFGL");
-    let slots: [i128; 24] = [2500, 1, 50, 10, 2, 40, 2, 30, 2, 30, 5, 20, 1, 100, 1, 100, -50, 10, -2, 10, -2, 5, -2, 5];
-    // The auction house's own values (HutConfig.ClientValueSlots) are at 52-59, 63-79 and 103.
-    let auction = |i: usize| (52..=59).contains(&i) || (63..=79).contains(&i) || i == 103;
-    let rest = l.iter().enumerate().filter(|(i, v)| !(27..=50).contains(i) && *i != 138 && *i != 1 && !auction(*i) && **v != 0).count();
-    report.check("HUT: awards: getConfig's CFGL: 144 entries, the online percent at 1 (150), hut-config.yml's Awards at 27-50 (rate, cap) and 138, the auction house's values, every other 0",
-        l.len() == 144 && l[27..=50] == slots && l[138] == 100 && l[1] == 150 && rest == 0, format!("{} entries, 27-50 {:?}, 138 {:?}, {rest} others set",
+    let slots: [i128; 24] = [400, 1, 50, 10, 5, 40, 5, 30, 5, 30, 5, 20, 0, 0, 1, 100, -25, 10, -5, 10, -5, 5, -5, 5];
+    let rest = l.iter().enumerate().filter(|(i, v)| !(27..=50).contains(i) && *i != 138 && **v != 0).count();
+    report.check("HUT: awards: getConfig's CFGL: 144 entries, hut-config.yml's Awards at 27-50 (rate, cap) and 138, every other 0",
+        l.len() == 144 && l[27..=50] == slots && l[138] == 100 && rest == 0, format!("{} entries, 27-50 {:?}, 138 {:?}, {rest} others set",
             l.len(), l.get(27..=50), l.get(138)));
     let before = pucks(pg, id);
     must(&mut c, "playGame", play(1, 0, 0, &[]))?;
@@ -882,41 +840,31 @@ fn awards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     Ok(())
 }
 
-/// Three games of 4 minutes (run beside the other sections): an offline one ends with the Game
-/// Awards total it sends, one with more than every award at its cap, and an online one with the
-/// online amount the client sends (its rates x hut-config.yml Values[1] %, 150), paid as sent.
+/// Two games of 4 minutes (run beside the other sections): one ends with the Game Awards total it
+/// sends, one with more than every award at its cap.
 fn long_game(core: std::net::SocketAddr, pg: &Pg) -> Result<Vec<(String, bool, String)>, String> {
     let (mut a, _) = sign(core, ("hut_lg", 4370))?;
     let (mut b, _) = sign(core, ("hut_lg2", 4371))?;
-    let (mut o, _) = sign(core, ("hut_lg3", 4372))?;
     club(&mut a, "HUT Long A")?;
     club(&mut b, "HUT Long B")?;
-    club(&mut o, "HUT Long Online")?;
-    // As the game does before each game: offline (ONL 0) and online (ONL 1, a game id no season knows).
-    must(&mut a, "matchRegisterStart", Struct::new().with("GMID", 0).with("ONL", 0))?;
-    must(&mut o, "matchRegisterStart", Struct::new().with("GMID", 987_654).with("ONL", 1))?;
     must(&mut a, "playGame", play(1, 0, 0, &[]))?;
     must(&mut b, "playGame", play(1, 0, 0, &[]))?;
-    must(&mut o, "playGame", play(1, 0, 0, &[]))?;
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(245) {
         std::thread::sleep((Duration::from_secs(245).saturating_sub(started.elapsed())).min(20 * S));
-        for c in [&mut a, &mut b, &mut o] {
+        for c in [&mut a, &mut b] {
             c.call("UtilComponent.ping", &Struct::new()).map_err(e)?;
         }
     }
-    let (before_a, before_b, before_o) = (pucks(pg, a.id), pucks(pg, b.id), pucks(pg, o.id));
+    let (before_a, before_b) = (pucks(pg, a.id), pucks(pg, b.id));
     let ra = must(&mut a, "playGame", play(2, 1, 466, &[]))?;
     let rb = must(&mut b, "playGame", play(2, 2, 1_000_000, &[]))?;
-    let ro = must(&mut o, "playGame", play(2, 1, 699, &[]))?;
-    let (after_a, after_b, after_o) = (pucks(pg, a.id), pucks(pg, b.id), pucks(pg, o.id));
+    let (after_a, after_b) = (pucks(pg, a.id), pucks(pg, b.id));
     Ok(vec![
         ("HUT: awards: a game of 4 minutes pays the Game Awards total the client sends (CRED 466)".into(),
             after_a == before_a + 466 && ra.body.int("CRED") == Some(after_a as i128), format!("coins {before_a} -> {after_a}")),
         (format!("HUT: awards: a total above every award at its cap pays the cap ({MAX_GAME_CREDITS})"),
             after_b == before_b + MAX_GAME_CREDITS && rb.body.int("CRED") == Some(after_b as i128), format!("coins {before_b} -> {after_b}")),
-        ("HUT: awards: an online game (matchRegisterStart ONL 1) pays its CRED as sent, the client's online amount (466 x 150% = 699)".into(),
-            after_o == before_o + 699 && ro.body.int("CRED") == Some(after_o as i128), format!("coins {before_o} -> {after_o}")),
     ])
 }
 

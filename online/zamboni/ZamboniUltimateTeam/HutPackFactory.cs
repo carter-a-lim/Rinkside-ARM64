@@ -29,10 +29,6 @@ namespace ZamboniUltimateTeam
             if (cost > 0 && (await HutManager.GetGeneralInfo(userId))?.mCredits < cost) return null;
 
             var cards = await RollPackAsync(pack);
-            // A free pack (the starter pack, again for a club that sold every player or was deleted):
-            // its cards quick-sell for 1 coin, so it makes no coins (HutHelper prices a card only at 0 or less).
-            if (pack.StorePackTypeData.mCoinCost == 0)
-                for (var i = 0; i < cards.Count; i++) cards[i] = cards[i] with { mDiscardPrice = 1 };
 
             await using (var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString))
             {
@@ -56,9 +52,9 @@ namespace ZamboniUltimateTeam
             return cards;
         }
 
-        // No pack holds a contract (RinkSide has no contracts: UltimateTeam.PlayerContracts), even
-        // one a server's own packs.yml still lists.
-        private static readonly string[] NoCardTypes = { "Contract" };
+        // No pack holds a contract (RinkSide has no contracts: UltimateTeam.PlayerContracts),
+        // even one a server's own packs.yml still lists.
+        private const string NoCardType = "Contract";
 
         // A pack's cards, not saved yet.
         private static async Task<List<CardData>> RollPackAsync(Pack pack)
@@ -68,7 +64,7 @@ namespace ZamboniUltimateTeam
 
             foreach (var cardSpec in pack.Loot.Guaranteed)
             {
-                if (NoCardTypes.Contains(cardSpec.CardType)) continue;
+                if (cardSpec.CardType == NoCardType) continue;
                 for (int i = 0; i < cardSpec.Count; i++)
                 {
                     results.Add(await RollCard(cardSpec.CardType, cardSpec.Filters, results));
@@ -77,14 +73,14 @@ namespace ZamboniUltimateTeam
 
             foreach (var randomizedCategory in pack.Loot.Randomized)
             {
-                if (randomizedCategory.Items.All(item => NoCardTypes.Contains(item.CardType))) continue;
+                if (randomizedCategory.Items.All(item => item.CardType == NoCardType)) continue;
                 for (int i = 0; i < randomizedCategory.Count; i++)
                 {
                     CardSpec item;
                     do
                     {
                         item = PickWeightedItem(randomizedCategory);
-                    } while (NoCardTypes.Contains(item.CardType) ||
+                    } while (item.CardType == NoCardType ||
                              pack.Loot.Limits.TryGetValue(item.CardType, out int limit) && categoryCounts.GetValueOrDefault(item.CardType) >= limit);
 
                     var result = await RollCard(item.CardType, item.Filters, results);

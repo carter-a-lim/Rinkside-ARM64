@@ -176,7 +176,7 @@ name. Keys not in the file keep the defaults below.
 | `NewsTitle`, `NewsText`, `HutNewsText` | "RinkSide", welcome text, HUT text | News panel. Empty `NewsText` = none. |
 | `HutSandboxCredits` | 0 (9,999,999 before 2026-11-27) | > 0: HUT sandbox, every club always has this many credits (Online Seasons still count; their coin rewards are moot). 0 = the real economy. A slot's `zamboni-config.yml` that names the key keeps its value. |
 | `HutMinimumCredits` | 0 | Floor of credits (0 = off). |
-| `HutStartingCredits` | 1000 (ZamboniUltimateTeam's, from 2026-12-21; 0 from 2026-11-28; 20000 before) | A new club's credits (a player's first club only). `HutWinCredits` / `HutDrawCredits` / `HutLossCredits` are unused since 2026-11-28 (kept so old ymls load): a game pays its Game Awards total (`hut-config.yml` `Awards`, [zamboni-hut.md](zamboni-hut.md)), an online one 1.5x that (`Values[1]` 150; the client shows and sends the online amount). |
+| `HutStartingCredits` | 0 (20000 until 2026-11-28) | A new club's credits. `HutWinCredits` / `HutDrawCredits` / `HutLossCredits` are unused since 2026-11-28 (kept so old ymls load): a game pays its Game Awards total (`hut-config.yml` `Awards`, [zamboni-hut.md](zamboni-hut.md)). |
 | `TickerMessages` | two Discord/stats lines | Ticker lines. |
 
 Environment variables read by this server: `NHL_DEDICATED_OBSERVER_KEY` (observer key shared with relays),
@@ -618,11 +618,10 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
 - `StatsComponent.cs`: leaderboards. Folder `main` with board `RinkSide_Elo` (id 1; every match-server account by rating;
   columns rank, name, status, tier, Elo, W, L, GP; the on-screen player card in `shared/frontend/branding_assets.cpp` reads cells by
   position, so keep this order), folder `Club` with boards `ClubRankLB`, `ClubRankSeasonalLB` (same table), and folder
-  `HUTSeasonalPlay` (HUT Online Seasons > Leaderboards) or `HUT` (the HUT hub's Stats > Leaderboards; answered with
-  another folder's tree until 2026-12-19, so that screen spun for good) with board `HUTSeasonRankLB`: every HUT club
+  `HUTSeasonalPlay` (HUT Online Seasons > Leaderboards) with board `HUTSeasonRankLB`: every HUT club
   (`SportsSeasonsComponent.Standings`: `hut_gamer_info` joined with `hut_general_info` and the `HutSeason` settings) by
-  division, season points, goal difference, all-time wins; columns rank, team, overall W-L-OTL, "Division N", PTS, season W,
-  L, GP, in the Elo board's order for the player card. A leaderboard screen asks for its folder's tree and then for the default group (empty name, id -1); that
+  division, season points, goal difference, all-time wins; columns rank, team, DIV, PTS, season W-L-OTL, GF-GA, overall
+  W-L-OTL. A leaderboard screen asks for its folder's tree and then for the default group (empty name, id -1); that
   answer names the board it shows, so the default is the board of the folder the connection asked for last
   (`LastFolder`), else `RinkSide_Elo`. The tree
   and EASHL stat values are sent as notifications after an empty answer (`GetLeaderboardTreeAsyncAsync`,

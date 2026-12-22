@@ -8,7 +8,6 @@
 //! filters from packs.yml) are numbers this server owns.
 
 pub mod coach;
-pub mod daily;
 pub mod config;
 pub mod packs;
 pub mod schema;
@@ -119,12 +118,6 @@ pub struct Club {
     /// The jerseys and logos were put back in the collection (once a club in this process).
     pub kits_checked: bool,
     pub started: Option<u32>,
-    /// The game being played is online (matchRegisterStart): it pays its awards x Values[1] %.
-    pub online: bool,
-    /// The last tournament eligibility check (trnmnt 908): its tournament and time.
-    pub trn_checked: Option<(i32, u32)>,
-    /// The tournament of the game being played (components/card_house_trnmnt.rs).
-    pub trn_game: Option<i32>,
 }
 
 pub struct Hut {
@@ -137,8 +130,6 @@ pub struct Hut {
     pub uniforms: HashMap<u32, (u32, u32)>,
     /// fcc_badges: logo card db id -> team.
     pub badge_teams: HashMap<u32, u32>,
-    /// The leagues My Collection counts (stickerBookStats2's year context): fcc_leagues' up to 15. The game keeps
-    /// those counts for leagues 0-15 only: one of the PWHL's league (16) zeroes every league's count.
     pub league_ids: Vec<i32>,
     pub clubs: Mutex<HashMap<i64, Club>>,
     /// Each club's head coach boosts as last read (coach.rs); a card read adds its owner's.
@@ -231,7 +222,7 @@ async fn try_start(db: &Arc<Db>, cfg: &Config) -> Result<Hut, String> {
     let uniforms = schema::kit_uniforms(db).await.map_err(e)?;
     log_info!("UltimateTeamHost", "HUT: uniforms for {} teams' jerseys", uniforms.len());
     let badge_teams = schema::badge_teams(db).await.map_err(e)?;
-    let league_ids = db.rows("SELECT DISTINCT leagueid FROM fcc_leagues WHERE leagueid < 16 ORDER BY leagueid ASC", &[]).await.map_err(e)?
+    let league_ids = db.rows("SELECT DISTINCT leagueid FROM fcc_leagues ORDER BY leagueid ASC", &[]).await.map_err(e)?
         .iter().map(|r| r.get::<_, i32>(0)).collect();
     let files = config::load()?;
     if files.values.is_empty() {
@@ -276,9 +267,6 @@ impl Hut {
     }
 
     pub fn uniform_of(&self, kit: &CardData, away: bool) -> u32 {
-        if let Some(number) = other_jersey(kit) {
-            return number;
-        }
         let team = if kit.card_id != 0 { kit.team_id } else { 0 };
         match self.uniforms.get(&team).or_else(|| self.uniforms.get(&0)) {
             Some((home, a)) => if away { *a } else { *home },
@@ -331,13 +319,6 @@ impl Hut {
         }
         c
     }
-}
-
-/// One of a team's other jerseys (tools/content/hut_cards.py OTHER_JERSEYS: 6500000 + 50000 for an away one +
-/// number * 1000 + team): its number. The game names the jersey from the DBID too (online/client/hut/uniforms.cpp).
-pub fn other_jersey(kit: &CardData) -> Option<u32> {
-    (kit.card_id != 0 && (6_500_000..6_600_000).contains(&kit.card_db_id))
-        .then(|| kit.card_db_id % 50_000 / 1_000)
 }
 
 /// Trophies, jerseys and logos sell for nothing.

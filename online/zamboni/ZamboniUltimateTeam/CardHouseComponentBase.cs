@@ -20,7 +20,6 @@ public static class CardHouseComponentBase
         getDeckInfo = 301,
         moveCard = 304,
         playGame = 305,
-        playedGameReward = 306,  // NHL Legacy: after a single player game's playGame ENDING (guest sub_82FCDF90 names it)
         assignCards = 307,
         storePlayAFriendGame = 308,
         getFriendHistory = 309,
@@ -56,14 +55,9 @@ public static class CardHouseComponentBase
         ISRemoveWatch = 806,
         storeGetPackTypes = 808,
         storePackQuantities = 810,
-        getDailyRewardsInfo = 817,  // NHL Legacy: Extras > View Daily Reward Status (guest sub_82FCDF90 names it)
         tournamentList = 901,
         tournamentSaveData = 903,
         tournamentLoadData = 904,
-        trnmntsList = 906,  // NHL Legacy: Tournaments, a category's tournaments (guest TrnmntsListRequest)
-        trnmntEligibility = 908,  // NHL Legacy: Play Next Match's check before it matchmakes
-        trnmntCategories = 913,  // NHL Legacy: Tournaments' first request
-        trnmntEnter = 914,  // NHL Legacy: a tournament's bracket
         trnmntsUpcoming = 916,  // NHL Legacy: the live tournaments to come (the hub's panel)
         matchRegisterStart = 1000,
         matchRegisterFinish = 1001,
@@ -91,7 +85,6 @@ public static class CardHouseComponentBase
             CardHouseComponentCommand.getDeckInfo => typeof(DeckInfoRequest),
             CardHouseComponentCommand.moveCard => typeof(MoveCardRequest),
             CardHouseComponentCommand.playGame => typeof(PlayGameRequest),
-            CardHouseComponentCommand.playedGameReward => typeof(PlayedGameRewardRequest),
             CardHouseComponentCommand.assignCards => typeof(AssignCardsRequest),
             CardHouseComponentCommand.storePlayAFriendGame => typeof(StorePlayAFriendGameRequest),
             CardHouseComponentCommand.getFriendHistory => typeof(NumericRequest),
@@ -127,14 +120,9 @@ public static class CardHouseComponentBase
             CardHouseComponentCommand.ISRemoveWatch => typeof(ISRemoveWatchRequest),
             CardHouseComponentCommand.storeGetPackTypes => typeof(StoreGetPackTypesRequest),
             CardHouseComponentCommand.storePackQuantities => typeof(StorePackQuantitiesRequest),
-            CardHouseComponentCommand.getDailyRewardsInfo => typeof(GetDailyRewardsInfoRequest),
             CardHouseComponentCommand.tournamentList => typeof(NullStruct),
             CardHouseComponentCommand.tournamentSaveData => typeof(TournamentSaveDataRequest),
             CardHouseComponentCommand.tournamentLoadData => typeof(TournamentLoadDataRequest),
-            CardHouseComponentCommand.trnmntsList => typeof(TrnmntsListRequest),
-            CardHouseComponentCommand.trnmntEligibility => typeof(TrnmntEligibilityRequest),
-            CardHouseComponentCommand.trnmntCategories => typeof(TrnmntCategoriesRequest),
-            CardHouseComponentCommand.trnmntEnter => typeof(TrnmntEnterRequest),
             CardHouseComponentCommand.trnmntsUpcoming => typeof(TrnmntsUpcomingRequest),
             CardHouseComponentCommand.matchRegisterStart => typeof(MatchRegisterStartRequest),
             CardHouseComponentCommand.matchRegisterFinish => typeof(MatchRegisterFinishRequest),
@@ -156,7 +144,6 @@ public static class CardHouseComponentBase
             CardHouseComponentCommand.getDeckInfo => typeof(DeckInfoResponse),
             CardHouseComponentCommand.moveCard => typeof(MoveCardResponse),
             CardHouseComponentCommand.playGame => typeof(PlayGameResponse),
-            CardHouseComponentCommand.playedGameReward => typeof(PlayedGameRewardResponse),
             CardHouseComponentCommand.assignCards => typeof(AssignCardsResponse),
             CardHouseComponentCommand.storePlayAFriendGame => typeof(NullStruct),
             CardHouseComponentCommand.getFriendHistory => typeof(GetFriendHistoryResponse),
@@ -192,14 +179,9 @@ public static class CardHouseComponentBase
             CardHouseComponentCommand.ISAdminOffer => typeof(ISAdminOfferResponse),
             CardHouseComponentCommand.storeGetPackTypes => typeof(StoreGetPackTypesResponse),
             CardHouseComponentCommand.storePackQuantities => typeof(StorePackQuantitiesResponse),
-            CardHouseComponentCommand.getDailyRewardsInfo => typeof(GetDailyRewardsInfoResponse),
             CardHouseComponentCommand.tournamentList => typeof(TournamentListResponse),
             CardHouseComponentCommand.tournamentSaveData => typeof(TournamentSaveDataResponse),
             CardHouseComponentCommand.tournamentLoadData => typeof(TournamentLoadDataResponse),
-            CardHouseComponentCommand.trnmntsList => typeof(TrnmntsListResponse),
-            CardHouseComponentCommand.trnmntEligibility => typeof(TrnmntEligibilityResponse),
-            CardHouseComponentCommand.trnmntCategories => typeof(TrnmntCategoriesResponse),
-            CardHouseComponentCommand.trnmntEnter => typeof(TrnmntEnterResponse),
             CardHouseComponentCommand.trnmntsUpcoming => typeof(TrnmntsUpcomingResponse),
             CardHouseComponentCommand.matchRegisterStart => typeof(MatchRegisterStartResponse),
             CardHouseComponentCommand.matchRegisterFinish => typeof(NumericResponse),
@@ -438,42 +420,6 @@ public static class CardHouseComponentBase
 
         [BlazeCommand((ushort)CardHouseComponentCommand.getUserReliabilityInfo)]
         public virtual Task<UserReliabilityInfoResponse> GetUserReliabilityInfoAsync(NumericRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.playedGameReward)]
-        public virtual Task<PlayedGameRewardResponse> PlayedGameRewardAsync(PlayedGameRewardRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.getDailyRewardsInfo)]
-        public virtual Task<GetDailyRewardsInfoResponse> GetDailyRewardsInfoAsync(GetDailyRewardsInfoRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.trnmntsList)]
-        public virtual Task<TrnmntsListResponse> TrnmntsListAsync(TrnmntsListRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.trnmntEligibility)]
-        public virtual Task<TrnmntEligibilityResponse> TrnmntEligibilityAsync(TrnmntEligibilityRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.trnmntCategories)]
-        public virtual Task<TrnmntCategoriesResponse> TrnmntCategoriesAsync(TrnmntCategoriesRequest request, BlazeRpcContext context)
-        {
-            throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
-        }
-
-        [BlazeCommand((ushort)CardHouseComponentCommand.trnmntEnter)]
-        public virtual Task<TrnmntEnterResponse> TrnmntEnterAsync(TrnmntEnterRequest request, BlazeRpcContext context)
         {
             throw new BlazeRpcException(Blaze3RpcError.ERR_COMMAND_NOT_FOUND);
         }

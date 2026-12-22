@@ -189,11 +189,6 @@ internal class SportsSeasonsComponent : BlazeServerComponent<SportsSeasonsCompon
         if (only == null || only == all[1].BlazeId) Goals[all[1].BlazeId] = (all[1].Score, all[0].Score);
     }
 
-    // The goals the club's last game report gave, taken: a tournament game's bracket score (it is
-    // not a season game).
-    public static (int For, int Against)? TakeGoals(long userId) =>
-        Goals.TryRemove(userId, out var goals) ? goals : null;
-
     // A season game's result (ZamboniUltimateTeam's MatchResult: won 1, lost 2, a draw 4).
     // The tenth game ends the season: enough points hold the division (more go up, the
     // most win its title, too few go down), with that many coins.

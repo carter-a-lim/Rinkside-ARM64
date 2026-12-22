@@ -131,9 +131,7 @@ public static class HutHelper
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
 
-        // The leagues My Collection counts (stickerBookStats2's year context): the game keeps those counts for
-        // leagues 0-15 only, and one of the PWHL's league (16) zeroes every league's count.
-        const string sql = "SELECT DISTINCT leagueid FROM fcc_leagues WHERE leagueid < 16 ORDER BY leagueid ASC";
+        const string sql = "SELECT DISTINCT leagueid FROM fcc_leagues ORDER BY leagueid ASC";
 
         await using var cmd = new NpgsqlCommand(sql, conn);
         await using var reader = await cmd.ExecuteReaderAsync();
@@ -208,10 +206,6 @@ public static class HutHelper
         LOSS,
         OTL
     }
-
-    // Club stats (hut_general_info.stats, GeneralInfo): 7 the date, 8 wins, 9 losses, 10 overtime
-    // losses, 11 the hub's "Tournament Wins".
-    public const int TournamentWinsStat = 11;
 
     public static async Task IncrementGeneralInfo(long userId, Outcome outcome)
     {

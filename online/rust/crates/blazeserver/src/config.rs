@@ -116,7 +116,7 @@ impl Default for Config {
             hut_news_text: "Ultimate Team with this season's players: earn coins in games, open packs and climb the Online Seasons divisions.".into(),
             hut_sandbox_credits: 0,
             hut_minimum_credits: 0,
-            hut_starting_credits: 1000, // ZamboniUltimateTeam's: a player's first club
+            hut_starting_credits: 0,
             eashl_level_since: "2026-12-13".into(),
             ticker_messages: vec![
                 "Join the RinkSide Discord: zamboni.gg/discord".into(),

@@ -6,7 +6,7 @@ page is how it lives in our code instead: the engine changes as recompiled-code 
 roster, older saves converted at boot.
 
 User decisions (2026-12-17): the rules play **offline only**; nothing that could split an online match; **no PWHL in
-HUT or GM Connected**. 2026-12-20: HUT gets the PWHL's logo and jersey cards, still no PWHL players.
+HUT or GM Connected**.
 
 ## What it adds
 
@@ -74,10 +74,7 @@ The rule message also clears the No Escape state, so nothing carries from one ma
 Our runtime asset patches (`shared/frontend/branding_assets.cpp`: scorebug logos, direct Lobby, spectating tag) read files through
 `Source()`, which prefers `_mods`, so they apply on the update's overlays and main menu; the log says when one does not.
 
-HUT: `tools/content/hut_cards.py` cards no PWHL player (it stops if one would get a card) but gives its 12 teams logo
-and jersey cards and puts them in `fcc12_leagues` as league 16. My Collection gets a PWHL tab
-(`tools/content/ui_patch.py` `HUT_PWHL_TAB`; the client lists league 16's teams and names it, see
-[zamboni-hut](../servers/zamboni-hut.md)).
+HUT: `tools/content/hut_cards.py` lists leagues 0-11 only and stops if a PWHL player or team would get a card.
 GM Connected: its league template is server data (`tools/content/gmc_template*.py`), not made from this database.
 
 ## Saves

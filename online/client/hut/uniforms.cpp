@@ -8,74 +8,32 @@
 #include "shared/runtime/guest_call.h"
 
 
-// --- HUT jerseys, logos and arenas ------------------------------------------------------
+// --- HUT jerseys and logos ----------------------------------------------------------------
 // A custom card's kind (its custom subtype: 1 logo, 2 home jersey, 3 away jersey, 4 arena)
 // is a byte of the game's card record (+672, read by sub_82F999C8) that the server's card
 // data does not carry. Every jersey and logo card had none, so My Collection hid them (none
 // could be made active) and the club wore Anaheim's home jersey and logo whatever the squad
 // named. The kind follows from the card's DBID (+616) as the game numbers them
 // (CARDHOUSE_DBID_BADGE 6000000, CARDHOUSE_DBID_KIT 6300000) and as online/zamboni's kit
-// cards do: logos 6000000-6099999, arenas 6200000-6299999, home jerseys 6300000-6399999, away
-// jerseys 6400000-6499999, and a team's other jerseys (its third, retro, ... ones) 6500000 + number
-// * 1000 + team for a dark (home) one, 6550000 + number * 1000 + team for a light (away) one
-// (tools/content/hut_cards.py OTHER_JERSEYS). The card's team (+676) comes from the server already.
-// An arena card without its kind was drawn as a blank jersey card, and the pack reveal could
-// stop on it.
-namespace {
-constexpr uint32_t kOtherJerseys = 6500000, kOtherAway = 50000;
-
-bool IsJersey(uint32_t dbid) { return dbid >= 6300000 && dbid < 6600000; }
-
-// A jersey card's team: 6300000 / 6400000 + team, or an other jersey's (team below 1000).
-uint32_t JerseyTeam(uint32_t dbid) { return dbid >= kOtherJerseys ? dbid % 1000 : dbid % 100000; }
-}  // namespace
-
-namespace {
-// The kind of a card record (or of a copy of one: the same layout) that has none of its own.
-uint32_t CustomKind(uint32_t card, uint8_t* base) {
-  const uint32_t dbid = REX_LOAD_U32(card + 616);
-  if (dbid >= 6000000 && dbid < 6100000) return 1;
-  if (dbid >= 6200000 && dbid < 6300000) return 4;
-  if (dbid >= 6300000 && dbid < 6400000) return 2;
-  if (dbid >= 6400000 && dbid < 6500000) return 3;
-  if (dbid >= kOtherJerseys && dbid < 6600000) return dbid % 100000 >= kOtherAway ? 3 : 2;
-  return 0;
-}
-
-uint32_t Kind(uint32_t card, uint8_t* base) {
-  const uint32_t own = REX_LOAD_U8(card + 672);
-  return own != 0 ? own : CustomKind(card, base);
-}
-}  // namespace
-
+// cards do: logos 6000000-6099999, home jerseys 6300000-6399999, away jerseys
+// 6400000-6499999. The card's team (+676) comes from the server already.
 REX_EXTERN(__imp__sub_82F999C8);
 extern "C" REX_FUNC(sub_82F999C8) {
   const uint32_t card = ctx.r3.u32;
   __imp__sub_82F999C8(ctx, base);
-  if (ctx.r3.u32 == 0) ctx.r3.u64 = CustomKind(card, base);
+  if (ctx.r3.u32 != 0) return;
+  const uint32_t dbid = REX_LOAD_U32(card + 616);
+  if (dbid >= 6000000 && dbid < 6100000) ctx.r3.u64 = 1;
+  else if (dbid >= 6300000 && dbid < 6400000) ctx.r3.u64 = 2;
+  else if (dbid >= 6400000 && dbid < 6500000) ctx.r3.u64 = 3;
 }
-
-// The kind tests read +672 themselves: is a logo (sub_82F99A28), a home or away jersey
-// (sub_82F99A00), a home jersey (sub_82F999E8), an arena (sub_82F99A40). The card details
-// (sub_82F7BFF8, which makes My Collection's and the card view's CAPACITY, kit and logo
-// fields) ask them of its copy of the card, so a custom arena's CAPACITY was never set and the
-// card showed "undefined". They answer by the kind above.
-extern "C" REX_FUNC(sub_82F99A28) { ctx.r3.u64 = Kind(ctx.r3.u32, base) == 1; }
-extern "C" REX_FUNC(sub_82F99A00) {
-  const uint32_t k = Kind(ctx.r3.u32, base);
-  ctx.r3.u64 = k == 2 || k == 3;
-}
-extern "C" REX_FUNC(sub_82F999E8) { ctx.r3.u64 = Kind(ctx.r3.u32, base) == 2; }
-extern "C" REX_FUNC(sub_82F99A40) { ctx.r3.u64 = Kind(ctx.r3.u32, base) == 4; }
 
 // A logo or jersey card's asset (+680, read by sub_82F999D0); the server's card data has
 // none, so every logo was asset 0, Anaheim's, and every jersey its team's first. A logo's is
 // its team's logo, the card's team (+676). A jersey's is its team's jersey it stands for, as
 // the club's jersey's uniform id is DBID * 100 + asset (online/client HUT: a club's jerseys): the
 // server sends its number (its team's current home or away jersey) as the card's jersey
-// number (JERS, the card record's +80 at +88). An arena's is its picture's number
-// (fe/ion/artassets/cards/cards_stadium/cards_stadium_<n>: the arena card 6200000 + n, fcc_stadium's
-// assetid), which sub_82FE5670 makes its ASSET_ID.
+// number (JERS, the card record's +80 at +88).
 REX_EXTERN(__imp__sub_82F999D0);
 extern "C" REX_FUNC(sub_82F999D0) {
   const uint32_t card = ctx.r3.u32;
@@ -83,8 +41,7 @@ extern "C" REX_FUNC(sub_82F999D0) {
   if (ctx.r3.u32 != 0) return;
   const uint32_t dbid = REX_LOAD_U32(card + 616);
   if (dbid >= 6000000 && dbid < 6100000) ctx.r3.u64 = REX_LOAD_U32(card + 676);
-  else if (dbid >= 6200000 && dbid < 6300000) ctx.r3.u64 = dbid - 6200000;
-  else if (IsJersey(dbid)) ctx.r3.u64 = REX_LOAD_U8(card + 88);
+  else if (dbid >= 6300000 && dbid < 6500000) ctx.r3.u64 = REX_LOAD_U8(card + 88);
 }
 
 // sub_82FE5670(club, card id, DBID, kind, &info) describes a card for My Collection; its
@@ -107,9 +64,9 @@ extern "C" REX_FUNC(sub_82FE5670) {
     c.r4.u64 = 0x8232DE14;  // "%d"
     c.r5.u64 = dbid - 6000000;
     sub_826EF3E0(c, base);
-  } else if (IsJersey(dbid)) {
+  } else if (dbid >= 6300000 && dbid < 6500000) {
     REX_STORE_U32(name, 0);
-    c.r3.u64 = JerseyTeam(dbid);
+    c.r3.u64 = dbid % 100000;  // its team
     c.r4.u64 = REX_LOAD_U32(info + 140);
     c.r5.u64 = name;
     c.r6.u64 = 32;
@@ -176,8 +133,8 @@ std::vector<uint32_t> TeamUniforms(PPCContext &ctx, uint8_t *base, uint32_t team
 // card's.
 uint32_t KitJersey(PPCContext &ctx, uint8_t *base, uint32_t uniform) {
   const uint32_t dbid = uniform / 100;
-  if (!IsJersey(dbid)) return 0;
-  const uint32_t team = JerseyTeam(dbid), jersey = team * 100 + uniform % 100;
+  if (dbid < 6300000 || dbid >= 6500000) return 0;
+  const uint32_t team = dbid % kCustomTeams, jersey = team * 100 + uniform % 100;
   const std::vector<uint32_t> jerseys = TeamUniforms(ctx, base, team);
   if (jerseys.empty()) return 0;
   return std::find(jerseys.begin(), jerseys.end(), jersey) != jerseys.end() ? jersey : jerseys[0];

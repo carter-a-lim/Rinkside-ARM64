@@ -58,6 +58,7 @@ COPY public.fcc12_stadium (carddbid, capacity, biodescription, weightrare, carda
 6200003	40	StadiumDetailDesc	0	1	StadiumDesc_4	3	0	80	1	EA SPORTS ™ Arena4	4	Stadium	2
 6200004	70	StadiumDetailDesc	0	1	StadiumDesc_5	4	0	80	1	EA SPORTS ™ Arena5	4	Stadium	3
 6200005	90	StadiumDetailDesc	10	1	StadiumDesc_6	5	0	80	1	EA SPORTS ™ Arena6	4	Stadium	3
+6200006	100	StadiumDetailDesc	5	2	StadiumDesc_7	100	0	80	0	EA SPORTS ™ Arena7	4	Stadium	4
 \.
 
 

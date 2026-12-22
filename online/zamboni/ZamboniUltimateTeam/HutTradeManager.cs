@@ -321,36 +321,8 @@ public static class HutTradeManager
             await HutManager.IncrementVersionInfo(bump.User, bump.Type);
     }
 
-    // Buys one club may make from one seller in a day: a second account cannot be fed coins
-    // through a run of overpriced listings.
-    public const int PairBuysPerDay = 3;
-
-    // The most coins a card may be listed, bid or offered for: a ceiling by rating (rares half
-    // again), so a junk card cannot carry a second account's coins across. It sits above what packs
-    // make such a card worth: a real sale is never refused. Selling cheap is the seller's business.
-    public static int PriceCeiling(CardData card)
-    {
-        var player = (short)card.mCardSubTypeId <= (short)CardSubType.CARDHOUSE_CARD_TYPE_PLAYER_GK;
-        var high = !player ? 5_000 : card.mRating switch
-        {
-            <= 69 => 1_500, <= 74 => 3_000, <= 79 => 7_500, <= 84 => 25_000, <= 89 => 60_000, _ => 150_000
-        };
-        if (card.mRareFlag != 0) high = high * 3 / 2;
-        return Math.Max(high, (int)HutHelper.QuickSellPrice(card));
-    }
-
     public static async Task<long> InsertTrade(ISStartRequest request, long userId, string sellerName)
     {
-        var listed = await HutManager.GetCards(new[] { request.mCardId }, userId);
-        if (listed.Count == 0) throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
-        if (request.mReserve < 0 || request.mCredits < 0 || (request.mCredits > 0 && request.mCredits < request.mReserve))
-            throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH);
-        // A price over the card's ceiling is listed at the ceiling (the Trade Pile shows it): the
-        // game's only word for a refusal is "There was a server error".
-        var high = PriceCeiling(listed[0]);
-        var start = Math.Min(request.mReserve, high);
-        var buyOut = Math.Min(request.mCredits, high);
-
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -373,10 +345,10 @@ public static class HutTradeManager
 
         cmd.Parameters.AddWithValue("user_id", userId);
         cmd.Parameters.AddWithValue("card_id", request.mCardId);
-        cmd.Parameters.AddWithValue("starting_price", start);
+        cmd.Parameters.AddWithValue("starting_price", request.mReserve);
         cmd.Parameters.AddWithValue("seller_name", sellerName);
 
-        cmd.Parameters.AddWithValue("buy_out_price", buyOut);
+        cmd.Parameters.AddWithValue("buy_out_price", request.mCredits);
         cmd.Parameters.AddWithValue("trade_state", (int)TradeState.CARDHOUSE_TRADESTATE_ACTIVE);
         cmd.Parameters.AddWithValue("duration_seconds", request.mPeriod);
         // cmd.Parameters.AddWithValue("duration_seconds", 20);
@@ -401,39 +373,12 @@ public static class HutTradeManager
         await conn.OpenAsync();
         await using var tx = await conn.BeginTransactionAsync();
 
-        long seller, listedCard;
         await using (var lockCmd = new NpgsqlCommand(
-                         "SELECT user_id, card_id FROM hut_trade_info WHERE trade_id = @t AND trade_state = 1 FOR UPDATE", conn, tx))
+                         "SELECT 1 FROM hut_trade_info WHERE trade_id = @t AND trade_state = 1 FOR UPDATE", conn, tx))
         {
             lockCmd.Parameters.AddWithValue("t", request.mTradeId);
-            await using var r = await lockCmd.ExecuteReaderAsync();
-            if (!await r.ReadAsync())
+            if (await lockCmd.ExecuteScalarAsync() == null)
                 return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
-            (seller, listedCard) = (r.GetInt64(0), r.GetInt64(1));
-        }
-
-        // Not one's own listing; no more coins than the card can be listed for; a few buys a day
-        // from one seller (coins moved between two accounts of one player).
-        var listedCards = await HutManager.GetCards(new[] { listedCard }, seller);
-        var ceiling = listedCards.Count > 0 ? PriceCeiling(listedCards[0]) : 0;
-        if (seller == userId || request.mCredits > ceiling)
-        {
-            Logger.Warn($"HUT: {userId} offer of {request.mCredits} on trade {request.mTradeId} refused (seller {seller}, ceiling {ceiling})");
-            return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
-        }
-        await using (var pairCmd = new NpgsqlCommand(
-                         "SELECT COUNT(*) FROM hut_sales WHERE seller_id = @seller AND buyer_id = @buyer AND credits > 0 AND sold_at_seconds > @since",
-                         conn, tx))
-        {
-            pairCmd.Parameters.AddWithValue("seller", seller);
-            pairCmd.Parameters.AddWithValue("buyer", userId);
-            pairCmd.Parameters.AddWithValue("since", (long)UltimateTeam.TimeNowSeconds() - 86_400);
-            var bought = (long)(await pairCmd.ExecuteScalarAsync())!;
-            if (bought >= PairBuysPerDay)
-            {
-                Logger.Warn($"HUT: {userId} offer on trade {request.mTradeId} refused: {bought} buys from {seller} today");
-                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
-            }
         }
 
         // A bid must beat the bids standing (state 7); refused and refunded offers do not count.
@@ -673,20 +618,6 @@ public static class HutTradeManager
             bumps.Add((buyerId, HutManager.VersionType.Escrow));
         }
 
-        // The Auction Assistant's prices and the buys a day from one seller read it.
-        await using (var cmd = new NpgsqlCommand(
-                         "INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) " +
-                         "SELECT db_id, @credits, @cards, @seller, @buyer, @now FROM hut_cards WHERE card_id = @card", conn, tx))
-        {
-            cmd.Parameters.AddWithValue("card", cardId);
-            cmd.Parameters.AddWithValue("credits", price);
-            cmd.Parameters.AddWithValue("cards", offerBackCards.Count);
-            cmd.Parameters.AddWithValue("seller", sellerId);
-            cmd.Parameters.AddWithValue("buyer", buyerId);
-            cmd.Parameters.AddWithValue("now", (long)UltimateTeam.TimeNowSeconds());
-            await cmd.ExecuteNonQueryAsync();
-        }
-
         await AddCoins(sellerId, price, conn, tx, bumps);
     }
 
@@ -738,11 +669,8 @@ public static class HutTradeManager
         await cmd.ExecuteNonQueryAsync();
     }
 
-    // Auctions that ran out are settled first, as for a search: the Watch List alone (a bidder who
-    // never searches again) showed a won auction at 0 seconds, still open, and the card never came.
     public static async Task<List<ISTradeInfo>> GetWatchedTrades(long userId)
     {
-        await CleanAndExecuteExpired();
         var watchedTrades = new List<ISTradeInfo>();
         var tradesToRemove = new List<long>();
 
@@ -962,50 +890,5 @@ public static class HutTradeManager
 
         var result = await cmd.ExecuteScalarAsync();
         return (long)result;
-    }
-
-    // The Auction Assistant's prices (AHST) from the market itself: listings up now (their current price, the high bid
-    // or else the start; their buy-outs) and the sales, which are the coin offers accepted (a card offer has no price):
-    // the last 24 hours' average, low and high, and the last one of all. Every card asked has a row, zeros for one never
-    // traded (the game shows N/A), so a price the client keeps is cleared too.
-    public static async Task<List<AHCardData>> AuctionHistory(IReadOnlyCollection<int> dbIds)
-    {
-        var list = new List<AHCardData>();
-        if (dbIds.Count == 0) return list;
-        await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
-        await conn.OpenAsync();
-        const string sql = @"
-            WITH m AS (SELECT c.db_id, t.trade_id, t.buy_out_price,
-                    CASE WHEN t.highest_bid > 0 THEN t.highest_bid ELSE t.starting_price END AS cur,
-                    t.trade_state = 1 AND t.created_at_seconds + t.duration_seconds > @now AS up
-                FROM hut_trade_info t JOIN hut_cards c ON c.card_id = t.card_id WHERE c.db_id = ANY(@ids)),
-            u AS (SELECT db_id, COUNT(*) AS up, AVG(cur) AS cap, MIN(cur) AS clp, MAX(cur) AS chp,
-                    AVG(NULLIF(GREATEST(buy_out_price, 0), 0)) AS bap, MIN(NULLIF(GREATEST(buy_out_price, 0), 0)) AS blp,
-                    MAX(NULLIF(GREATEST(buy_out_price, 0), 0)) AS bhp
-                FROM m WHERE up GROUP BY db_id),
-            s AS (SELECT db_id, AVG(credits) FILTER (WHERE sold_at_seconds > @since) AS sap,
-                    MIN(credits) FILTER (WHERE sold_at_seconds > @since) AS slp,
-                    MAX(credits) FILTER (WHERE sold_at_seconds > @since) AS shp,
-                    (ARRAY_AGG(credits ORDER BY sold_at_seconds DESC, sale_id DESC))[1] AS last
-                    FROM hut_sales WHERE db_id = ANY(@ids) AND credits > 0 AND cards = 0 GROUP BY db_id)
-            SELECT i.db_id, up::float8, cap::float8, clp::float8, chp::float8, bap::float8, blp::float8, bhp::float8,
-                sap::float8, slp::float8, shp::float8, last::float8
-            FROM (SELECT DISTINCT UNNEST(@ids) AS db_id) i LEFT JOIN u USING (db_id) LEFT JOIN s USING (db_id)";
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("ids", dbIds.ToArray());
-        cmd.Parameters.AddWithValue("now", (long)UltimateTeam.TimeNowSeconds());
-        cmd.Parameters.AddWithValue("since", (long)UltimateTeam.TimeNowSeconds() - 86_400);
-        await using var r = await cmd.ExecuteReaderAsync();
-        uint N(int i) => r.IsDBNull(i) ? 0 : (uint)Math.Max(0, Math.Round(r.GetDouble(i)));
-        while (await r.ReadAsync())
-        {
-            list.Add(new AHCardData
-            {
-                mDbId = r.GetInt32(0), mAvailable = N(1),
-                mCurAvg = N(2), mCurLow = N(3), mCurHigh = N(4), mBuyAvg = N(5), mBuyLow = N(6), mBuyHigh = N(7),
-                mSoldAvg = N(8), mSoldLow = N(9), mSoldHigh = N(10), mAveragePrice = N(8), mLastPrice = N(11),
-            });
-        }
-        return list;
     }
 }

@@ -125,8 +125,8 @@ public class ZamboniConfig
     public int HutSandboxCredits { get; set; } = 0;
     // Hockey Ultimate Team: credits a club never goes below (0: off, the club spends what it earns).
     public int HutMinimumCredits { get; set; } = 0;
-    // The credits of a new club (a player's first): ZamboniUltimateTeam's 1000.
-    public int HutStartingCredits { get; set; } = 1000;
+    // The credits of a new club.
+    public int HutStartingCredits { get; set; } = 0;
     // The EASHL player level (EashlStats.Level): only team games from this UTC date (or date and
     // time) on give XP, so every player starts at level 1 when levels come in. Not a date: no XP.
     public string EashlLevelSince { get; set; } = "2026-12-13";

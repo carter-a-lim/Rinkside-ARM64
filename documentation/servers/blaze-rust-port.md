@@ -101,7 +101,7 @@ leaves the SDK's stub, which replies `ERR_COMMAND_NOT_FOUND`. "Notifications sen
 | 2249 | OSDKSettingsComponent (ZamboniCommonComponents) | 2 of 2 | - | fetchSettings, fetchSettingsGroups |
 | 2268 | OsdkOnlinePassComponent (ZamboniCommonComponents) | 1 of 1 | - | fetchGates |
 | 2262 | OsdkTicker2Component (`TickerComponent`) | 3 of 3 | - | registerArgs, getMessages, updateFilters |
-| 2148 | CardHouseComponent (HUT, database only) | 58 of 58 | - | login ... getUserReliabilityInfo (see inventory.json) |
+| 2148 | CardHouseComponent (HUT, database only) | 50 of 51 | - | login ... getUserReliabilityInfo (see inventory.json) |
 
 `preAuth` advertises components 1, 4, 5, 7, 9, 10, 11, 12, 13, 15, 21, 25, 28, 2249, 2250, 2251, 2262, 2268, 30722; the
 game also calls 2069, 2070, 2148, 2257 and 2271, which are served although not listed.
@@ -806,7 +806,7 @@ made at once (429 ms at 50, 8.3 s at 200); Rust's stays near the relay's own sta
   `describe` gives PostgreSQL's message and SQLSTATE (tokio-postgres prints "db error" alone).
 - **Start-up** (`hut/mod.rs`, `hut/schema.rs`; UltimateTeamHost.Start): the yml files copied into the working folder
   when missing; C#'s HUT DDL statement for statement; the `ClubsGeneration` reset (generation 1, master #243) under
-  `pg_advisory_xact_lock(2148)` in one transaction, deleting the eleven club tables and the `HutSeason` settings; the
+  `pg_advisory_xact_lock(2148)` in one transaction, deleting the ten club tables and the `HutSeason` settings; the
   `fcc_*` tables loaded from the `Static/*.sql` pg_dumps by COPY in a transaction per file, keyed by its SHA-256 in
   `hut_static_files` (upper-case hex as C# writes it, so neither server reloads the other's), the orphaned player cards
   remapped after a new card set; the consumable, logo and stale state-4 fixes; jersey numbers, kit uniforms, badge
@@ -822,17 +822,14 @@ made at once (429 ms at 50, 8.3 s at 200); Rust's stays near the relay's own sta
   `online/zamboni/ZamboniUltimateTeam` (`Static/*.sql`, `*.yml`) by its path at build time. These dumps are already
   in the repository (the NHL card set from `tools/content/hut_cards.py` and the original Zamboni HUT tables); nothing is copied
   or committed by the port.
-- **CardHouse** (`components/card_house.rs`): every command C# answers (58: `playedGameReward` and
-  `setSpecialReward` empty answers since 2026-12-19; the daily reward `getDailyRewardsInfo` (`hut/daily.rs`) and the
-  tournament brackets `trnmntCategories`/`trnmntsList`/`trnmntEnter`/`trnmntEligibility`
-  (`components/card_house_trnmnt.rs`, raw TDF structs) since 2026-12-21): login, gamer info and the name reservation, deck info with the starting credits once for good
+- **CardHouse** (`components/card_house.rs`): every command C# answers (49; `setSpecialReward` is an SDK stub there
+  too): login, gamer info and the name reservation, deck info with the starting credits once for good
   (`hut_credit_grants`), cards (move, assign, discard at the card's own quick-sell price, apply, salary cap, activate,
   sticker book stats and search, view), packs (store packs by store id, the starter pack once, coins and cards in one
   transaction), squads (save, copy, load, load active, list, rename, delete, opponents), the transfer market
   (`hut/trade.rs`: list, search, view, bid, buy-out, card offers, accept and reject by the seller only, settlement of
-  expired auctions, also when the watch list is read, watching; price ceilings and per-pair buy limits (`hut_sales`); the Auction
-  Assistant's `AHST`), tournaments (list, save and load data, brackets), play game (results, coins after 4 minutes,
-  tournament rounds and cups, trophies of tournaments.yml), match register, the friends screens, staff bonus, reliability, persistence, store
+  expired auctions, watching), tournaments (list, save and load data), play game (results, coins after 4 minutes,
+  trophies of tournaments.yml), match register, the friends screens, staff bonus, reliability, persistence, store
   quantities, getConfig (`hut-config.yml`). `HutSandboxCredits` (default 0), `HutMinimumCredits`,
   `HutStartingCredits`, `HutWin/Draw/LossCredits`, `EashlLevelSince` (the EASHL player level, blaze.md) as C#.
 - **Online Seasons** (`hut/seasons.rs`): SportsSeasons (2070) and SportsCups (2069) with C#'s divisions, the
@@ -1215,12 +1212,12 @@ pass's guards (9985d532 last), ported to the Rust server. This replaces section 
   (ten 3-bit boosts), read again at getDeckInfo, squadSave and squadLoadActive (`Hut::coaches`), added to every
   player card as it is read (its owner's coach), never stored.
 - **No contracts**: player cards hold 99 games (new cards, changePlayers); at start every player card is set to 99 and
-  contract cards (201, 86) and their listings are deleted; no pack rolls a "Contract" item, even one a server's own packs.yml still
-  lists (`NO_CARD_TYPES`). A team's other jersey card (6500000 range) sends its number from its DBID (`other_jersey`). changePlayers takes STAT only for players (a consumable's STAT is its face amount).
+  contract cards (201, 86) and their listings are deleted; no pack rolls a "Contract" item, even one a server's own
+  packs.yml still lists. changePlayers takes STAT only for players (a consumable's STAT is its face amount).
 - **Start-up** (`hut/mod.rs`, `hut/schema.rs`): the yml files synced as SyncConfigFiles (`<file>.shipped`, an
   operator's edit kept with a warning, a file from before `.shipped` kept as `.bak-<time>`); MigrateTraining once per
   database (`hut_migrations` 'training-boosts', advisory lock 2149); the face amount (STAT[3]) of attribute training and
-  health cards made before. `HutStartingCredits` defaults to 1000 (ZamboniUltimateTeam's; 0 until 2026-12-21); `HutWin/Draw/LossCredits` are still read and unused.
+  health cards made before. `HutStartingCredits` defaults to 0; `HutWin/Draw/LossCredits` are still read and unused.
 - **Cards**: attribute training (51-62) and health cards are made with STAT [0,0,0,amount,0,0]; trophies, jerseys and
   logos are worth 0 (quick-sell price, viewCards, discardCard); the auction search's "not retired" filter applies to
   players only.
@@ -1229,9 +1226,8 @@ pass's guards (9985d532 last), ported to the Rust server. This replaces section 
   with DCID `0x7F000000 | team` gives a club with no logo that team's logo and regular home and away jerseys, active.
   The sandbox's grant of every jersey and logo is gone, as in C#.
 - **Game Awards** (`hut/config.rs`, C# HutConfig): hut-config.yml `Awards` (rate and cap per award, Fan Appreciation);
-  getConfig answers CFGL, 144 entries: the award slots and `CLIENT_VALUE_SLOTS` from `Values` (the auction house's
-  limits and steps, 52-59 and 63-79, and the Consumables pile size 103; zamboni-hut.md names each); a game of 4 minutes pays its playGame CRED clamped
-  to `max_game_credits` (4500 with the shipped file), up to that times `Values[1]` % (150) for an online game (matchRegisterStart `ONL` 1, `Club.online`; the client sends the online amount, scaled by CFGL slot 1). The yml reader takes one-level flow
+  getConfig answers CFGL, 144 entries with only the award slots set; a game of 4 minutes pays its playGame CRED clamped
+  to `max_game_credits` (2600 with the shipped file), with no online multiplier. The yml reader takes one-level flow
   maps (`{ Rate: 50, Cap: 10 }`).
 - **getGameRewards** (2148/1101): GMID echoed, no consumable or pack.
 - **Online Seasons** (`hut/seasons.rs`): division ids on the wire as 11 - d, the list worst first, the shield's number,

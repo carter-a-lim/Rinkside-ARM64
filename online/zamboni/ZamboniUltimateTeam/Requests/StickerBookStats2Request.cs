@@ -6,10 +6,6 @@ namespace ZamboniUltimateTeam.Requests;
 [TdfStruct]
 public struct StickerBookStats2Request
 {
-    // Asks for the Auction Assistant's prices (AHST) of the card VALU names (its DBID).
-    [TdfMember("AHSD")]
-    public bool mAuctionHistory;
-
     [TdfMember("BASE")] 
     public byte mBASE;
     

@@ -264,12 +264,6 @@ pub fn note_report(srv: &Server, game: u64, game_type: &str, lines: Option<&[(Va
     }
 }
 
-/// The goals (for, against) the game report gave the club's last game, taken: a tournament
-/// game's bracket score (they are not a season game's).
-pub fn take_goals(user: i64) -> Option<(i32, i32)> {
-    goals().lock().unwrap().remove(&user)
-}
-
 /// A season game's result (MatchResult: won 1 or 3, lost 2 or 5, a draw 4). The tenth game ends the
 /// season: enough points hold the division (more go up, the most win its title, too few go down).
 pub async fn record_result(srv: &Server, hut: &Hut, user: i64, result: u8) {
@@ -358,9 +352,8 @@ impl Standing {
     /// record, goals for and against, the all-time record.
     pub fn board(&self) -> (String, Vec<String>) {
         let s = &self.season;
-        // The board's player card reads cells by position, as on the Elo board (stats.rs entries).
-        (s.points().to_string(), vec![format!("{}-{}-{}", self.wins, self.losses, self.otl), format!("Division {}", s.division),
-            s.points().to_string(), s.wins.to_string(), s.losses.to_string(), (s.wins + s.losses + s.otl).to_string()])
+        (s.points().to_string(), vec![s.division.to_string(), s.points().to_string(), format!("{}-{}-{}", s.wins, s.losses, s.otl),
+            format!("{}-{}", s.goals_for, s.goals_against), format!("{}-{}-{}", self.wins, self.losses, self.otl)])
     }
 }
 

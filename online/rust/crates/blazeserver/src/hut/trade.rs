@@ -14,24 +14,6 @@ use crate::log::log_error;
 
 const MAX_SEARCH_PAGE: i32 = 100;
 
-/// Buys one club may make from one seller in a day: a second account cannot be fed coins through
-/// a run of overpriced listings.
-const PAIR_BUYS_PER_DAY: i64 = 3;
-
-/// The most coins a card may be listed, bid or offered for: a ceiling by rating (rares half
-/// again), so a junk card cannot carry a second account's coins across. It sits above what packs
-/// make such a card worth: a real sale is never refused. Selling cheap is the seller's business.
-pub fn price_ceiling(c: &CardData) -> i32 {
-    let player = c.card_sub_type_id.0 <= CardSubType::CARDHOUSE_CARD_TYPE_PLAYER_GK.0;
-    let high = if player {
-        match c.rating { 0..=69 => 1_500, 70..=74 => 3_000, 75..=79 => 7_500, 80..=84 => 25_000, 85..=89 => 60_000, _ => 150_000 }
-    } else {
-        5_000
-    };
-    let high = if c.rare_flag != 0 { high * 3 / 2 } else { high };
-    high.max(super::quick_sell_price(c) as i32)
-}
-
 /// A trade's columns under names that do not clash with a card's (searches join hut_cards).
 const TRADE: &str = "t.trade_id AS t_trade_id, t.user_id AS t_user_id, t.card_id AS t_card_id, t.starting_price AS t_starting_price, \
     t.highest_bid AS t_highest_bid, t.buy_out_price AS t_buy_out_price, t.seller_name AS t_seller_name, t.trade_state AS t_trade_state, \
@@ -282,16 +264,9 @@ impl Hut {
         if !lock_card(&tx, q.card_id, user).await? {
             return code(ERR_UNKNOWN);
         }
-        if q.reserve < 0 || q.credits < 0 || (q.credits > 0 && q.credits < q.reserve) {
-            return code(ERR_TRADE_MISMATCH);
-        }
-        // A price over the card's ceiling is listed at the ceiling (the Trade Pile shows it): the
-        // game's only word for a refusal is "There was a server error".
-        let high = price_ceiling(&self.card_of(q.card_id, user).await?.0);
-        let (start, buy_out) = (q.reserve.min(high), q.credits.min(high));
         let r = tx.rows("INSERT INTO hut_trade_info (user_id, card_id, starting_price, seller_name, buy_out_price, trade_state, \
                 duration_seconds, created_at_seconds) VALUES ($1::bigint, $2::bigint, $3::int, $4, $5::int, 1, $6::int, $7::bigint) RETURNING trade_id",
-            &[&user.to_string(), &q.card_id.to_string(), &start.to_string(), seller_name, &buy_out.to_string(),
+            &[&user.to_string(), &q.card_id.to_string(), &q.reserve.to_string(), seller_name, &q.credits.to_string(),
                 &q.period.to_string(), &super::now().to_string()]).await?;
         let id: i64 = r[0].get(0);
         tx.commit().await?;
@@ -311,20 +286,7 @@ impl Hut {
         let mut bumps = Bumps::new();
         let mut c = self.db.checkout().await?;
         let tx = c.transaction().await?;
-        let t = tx.rows("SELECT user_id, card_id FROM hut_trade_info WHERE trade_id = $1::bigint AND trade_state = 1 FOR UPDATE", args![q.trade_id]).await?;
-        let Some(t) = t.first() else { return code(ERR_TRADE_MISMATCH) };
-        let (seller, card): (i64, i64) = (col(t, "user_id"), col(t, "card_id"));
-        // Not one's own listing; no more coins than the card can be listed for; a few buys a day
-        // from one seller (coins moved between two accounts of one player).
-        let high = price_ceiling(&self.card_of(card, seller).await?.0);
-        if seller == user || q.credits > high {
-            log_error!("CardHouseComponent", "HUT: {user} offer of {} on trade {} refused (seller {seller}, ceiling {high})", q.credits, q.trade_id);
-            return code(ERR_TRADE_MISMATCH);
-        }
-        let bought: i64 = tx.rows("SELECT COUNT(*) FROM hut_sales WHERE seller_id = $1::bigint AND buyer_id = $2::bigint AND credits > 0 AND sold_at_seconds > $3::bigint",
-            args![seller, user, super::now() - 86_400]).await?[0].get(0);
-        if bought >= PAIR_BUYS_PER_DAY {
-            log_error!("CardHouseComponent", "HUT: {user} offer on trade {} refused: {bought} buys from {seller} today", q.trade_id);
+        if tx.rows("SELECT 1 FROM hut_trade_info WHERE trade_id = $1::bigint AND trade_state = 1 FOR UPDATE", args![q.trade_id]).await?.is_empty() {
             return code(ERR_TRADE_MISMATCH);
         }
         // A bid must beat the bids standing (state 7); refused and refunded offers do not count.
@@ -453,10 +415,6 @@ impl Hut {
             bumps.push((seller, Version::Unassigned));
             bumps.push((buyer, Version::Escrow));
         }
-        // The Auction Assistant's prices and the buys a day from one seller read it.
-        tx.exec("INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) \
-            SELECT db_id, $2::int, $3::int, $4::bigint, $5::bigint, $6::bigint FROM hut_cards WHERE card_id = $1::bigint",
-            args![card, price, back.len() as i32, seller, buyer, super::now()]).await?;
         self.add_coins(tx, seller, price, bumps).await?;
         Ok(())
     }
@@ -474,11 +432,8 @@ impl Hut {
         Ok(())
     }
 
-    /// The trades the user watches; one whose card they have claimed drops off the list. Auctions
-    /// that ran out are settled first, as for a search: the Watch List alone (a bidder who never
-    /// searches again) showed a won auction at 0 seconds, still open, and the card never came.
+    /// The trades the user watches; one whose card they have claimed drops off the list.
     pub async fn watched_trades(&self, user: i64) -> R<Vec<ISTradeInfo>> {
-        self.settle_expired_trades().await;
         let rows = self.db.rows(&format!("SELECT {TRADE}, (c.user_id = $1::bigint AND c.deck_type != 6) AS claimed \
             FROM hut_trade_info t INNER JOIN hut_watching w ON t.trade_id = w.trade_id INNER JOIN hut_cards c ON t.card_id = c.card_id \
             WHERE w.user_id = $1::bigint"), args![user]).await?;
@@ -606,44 +561,4 @@ async fn move_card(tx: &Tx<'_>, card: i64, from: i64, to: i64) -> R<()> {
         return code(ERR_TRADE_MISMATCH);
     }
     Ok(())
-}
-
-impl Hut {
-    /// The Auction Assistant's prices (AHST: Blaze::CardHouse::AHCardData, one per DBID) from the
-    /// market itself. My Collection's panel shows AHAS (AVG. PRICE, as a low and a high around it),
-    /// AHLS (LAST PRICE SOLD), AHAT (AVAILABILITY, the number up for auction) and AHRR (RARITY
-    /// RATING; 0: the game's own by rating). Sales are the coin offers accepted (a card offer has
-    /// no price): the last 24 hours' average, low and high, and the last one of all. Every card
-    /// asked has a row, zeros for one never traded (the game shows N/A), so a price the client
-    /// keeps is cleared too.
-    pub async fn auction_history(&self, db_ids: &[i32]) -> R<Vec<AHCardData>> {
-        if db_ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let now = super::now();
-        let rows = self.db.rows("WITH m AS (SELECT c.db_id, t.trade_id, t.buy_out_price, \
-                CASE WHEN t.highest_bid > 0 THEN t.highest_bid ELSE t.starting_price END AS cur, \
-                t.trade_state = 1 AND t.created_at_seconds + t.duration_seconds > $2::bigint AS up \
-                FROM hut_trade_info t JOIN hut_cards c ON c.card_id = t.card_id WHERE c.db_id = ANY($1::int[])), \
-                u AS (SELECT db_id, COUNT(*) AS up, AVG(cur) AS cap, MIN(cur) AS clp, MAX(cur) AS chp, \
-                AVG(NULLIF(GREATEST(buy_out_price, 0), 0)) AS bap, MIN(NULLIF(GREATEST(buy_out_price, 0), 0)) AS blp, \
-                MAX(NULLIF(GREATEST(buy_out_price, 0), 0)) AS bhp \
-                FROM m WHERE up GROUP BY db_id), \
-                s AS (SELECT db_id, AVG(credits) FILTER (WHERE sold_at_seconds > $3::bigint) AS sap, \
-                MIN(credits) FILTER (WHERE sold_at_seconds > $3::bigint) AS slp, \
-                MAX(credits) FILTER (WHERE sold_at_seconds > $3::bigint) AS shp, \
-                (ARRAY_AGG(credits ORDER BY sold_at_seconds DESC, sale_id DESC))[1] AS last \
-                FROM hut_sales WHERE db_id = ANY($1::int[]) AND credits > 0 AND cards = 0 GROUP BY db_id) \
-                SELECT i.db_id, up::float8, cap::float8, clp::float8, chp::float8, bap::float8, blp::float8, bhp::float8, \
-                sap::float8, slp::float8, shp::float8, last::float8 \
-                FROM (SELECT DISTINCT UNNEST($1::int[]) AS db_id) i LEFT JOIN u USING (db_id) LEFT JOIN s USING (db_id)", args![arr(db_ids), now, now - 86_400]).await?;
-        let n = |r: &Row, c: &str| -> u32 { r.get::<_, Option<f64>>(c).map_or(0, |v| v.round().max(0.0) as u32) };
-        Ok(rows.iter().map(|r| AHCardData {
-            db_id: col::<i32>(r, "db_id"),
-            available: n(r, "up"), average_price: n(r, "sap"), last_price: n(r, "last"), rarity: 0,
-            cur_avg: n(r, "cap"), cur_low: n(r, "clp"), cur_high: n(r, "chp"),
-            buy_avg: n(r, "bap"), buy_low: n(r, "blp"), buy_high: n(r, "bhp"),
-            sold_avg: n(r, "sap"), sold_low: n(r, "slp"), sold_high: n(r, "shp"),
-        }).collect())
-    }
 }
