@@ -57,6 +57,15 @@ class NhlVkCommandProcessor : public rex::graphics::vulkan::VulkanCommandProcess
                  bool major_mode_explicit) override;
 
  private:
+  bool IssueDrawImpl(rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
+                     rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
+                     bool major_mode_explicit);
+  // Single-pass scene rendering (default on; NHL_SINGLE_PASS=0 disables): the game draws the 720p
+  // scene twice as 640-wide 2xMSAA halves; pass B is skipped and pass A is
+  // widened to the full 1280x720 1x surface.
+  uint64_t single_pass_skipped_ = 0;
+  uint64_t single_pass_skipped_window_ = 0;
+  uint64_t sp_scene_a_ = 0, sp_scene_b_ = 0, sp_clear4x_ = 0;
   struct Officials;
   std::shared_ptr<Officials> officials_;
   bool show_crew_ = false;

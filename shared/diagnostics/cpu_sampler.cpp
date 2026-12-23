@@ -4,6 +4,10 @@
 //   NHL_CPU_SAMPLE_SECONDS=<n>        sample for n seconds (default 20)
 //   NHL_CPU_SAMPLE_STACKS=<name;...>  threads (name substrings) to record call
 //                                     stacks for (default "GPU Commands")
+//   NHL_CPU_SAMPLE_TRIGGER=<fps>      instead of the delay, start sampling when
+//                                     the reported fps stays below this for two
+//                                     consecutive seconds; stop early once it
+//                                     recovers above 1.5x the trigger
 //
 // A background thread wakes about every millisecond, briefly suspends each
 // other thread of the process, reads its instruction pointer (and for the stack
@@ -44,24 +48,97 @@
 #include "generated/default/nhllegacy_init.h"
 
 #include <rex/logging.h>
+#include <rex/ppc/context.h>
 
+#include "shared/diagnostics/cpu_sampler.h"
 #include "shared/diagnostics/dev_watch.h"
+#include "shared/performance/frame_pacing.h"
 
 namespace {
 
 constexpr int kMaxFrames = 32;
+
+std::atomic<double> g_last_fps{-1.0};
+std::atomic<uint64_t> g_fps_seq{0};
+
+struct GuestFunc {
+  uintptr_t host;
+  uint32_t guest;
+};
+
+const std::vector<GuestFunc>& GuestFuncs() {
+  static const std::vector<GuestFunc> funcs = [] {
+    std::vector<GuestFunc> v;
+    for (const PPCFuncMapping* m = PPCFuncMappings; m->host; ++m) {
+      v.push_back({reinterpret_cast<uintptr_t>(m->host), static_cast<uint32_t>(m->guest)});
+    }
+    std::sort(v.begin(), v.end(), [](const GuestFunc& a, const GuestFunc& b) { return a.host < b.host; });
+    return v;
+  }();
+  return funcs;
+}
+
+// The generated guest function whose host code holds `addr`, or nullptr. The
+// host function entry from .pdata must start exactly at the mapping's host
+// pointer; runtime/hook code between generated functions is not a guest function.
+const GuestFunc* GuestFuncAt(uint64_t addr) {
+  const std::vector<GuestFunc>& funcs = GuestFuncs();
+  if (funcs.empty() || addr < funcs.front().host) return nullptr;
+  auto it = std::upper_bound(funcs.begin(), funcs.end(), addr,
+                             [](uint64_t v, const GuestFunc& f) { return v < f.host; });
+  if (it == funcs.begin()) return nullptr;
+  --it;
+  DWORD64 image = 0;
+  const PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(addr, &image, nullptr);
+  if (!rf || image + rf->BeginAddress != it->host) return nullptr;
+  return &*it;
+}
+
+// "sub_825FADB8+0x250" for a host address inside a recompiled guest function
+// (the generated PPCFuncMappings table names it without a PDB), or empty.
+std::string GuestSymbol(uint64_t addr) {
+  const GuestFunc* f = GuestFuncAt(addr);
+  if (!f) return {};
+  char name[64];
+  std::snprintf(name, sizeof(name), "sub_%08X+0x%llX", f->guest, (unsigned long long)(addr - f->host));
+  return name;
+}
 
 struct ThreadSamples {
   DWORD tid = 0;
   std::string name;
   uint64_t samples = 0;
   std::unordered_map<uint64_t, uint32_t> rips;  // instruction pointer -> count
+  // Host return addresses into generated guest functions found by scanning the
+  // copied stack (the unwind stops at kernelbase wait frames, so the guest
+  // caller of a wait is only visible this way).
+  std::unordered_map<uint64_t, uint32_t> scan_rips;
   // Call stacks: frame 0 is the leaf. Stored flat, kMaxFrames per sample, 0-padded.
   std::vector<uint64_t> stacks;
   // Committed stack region (from the first sample), bounds for stack reads.
   uint64_t stack_lo = 0, stack_hi = 0;
   bool want_stacks = false;  // name matches NHL_CPU_SAMPLE_STACKS
 };
+
+void ScanStack(ThreadSamples& t, const uint8_t* copy, size_t copied) {
+  uint64_t seen[64];
+  int nseen = 0;
+  for (size_t off = 0; off + 8 <= copied; off += 8) {
+    uint64_t w;
+    std::memcpy(&w, copy + off, 8);
+    if (!GuestFuncAt(w)) continue;
+    bool dup = false;
+    for (int i = 0; i < nseen; ++i) {
+      if (seen[i] == w) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) continue;
+    if (nseen < 64) seen[nseen++] = w;
+    ++t.scan_rips[w];
+  }
+}
 
 // Stacks are unwound after the thread has been resumed, from a copy of its
 // stack taken while it was paused (only a memcpy runs while paused: the loader
@@ -154,45 +231,68 @@ std::vector<DWORD> ListThreads(DWORD self) {
 }
 
 std::string Symbolize(HANDLE process, uint64_t addr) {
+  // Module from the loader (DbgHelp's module list can miss modules for
+  // addresses without symbols, which made non-exe frames look like the exe).
+  HMODULE mod = nullptr;
+  std::string module;
+  uint64_t module_base = 0;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(addr), &mod) &&
+      mod) {
+    module_base = reinterpret_cast<uint64_t>(mod);
+    wchar_t path[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(mod, path, MAX_PATH);
+    const wchar_t* name = path;
+    for (DWORD i = 0; i < n; ++i)
+      if (path[i] == L'\\' || path[i] == L'/') name = path + i + 1;
+    int len = WideCharToMultiByte(CP_UTF8, 0, name, -1, nullptr, 0, nullptr, nullptr);
+    if (len > 1) {
+      module.resize(size_t(len - 1));
+      WideCharToMultiByte(CP_UTF8, 0, name, -1, module.data(), len, nullptr, nullptr);
+      const size_t dot = module.rfind('.');
+      if (dot != std::string::npos) module.resize(dot);
+    }
+  }
   alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 512];
   auto* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
   sym->SizeOfStruct = sizeof(SYMBOL_INFO);
   sym->MaxNameLen = 511;
   DWORD64 disp = 0;
-  std::string module;
-  IMAGEHLP_MODULE64 mod{};
-  mod.SizeOfStruct = sizeof(mod);
-  if (SymGetModuleInfo64(process, addr, &mod)) module = mod.ModuleName;
   if (SymFromAddr(process, addr, &disp, sym)) {
     return module + "!" + sym->Name;
   }
-  // No PDB (the opt build): name the function by its start, a guest function from the recompiler's
-  // guest -> host table. The body of a hooked function (__imp__sub_X) and host code have no entry
-  // there and show as "fn+rva"; llvm-nm on an exe linked with /debug:symtab names those.
-  DWORD64 image = 0;
-  if (const auto* fn = RtlLookupFunctionEntry(addr, &image, nullptr);
-      fn && image == DWORD64(GetModuleHandleW(nullptr))) {
-    static const std::unordered_map<uint64_t, uint32_t> guest = [] {
-      std::unordered_map<uint64_t, uint32_t> m;
-      for (const PPCFuncMapping* f = PPCFuncMappings; f->host; ++f) m.emplace(uint64_t(f->host), uint32_t(f->guest));
-      return m;
-    }();
-    char name[64];
-    if (auto it = guest.find(image + fn->BeginAddress); it != guest.end())
-      std::snprintf(name, sizeof(name), "nhllegacy!sub_%08X", it->second);
-    else
-      std::snprintf(name, sizeof(name), "nhllegacy!fn+0x%lx", fn->BeginAddress);
-    return name;
+  // No PDB in the opt build: name the recompiled guest function from the
+  // generated PPCFuncMappings table (the same table the crash report uses).
+  if (mod && mod == GetModuleHandleW(nullptr)) {
+    std::string guest = GuestSymbol(addr);
+    if (!guest.empty()) return guest;
   }
   char hex[64];
   std::snprintf(hex, sizeof(hex), "%s+0x%llx", module.empty() ? "?" : module.c_str(),
-                (unsigned long long)(module.empty() ? addr : addr - mod.BaseOfImage));
+                (unsigned long long)(module.empty() ? addr : addr - module_base));
   return hex;
 }
 
-void Run(double delay_s, double seconds) {
-  std::this_thread::sleep_for(std::chrono::duration<double>(delay_s));
-  REXLOG_INFO("[cpu-sample] sampling all threads for {:.0f} s", seconds);
+void Run(double delay_s, double seconds, double trigger_fps) {
+  if (trigger_fps > 0.0) {
+    REXLOG_INFO("[cpu-sample] waiting for fps < {:.0f} for 2 consecutive seconds in gameplay",
+                trigger_fps);
+    uint64_t seen_seq = g_fps_seq.load();
+    int below = 0;
+    while (below < 2) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      const uint64_t seq = g_fps_seq.load();
+      if (seq == seen_seq) continue;
+      seen_seq = seq;
+      below = (nhl::frame_pacing::InGameplay() && g_last_fps.load() < trigger_fps) ? below + 1 : 0;
+    }
+    REXLOG_INFO("[cpu-sample] trigger fired at fps={:.1f}; sampling all threads for {:.0f} s",
+                g_last_fps.load(), seconds);
+  } else {
+    std::this_thread::sleep_for(std::chrono::duration<double>(delay_s));
+    REXLOG_INFO("[cpu-sample] sampling all threads for {:.0f} s", seconds);
+  }
   // DbgHelp for unwinding now and for symbols at the end; shared with the other
   // probes, so every use holds nhl::dev::DbgHelpMutex() and it is never cleaned up
   // (an initialization made elsewhere first just makes this one a no-op).
@@ -221,9 +321,24 @@ void Run(double delay_s, double seconds) {
   std::vector<DWORD> tids;
   uint64_t ticks = 0;
   std::vector<uint8_t> stack_copy(kStackCopyBytes);  // reused for every sample
-  const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  const auto start = std::chrono::steady_clock::now();
+  const auto end = start + std::chrono::duration<double>(seconds);
   auto next_list = std::chrono::steady_clock::now();
+  uint64_t stop_seq = g_fps_seq.load();
+  int recovered = 0;
   while (std::chrono::steady_clock::now() < end) {
+    if (trigger_fps > 0.0) {
+      const uint64_t seq = g_fps_seq.load();
+      if (seq != stop_seq) {
+        stop_seq = seq;
+        recovered = (g_last_fps.load() > trigger_fps * 1.5) ? recovered + 1 : 0;
+        if (recovered >= 2 && std::chrono::steady_clock::now() - start > std::chrono::seconds(2)) {
+          REXLOG_INFO("[cpu-sample] fps recovered to {:.1f}; ending the window early",
+                      g_last_fps.load());
+          break;
+        }
+      }
+    }
     if (std::chrono::steady_clock::now() >= next_list) {
       tids = ListThreads(self);
       for (DWORD tid : tids) {
@@ -297,6 +412,7 @@ void Run(double delay_s, double seconds) {
       ++t.samples;
       ++t.rips[ctx.Rip];
 #endif
+      if (copied) ScanStack(t, stack_copy.data(), copied);
       if (nframes) t.stacks.insert(t.stacks.end(), frames, frames + kMaxFrames);
     }
     ++ticks;
@@ -346,7 +462,9 @@ void Run(double delay_s, double seconds) {
                "# (not in a kernel wait), then the leaf functions it was executing.\n\n",
                (unsigned long long)ticks, seconds, ticks / seconds);
   for (ThreadSamples* t : order) {
-    if (busy[t] * 100 < ticks) continue;  // under 1% busy: skip
+    // Under 1% busy: skip, unless its call stacks were requested (a stalled
+    // thread is waiting, so it is the one whose stacks matter most).
+    if (busy[t] * 100 < ticks && !t->want_stacks) continue;
     std::fprintf(f, "== thread %lu \"%s\": busy %.1f%% of ticks\n", t->tid, t->name.c_str(),
                  100.0 * double(busy[t]) / double(ticks));
     std::unordered_map<std::string, uint64_t> by_func;
@@ -403,6 +521,18 @@ void Run(double delay_s, double seconds) {
       dump("time in driver / Windows code, by the game or SDK function that called it",
            external_callers, 25);
     }
+    if (!t->scan_rips.empty()) {
+      std::unordered_map<std::string, uint64_t> by_func;
+      for (auto& [rip, n] : t->scan_rips) by_func[name_of(rip)] += n;
+      std::vector<std::pair<uint64_t, std::string>> funcs;
+      for (auto& [name, n] : by_func) funcs.emplace_back(n, name);
+      std::sort(funcs.rbegin(), funcs.rend());
+      std::fprintf(f, "  -- host return addresses on the stack (scan, %% of samples)\n");
+      for (size_t i = 0; i < funcs.size() && i < 30; ++i) {
+        std::fprintf(f, "  %6.2f%%  %s\n", 100.0 * double(funcs[i].first) / double(t->samples),
+                     funcs[i].second.c_str());
+      }
+    }
     std::fprintf(f, "\n");
   }
   std::fclose(f);
@@ -415,8 +545,19 @@ const bool g_started = [] {
   const double delay = std::atof(v);
   const char* s = std::getenv("NHL_CPU_SAMPLE_SECONDS");
   const double seconds = (s && *s) ? std::max(1.0, std::atof(s)) : 20.0;
-  std::thread([delay, seconds] { Run(delay, seconds); }).detach();
+  const char* t = std::getenv("NHL_CPU_SAMPLE_TRIGGER");
+  const double trigger = (t && *t) ? std::atof(t) : 0.0;
+  std::thread([delay, seconds, trigger] { Run(delay, seconds, trigger); }).detach();
   return true;
 }();
 
 }  // namespace
+
+namespace nhl::dev {
+
+void CpuSamplerNoteFps(double fps) {
+  g_last_fps.store(fps);
+  g_fps_seq.fetch_add(1);
+}
+
+}  // namespace nhl::dev

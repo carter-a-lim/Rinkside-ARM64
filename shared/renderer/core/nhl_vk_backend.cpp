@@ -6,6 +6,7 @@
 #include "shared/performance/frame_pacing.h"
 #include <rex/graphics/pipeline/shader/shader.h>
 #include "shared/diagnostics/cp_prof.h"
+#include "shared/diagnostics/cpu_sampler.h"
 #include "shared/performance/perf_mode.h"
 
 #include <algorithm>
@@ -126,13 +127,19 @@ int64_t SteadyNowNs() {
       .count();
 }
 
+std::atomic<int> g_ahead_override{-1};  // -1 = env/default, >=1 = live diag override
+
 uint32_t PresentAhead() {
+  const int o = g_ahead_override.load(std::memory_order_relaxed);
+  if (o >= 1) return uint32_t(o);
   static const uint32_t ahead = [] {
     // There is no "off": without back-pressure the game renders thousands of
-    // frames a second in menus and the screen gets ~8 of them.
+    // frames a second in menus and the screen gets ~8 of them. Default 2
+    // (ARMN-218 within-match A/B: ahead=2 beat ahead=1 on median, p10 and
+    // slow seconds); NHL_PRESENT_AHEAD overrides.
     const char* v = std::getenv("NHL_PRESENT_AHEAD");
     const uint32_t n =
-        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : 1u);
+        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : 2u);
     REXLOG_INFO("[nhl-present] back-pressure: at most {} unshown frames", n);
     return n;
   }();
@@ -266,9 +273,139 @@ void BuildArenaView(float (&m)[64], float elapsed, float depth, float bias) {
       for (int k=0; k<4; ++k) m[48+i*4+j] += m[i*4+k]*m[16+k*4+j];
 }
 
+std::atomic<int> g_sp_override{-1};  // -1 = env/default, 0/1 = live diag override
+
+bool SinglePassEnabled() {
+  const int o = g_sp_override.load(std::memory_order_relaxed);
+  if (o >= 0) return o != 0;
+  static const bool v = [] {
+    const char* e = std::getenv("NHL_SINGLE_PASS");
+    if (!e || !*e) return true;
+    return !(e[0] == '0' || e[0] == 'f' || e[0] == 'F' || e[0] == 'n' || e[0] == 'N');
+  }();
+  return v;
+}
+
+bool PassTraceEnabled() {
+  static const bool v = [] {
+    const char* e = std::getenv("NHL_VK_PASS_TRACE");
+    return e && *e && *e != '0';
+  }();
+  return v;
+}
+
 }  // namespace
 
+// Single-pass scene rendering (default on; NHL_SINGLE_PASS=0 disables), ported
+// from puckhead73/nhl-legacy-recomp PR #20.
+//
+// A 1280x720 2xMSAA color+depth surface doesn't fit the 360's 10 MB EDRAM, so
+// the game renders the in-game scene TWICE, as two 640-wide halves: pass A
+// (window offset 0) and pass B (window offset -640) submit the exact same
+// draws - same shaders, textures, vertex buffers and constants - each followed
+// by a depth + color resolve into the left / right half of the same 1280x720
+// textures. That doubles the scene's CPU (command processor) and GPU cost.
+//
+// A host GPU has no such limit, but the emulated EDRAM does, so the full-width
+// surface only fits WITHOUT MSAA: color at tile 0 and depth at tile 720, pitch
+// 1280, 1x - the same layout the game's own composite pass uses. So:
+//   - pass A draws: surface -> pitch 1280 / 1x / depth base 720, scissor 1280;
+//   - the game's 4x-aliased clears of the half surface (pitch 320, 4x, depth
+//     base 736, unclipped) -> pitch 640 / 4x / depth base 720 with a 640x360
+//     scissor (= 1280x720 samples: exactly the new color and depth extents);
+//   - pass A's resolves: same surface override, 1x sample, scissor 1280 so one
+//     resolve fills the whole destination;
+//   - pass B draws and resolves: skipped.
+// Cost: the scene loses its 2x (vertical) MSAA; use supersampling instead.
 bool NhlVkCommandProcessor::IssueDraw(
+    rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
+    rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
+    bool major_mode_explicit) {
+  const bool single_pass = SinglePassEnabled();
+  const bool pass_trace = PassTraceEnabled();
+  if ((!single_pass && !pass_trace) || !register_file_) {
+    return IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  }
+  constexpr uint32_t kSurfaceInfo = 0x2000, kDepthInfo = 0x2002, kWindowOffset = 0x2080,
+                     kScissorBr = 0x2082, kModeControl = 0x2208, kCopyCtl = 0x2318,
+                     kCopyDestBaseReg = 0x2319;
+  auto& rf = *register_file_;
+  const uint32_t si = rf[kSurfaceInfo], di = rf[kDepthInfo];
+  const uint32_t pitch = si & 0x3FFFu, msaa = (si >> 16) & 3u, dbase = di & 0xFFFu;
+  const bool scene = pitch == 640 && msaa == 1 && dbase == 736;
+  const bool clear4x = pitch == 320 && msaa == 2 && dbase == 736;
+  if (pass_trace && (pitch == 640 || pitch == 320 || dbase == 736)) {
+    // Log the first distinct half-surface configurations seen, to prove the
+    // register pattern matches before enabling single-pass.
+    struct TraceKey {
+      uint32_t si, di, woff, sc, mode;
+      bool operator==(const TraceKey&) const = default;
+    };
+    static TraceKey seen[16];
+    static int seen_n = 0;
+    const TraceKey key{si, di, rf[kWindowOffset], rf[kScissorBr], rf[kModeControl]};
+    bool known = false;
+    for (int i = 0; i < seen_n; ++i) known = known || seen[i] == key;
+    if (!known && seen_n < 16) {
+      seen[seen_n++] = key;
+      REXLOG_INFO(
+          "[nhl-sp-trace] si=0x{:08X} pitch={} msaa={} dbase={} woff=0x{:08X} sc=0x{:08X} "
+          "mode={} copy={} scene={} clear4x={}",
+          si, pitch, msaa, dbase, key.woff, key.sc, key.mode & 7u, (key.mode & 7u) == 6,
+          scene, clear4x);
+    }
+  }
+  if (!single_pass || (!scene && !clear4x)) {
+    return IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  }
+  const bool is_copy = (rf[kModeControl] & 7u) == 6;
+  const bool pass_b = scene && rf[kWindowOffset] != 0;
+  if (scene) {
+    if (pass_b) ++sp_scene_b_;
+    else ++sp_scene_a_;
+  } else {
+    ++sp_clear4x_;
+  }
+  if (pass_b && !is_copy) {
+    ++draws_this_frame_;
+    ++single_pass_skipped_;
+    ++single_pass_skipped_window_;
+    return true;  // pass B draws: already rendered by pass A
+  }
+  const uint32_t saved_si = si, saved_di = di, saved_sc = rf[kScissorBr], saved_cc = rf[kCopyCtl];
+  const uint32_t saved_wo = rf[kWindowOffset], saved_db = rf[kCopyDestBaseReg];
+  if (pass_b) {
+    // Pass B's resolves: their rectangle is the right half in screen space,
+    // shifted onto EDRAM x 0..640 by the -640 window offset, and their dest
+    // base is pre-offset to the right half of the texture. With the full-width
+    // surface the right half lives at EDRAM x 640..1280, so drop the window
+    // offset - the resolve then adds the x=640 dest offset itself, so take the
+    // game's pre-applied offset back out of the dest base.
+    rf[kWindowOffset] = 0;
+    rf[kCopyDestBaseReg] = saved_db - uint32_t(rex::graphics::texture_util::GetTiledOffset2D(
+                                          640, 0, 1280, 2));
+  }
+  if (scene) {
+    rf[kSurfaceInfo] = (si & ~0x33FFFu) | 1280u;  // pitch 1280, 1x
+    if ((saved_sc & 0x7FFFu) == 640) rf[kScissorBr] = (saved_sc & ~0x7FFFu) | 1280u;
+    if ((rf[kModeControl] & 7u) == 6) rf[kCopyCtl] = saved_cc & ~(7u << 4);  // 1x: sample 0
+  } else {
+    rf[kSurfaceInfo] = (si & ~0x3FFFu) | 640u;  // pitch 640, still 4x
+    rf[kScissorBr] = (360u << 16) | 640u;
+  }
+  rf[kDepthInfo] = (di & ~0xFFFu) | 720u;
+  const bool rv =
+      IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  rf[kSurfaceInfo] = saved_si;
+  rf[kDepthInfo] = saved_di;
+  rf[kScissorBr] = saved_sc;
+  rf[kCopyCtl] = saved_cc;
+  rf[kWindowOffset] = saved_wo;
+  rf[kCopyDestBaseReg] = saved_db;
+  return rv;
+}
+
+bool NhlVkCommandProcessor::IssueDrawImpl(
     rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
     rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
     bool major_mode_explicit) {
@@ -647,6 +784,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   const double elapsed = std::chrono::duration<double>(now - window_start_).count();
   if (elapsed >= 1.0 && window_frames_ > 0) {
     const double fps = window_frames_ / elapsed;
+    nhl::dev::CpuSamplerNoteFps(fps);
     const double frame_ms = 1000.0 * elapsed / double(window_frames_);
     const double avg_draws = double(window_draws_) / double(window_frames_);
     // Frame-time spread for pacing work: median, 99th percentile, and "jank"
@@ -670,9 +808,16 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     REXLOG_INFO(
         "[nhl-vk-fps] fps={:.1f} frame_ms={:.2f} max_ms={:.1f} draws/frame={:.0f} "
         "(last_frame_draws={}) frames_total={} p50_ms={:.2f} p99_ms={:.2f} jank={} "
-        "cp_cpu_ms={:.3f}",
+        "cp_cpu_ms={:.3f} sp_skip={}",
         fps, frame_ms, window_max_ms_, avg_draws, last_frame_draws_, frames_total_, p50, p99,
-        jank, cp_cpu_ms);
+        jank, cp_cpu_ms, single_pass_skipped_window_);
+    if (SinglePassEnabled() || PassTraceEnabled()) {
+      REXLOG_INFO("[nhl-sp] scene_a={} scene_b={} clear4x={} skipped={} total_skipped={}",
+                  sp_scene_a_, sp_scene_b_, sp_clear4x_, single_pass_skipped_window_,
+                  single_pass_skipped_);
+    }
+    sp_scene_a_ = sp_scene_b_ = sp_clear4x_ = 0;
+    single_pass_skipped_window_ = 0;
     window_max_ms_ = 0.0;
     window_frame_ms_.clear();
     csv.flush();
@@ -701,6 +846,8 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           // Performance mode, changed live as the F1 menu does (rigs check which items apply live).
           if (t.rfind("perf=", 0) == 0) nhl::perf::SetHidden(uint32_t(std::strtoul(t.c_str() + 5, nullptr, 0)));
           if (t.rfind("crowd=", 0) == 0) nhl::perf::SetCrowdMode(std::atoi(t.c_str() + 6));
+          if (t.rfind("sp=", 0) == 0) g_sp_override.store(std::atoi(t.c_str() + 3), std::memory_order_relaxed);
+          if (t.rfind("ahead=", 0) == 0) g_ahead_override.store(std::max(1, std::atoi(t.c_str() + 6)), std::memory_order_relaxed);
         }
         exp_skip_blend_ = has("blend");
         exp_skip_alphatest_ = has("alphatest");
