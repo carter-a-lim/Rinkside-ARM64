@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -53,6 +54,132 @@ double ThreadCpuMs() {
     return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
   };
   return double(ticks(kernel) + ticks(user)) / 10000.0;
+}
+
+
+// Slow-frame attribution (NHL_SLOW_FRAME_MS, e.g. 100): on a frame this long,
+// dump the guest GPU wait poll delta and the state of every thread of ours, so
+// a thread blocked inside the driver can be told from one the OS descheduled
+// (the RIP sampler counts a preempted thread as busy and cannot). One
+// SystemProcessInformation snapshot per reported frame, a hard cap on reports.
+constexpr int kMaxSlowReports = 400;
+constexpr int kMaxThreadLines = 14;
+
+const char* WaitReasonName(unsigned reason) {
+  static const char* const kNames[] = {
+      "Executive", "FreePage", "PageIn", "PoolAllocation", "DelayExecution", "Suspended",
+      "UserRequest", "EventPair", "Queue", "LpcReceive", "LpcReply", "VirtualMemory",
+      "PageOut", "Rendezvous", "KeyedEvent", "Terminated", "ProcessInSwap", "CpuRateControl",
+      "CalloutStack", "Kernel", "Resource", "PushLock", "Mutex", "QuantumEnd", "DispatchInt",
+      "Preempted", "YieldExecution", "FastMutex", "GuardedMutex", "Rundown",
+      "AlertByThreadId", "DeferredPreempt", "PhysicalFault", "IoRing", "MdlCache", "Rcu",
+  };
+  constexpr unsigned kCount = sizeof(kNames) / sizeof(kNames[0]);
+  return reason < kCount ? kNames[reason] : "?";
+}
+
+const char* ThreadStateName(unsigned state) {
+  switch (state) {
+    case 1: return "Ready";
+    case 2: return "Running";
+    case 3: return "Standby";
+    case 5: return "Waiting";
+    case 6: return "Transition";
+    case 7: return "Deferred";
+    default: return "Other";
+  }
+}
+
+struct ThreadTimes {
+  uint64_t kernel = 0, user = 0, ctx = 0;
+};
+std::mutex g_slow_mutex;
+std::unordered_map<uint32_t, ThreadTimes> g_thread_prev;
+uint32_t g_slow_reports = 0;
+double g_last_guest_wait_ms = -1.0;  // the poll delta of the previous frame
+
+double SlowFrameThreshold() {
+  static const double value = [] {
+    const char* e = std::getenv("NHL_SLOW_FRAME_MS");
+    return (e && *e) ? std::atof(e) : 0.0;
+  }();
+  return value;
+}
+
+// The frame that just ended was this long: when it is a slow one, log its
+// attribution. Bounded: nothing is logged until the threshold env is set, and
+// at most kMaxSlowReports lines per process.
+void ReportSlowFrame(double frame_ms, uint64_t draws, uint64_t frames_total, bool swapped) {
+  nhl::frame_pacing::GuestWaitStats guest = nhl::frame_pacing::TakeGuestWaitStats();
+  const double previous_guest_ms = g_last_guest_wait_ms;
+  g_last_guest_wait_ms = guest.total_ms;
+  const double threshold = SlowFrameThreshold();
+  if (threshold <= 0.0 || frame_ms < threshold) return;
+  std::lock_guard<std::mutex> lock(g_slow_mutex);
+  if (g_slow_reports >= kMaxSlowReports) return;
+  ++g_slow_reports;
+  REXLOG_INFO(
+      "[nhl-slowframe] n={} frame_ms={:.1f} draws={} frames_total={} swap={} thread_cpu_ms={:.2f} "
+      "guestpoll_calls={} guestpoll_ms={:.2f} guestpoll_max_ms={:.2f} prev_guestpoll_ms={:.2f}",
+      g_slow_reports, frame_ms, draws, frames_total, swapped ? 1 : 0, ThreadCpuMs(),
+      (unsigned long long)guest.calls, guest.total_ms, guest.max_ms, previous_guest_ms);
+
+  // One process snapshot: per-thread state, wait reason and CPU time deltas.
+  using NtQuerySystemInformationFn = long (*)(unsigned, void*, unsigned long, unsigned long*);
+  static const NtQuerySystemInformationFn query = reinterpret_cast<NtQuerySystemInformationFn>(
+      reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"),
+                                              "NtQuerySystemInformation")));
+  if (!query) return;
+  static std::vector<uint8_t> buffer(256 * 1024);
+  unsigned long needed = 0;
+  long status = 0;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    needed = 0;
+    status = query(5 /* SystemProcessInformation */, buffer.data(),
+                   static_cast<unsigned long>(buffer.size()), &needed);
+    if (status != long(0xC0000004) /* STATUS_INFO_LENGTH_MISMATCH */) break;
+    buffer.resize(std::max<size_t>(needed + 64 * 1024, buffer.size() * 2));
+  }
+  if (status != 0) return;
+  const DWORD self = ::GetCurrentProcessId();
+  uint32_t shown = 0;
+  size_t offset = 0;
+  for (;;) {
+    const auto* proc = reinterpret_cast<const uint8_t*>(buffer.data() + offset);
+    // SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION offsets on a 64-bit
+    // process: NumberOfThreads 0x04, UniqueProcessId 0x50, Threads[] 0x100.
+    const auto read32 = [&](size_t at) { return *reinterpret_cast<const uint32_t*>(proc + at); };
+    const auto read64 = [&](size_t at) { return *reinterpret_cast<const uint64_t*>(proc + at); };
+    const uint32_t next = read32(0x00);
+    if (read64(0x50) == uint64_t(self)) {
+      const uint32_t threads = read32(0x04);
+      for (uint32_t i = 0; i < threads && shown < kMaxThreadLines; ++i) {
+        const uint8_t* t = proc + 0x100 + size_t(i) * 0x50;
+        const auto t32 = [&](size_t at) { return *reinterpret_cast<const uint32_t*>(t + at); };
+        const auto t64 = [&](size_t at) { return *reinterpret_cast<const uint64_t*>(t + at); };
+        const uint32_t tid = t32(0x30);  // ClientId.UniqueThread, low half
+        const uint64_t kernel = t64(0x00), user = t64(0x08);
+        const uint64_t ctx = t32(0x40);
+        const unsigned state = t32(0x44), reason = t32(0x48);
+        ThreadTimes& prev = g_thread_prev[tid];
+        const double k_ms = double(kernel - prev.kernel) / 10000.0;
+        const double u_ms = double(user - prev.user) / 10000.0;
+        const uint64_t ctx_delta = ctx - prev.ctx;
+        prev.kernel = kernel;
+        prev.user = user;
+        prev.ctx = ctx;
+        const bool hot = (k_ms + u_ms) >= 0.2 || state == 2 || state == 1 || state == 3;
+        if (!hot) continue;
+        ++shown;
+        REXLOG_INFO("[nhl-thread] tid={} state={} wait={} k_ms={:.2f} u_ms={:.2f} ctx={}", tid,
+                    ThreadStateName(state), WaitReasonName(reason), k_ms, u_ms,
+                    (unsigned long long)ctx_delta);
+      }
+      break;
+    }
+    if (!next) break;
+    offset += next;
+  }
 }
 
 // Menu probe (shared/diagnostics/menu_probe.h): hashes of the frame's draws, command processor thread
@@ -197,7 +324,26 @@ void NotePresentedSwap(uint64_t swap) {
   }
 }
 
+// NHL_FRAME_THREAD_PRIORITY=<Win32 thread priority value>: raise the thread that
+// swaps (the guest GPU Commands thread) above the Above-Normal-priority guest
+// workers that starve it when the scheduler packs the process onto one core
+// (ARMN-241: the frame thread got 0.5 % of the CPU in every 100-180 ms stall).
+// 0 disables. Runs once per thread; the choice is logged once.
+void RaiseFrameThreadPriority() {
+  static const int level = [] {
+    const char* e = std::getenv("NHL_FRAME_THREAD_PRIORITY");
+    return (e && *e) ? int(std::strtol(e, nullptr, 10)) : 0;
+  }();
+  if (level == 0) return;
+  thread_local bool done = false;
+  if (done) return;
+  done = true;
+  const BOOL ok = ::SetThreadPriority(::GetCurrentThread(), level);
+  REXLOG_INFO("[nhl-present] frame thread priority -> {} ({})", level, ok ? "ok" : "failed");
+}
+
 void WaitForPresenter(uint64_t swap) {
+  RaiseFrameThreadPriority();
   PresenterWaitTrace& trace = presenter_wait_trace();
   trace.Init();
   const uint32_t ahead = PresentAhead();
@@ -781,6 +927,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     REXLOG_INFO("[nhl-vk-hitch] frame_ms={:.1f} draws={} frames_total={}", swap_ms,
                 last_frame_draws_, frames_total_);
   }
+  ReportSlowFrame(swap_ms, last_frame_draws_, frames_total_, swap);
 
   const double elapsed = std::chrono::duration<double>(now - window_start_).count();
   if (elapsed >= 1.0 && window_frames_ > 0) {

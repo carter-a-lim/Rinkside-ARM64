@@ -355,7 +355,12 @@ whole list on a clean `bd9b5191` checkout):
   page read-only (`kMemoryProtectRead`) instead of no-access; the low guard
   page stays no-access. Guest stack walkers read the trampoline frame's back
   chain at `stack_base_`; the 0xBE stack fill is unaligned, so the walker
-  stops on its alignment check instead of faulting.
+  stops on its alignment check instead of faulting. Also flips
+  `ignore_thread_affinities` from `true` to `false` (line 43): with the
+  default `true`, `XThread::SetActiveCpu` never pins and the whole game
+  collapses onto one host CPU (all 11,994 in-gap ETW samples on CPU 4,
+  1.00 core of 12), giving periodic stalls; with `false` each guest thread
+  is pinned to `1 << cpu_index` (CPUs 0-5) and no variable is needed.
 - `src/codegen/builders/system.cpp`: PPC `lwsync`/`sync`/`eieio` now emit
   ARM64 fences (`std::atomic_thread_fence(std::memory_order_acq_rel)` /
   `seq_cst`; upstream `bd833a2a`). They were x86 no-ops, so the guest's

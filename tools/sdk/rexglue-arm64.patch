@@ -86,10 +86,10 @@ index 505b5992..29695c62 100644
    }
 diff --git a/include/rex/ui/vulkan/wait_trace.h b/include/rex/ui/vulkan/wait_trace.h
 new file mode 100644
-index 00000000..0033ee1d
+index 00000000..f8e1b880
 --- /dev/null
 +++ b/include/rex/ui/vulkan/wait_trace.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,146 @@
 +#pragma once
 +/**
 + ******************************************************************************
@@ -130,6 +130,9 @@ index 00000000..0033ee1d
 +    kStatusUpdate,         // vkGetFenceStatus in UpdateAndGetCompletedSubmission
 +    kStatusAwait,          // vkGetFenceStatus in AwaitSubmissionCompletion
 +    kQueryResultsWait,     // vkGetQueryPoolResults with VK_QUERY_RESULT_WAIT_BIT
++    kSubmitWorker,         // vkQueueSubmit on the submission worker (guest commands)
++    kSubmitPresenter,      // vkQueueSubmit in the presenter (paint / guest output refresher)
++    kDrainSubmissions,     // VulkanDevice::DrainSubmissions waiting for the worker to go idle
 +    kSiteCount
 +  };
 +
@@ -148,6 +151,9 @@ index 00000000..0033ee1d
 +        "status_update",
 +        "status_await",
 +        "query_results_wait",
++        "submit_worker",
++        "submit_presenter",
++        "drain_submissions",
 +    };
 +    return (site >= 0 && site < kSiteCount) ? kNames[site] : "?";
 +  }
@@ -230,11 +236,23 @@ index 00000000..0033ee1d
 +}  // namespace vulkan
 +}  // namespace ui
 +}  // namespace rex
+diff --git a/src/codegen/builders.h b/src/codegen/builders.h
+index 24894f2e..1e0ca1ea 100644
+--- a/src/codegen/builders.h
++++ b/src/codegen/builders.h
+@@ -383,6 +383,7 @@ bool build_attn(BuilderContext& ctx);
+ bool build_sync(BuilderContext& ctx);
+ bool build_lwsync(BuilderContext& ctx);
+ bool build_eieio(BuilderContext& ctx);
++bool build_isync(BuilderContext& ctx);
+ bool build_db16cyc(BuilderContext& ctx);
+ bool build_cctpl(BuilderContext& ctx);
+ bool build_cctpm(BuilderContext& ctx);
 diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
-index b2d70f53..b8734aa3 100644
+index b2d70f53..a9277c3c 100644
 --- a/src/codegen/builders/system.cpp
 +++ b/src/codegen/builders/system.cpp
-@@ -31,20 +31,32 @@ bool build_attn(BuilderContext& ctx) {
+@@ -31,20 +31,45 @@ bool build_attn(BuilderContext& ctx) {
  }
  
  bool build_sync(BuilderContext& ctx) {
@@ -270,9 +288,34 @@ index b2d70f53..b8734aa3 100644
 +  // x86_64: emits mfence.
 +  // ARM64:  emits dmb ish.
 +  ctx.println("\tstd::atomic_thread_fence(std::memory_order_seq_cst);");
++  return true;
++}
++
++bool build_isync(BuilderContext& ctx) {
++  // isync: waits for all previously issued instructions to complete before
++  // executing the next one, and provides acquire ordering - the acquire half of
++  // the "stwcx.; isync" pair that guards every lock acquisition on the console.
++  // Without it the code after a successful stwcx. may run before the store
++  // that released the lock is visible.
++  //
++  // x86_64: TSO already orders LoadLoad and LoadStore.
++  // ARM64:  emits dmb ishld.
++  ctx.println("\tstd::atomic_thread_fence(std::memory_order_acquire);");
    return true;
  }
  
+diff --git a/src/codegen/instruction_dispatch.cpp b/src/codegen/instruction_dispatch.cpp
+index 40ae2699..e1245555 100644
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -319,6 +319,7 @@ static const std::unordered_map<int, Builder>& GetDispatchTable() {
+       {PPC_INST_SYNC, build_sync},
+       {PPC_INST_LWSYNC, build_lwsync},
+       {PPC_INST_EIEIO, build_eieio},
++      {PPC_INST_ISYNC, build_isync},
+       {PPC_INST_DB16CYC, build_db16cyc},
+       {PPC_INST_CCTPL, build_cctpl},
+       {PPC_INST_CCTPM, build_cctpm},
 diff --git a/src/core/exception_handler_win.cpp b/src/core/exception_handler_win.cpp
 index 4a9b1ee2..28adbcea 100644
 --- a/src/core/exception_handler_win.cpp
@@ -335,8 +378,45 @@ index 4a9b1ee2..28adbcea 100644
        return EXCEPTION_CONTINUE_EXECUTION;
      }
    }
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index d68cfc64..33cab877 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -1148,6 +1148,16 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
+ 
+ namespace {
+ 
++// REX_CP_WAIT_BACKOFF=1 (upstream 4e4396fe): a timed WAIT_REG_MEM yields until
++// its deadline instead of Sleep(wait / 0x100), which rounds up to the 15.6 ms
++// system timer when nothing asked for 1 ms resolution - a 2 ms flip-flag wait
++// then parks the command processor for 15 ms and stalls every guest thread
++// behind it. Read once.
++const bool wait_backoff = [] {
++  const char* v = std::getenv("REX_CP_WAIT_BACKOFF");
++  return v && *v && *v != '0';
++}();
++
+ // REX_CP_WAIT_STATS=1: every 5 s, log which registers / memory addresses
+ // WAIT_REG_MEM packets had to wait on, how often and for how long in total.
+ // Only touched by the command processor thread.
+@@ -1312,6 +1322,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+         if (!REXCVAR_GET(vsync)) {
+           // User wants it fast and dangerous.
+           rex::thread::MaybeYield();
++        } else if (wait_backoff) {
++          // Yield until the deadline, one capped step at a time, re-testing the
++          // awaited value every step.
++          const uint32_t wait_ms = wait / 0x100;
++          const auto deadline = std::chrono::steady_clock::now() +
++                                std::chrono::milliseconds(std::min<uint32_t>(wait_ms, 4));
++          while (std::chrono::steady_clock::now() < deadline) {
++            rex::thread::MaybeYield();
++          }
+         } else {
+           rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
+         }
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 633e205b..cab57cfa 100644
+index 633e205b..cd71bb07 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -12,6 +12,7 @@
@@ -471,6 +551,17 @@ index 633e205b..cab57cfa 100644
  }
  
  bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -6021,7 +6084,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+       {
+         ui::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
+             vulkan_device->AcquireQueue(vulkan_device->queue_family_graphics_compute(), 0);
++        const auto submit_trace_start = ui::vulkan::VulkanWaitTrace::Begin();
+         submit_result = dfn.vkQueueSubmit(queue_acquisition.queue(), 1, &submit_info, job->fence);
++        ui::vulkan::VulkanWaitTrace::End(ui::vulkan::VulkanWaitTrace::kSubmitWorker,
++                                         submit_trace_start);
+       }
+       if (submit_result != VK_SUCCESS) {
+         REXGPU_ERROR("Failed to submit a Vulkan command buffer");
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
 index 4f52f5a4..f9a70c0d 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
@@ -912,9 +1003,18 @@ index f3c57595..eb0bc8d3 100644
  #include "crypto/rijndael-alg-fst.c"
  #include "crypto/rijndael-alg-fst.h"
 diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
-index e6766c87..934e5094 100644
+index e6766c87..24855154 100644
 --- a/src/system/xthread.cpp
 +++ b/src/system/xthread.cpp
+@@ -40,7 +40,7 @@
+ REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
+                     "Ignores game-specified thread priorities");
+ 
+-REXCVAR_DEFINE_BOOL(ignore_thread_affinities, true, "Kernel",
++REXCVAR_DEFINE_BOOL(ignore_thread_affinities, false, "Kernel",
+                     "Ignores game-specified thread affinities");
+ 
+ namespace rex::system {
 @@ -307,9 +307,13 @@ bool XThread::AllocateStack(uint32_t size) {
    // Initialize the stack with junk
    memory()->Fill(stack_alloc_base_, actual_size, 0xBE);
@@ -951,6 +1051,30 @@ index a92c4a5f..8593cfd7 100644
  #endif  // XE_PLATFORM
  }
  
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index 1d072219..d2cd1419 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -26,6 +26,7 @@
+ #include <rex/string.h>
+ #include <rex/thread.h>
+ #include <rex/ui/vulkan/device.h>
++#include <rex/ui/vulkan/wait_trace.h>
+ 
+ REXCVAR_DEFINE_BOOL(vulkan_require_fragment_stores_and_atomics, true, "UI/Vulkan",
+                     "Deprecated and ignored for parity; fragmentStoresAndAtomics is always "
+@@ -946,8 +947,11 @@ void VulkanDevice::DrainSubmissions() const {
+   if (!w->enabled) {
+     return;
+   }
++  const auto drain_trace_start = rex::ui::vulkan::VulkanWaitTrace::Begin();
+   std::unique_lock<std::mutex> lock(w->mutex);
+   w->idle_cv.wait(lock, [&] { return w->jobs.empty() && !w->busy; });
++  rex::ui::vulkan::VulkanWaitTrace::End(rex::ui::vulkan::VulkanWaitTrace::kDrainSubmissions,
++                                       drain_trace_start);
+ }
+ 
+ bool VulkanDevice::OnSubmissionWorker() const {
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
 index aaedc57a..2efdf0fa 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp

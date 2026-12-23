@@ -21,4 +21,14 @@ void BeforeSwap();
 // gameplay and 2 in its menus (read before the cap rewrites it).
 bool InGameplay();
 
+// The guest GPU read-pointer wait poll (REX_HOOK_RAW(sub_827E2BC8)): how many
+// times it was entered and how long it spent inside, since the last call.
+// Read and reset by the slow-frame probe.
+struct GuestWaitStats {
+  uint64_t calls = 0;
+  double total_ms = 0.0;
+  double max_ms = 0.0;
+};
+GuestWaitStats TakeGuestWaitStats();
+
 }  // namespace nhl::frame_pacing

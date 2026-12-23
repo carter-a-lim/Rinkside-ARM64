@@ -115,6 +115,19 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_PGO_DUMP_AFTER` | PGO builds only (`NHL_PGO_INSTRUMENT`): seconds, then write the profile and hard exit | `app.h` |
 | `NHL_PGO_DUMP_FILE` | PGO builds only: write the profile and hard exit once this file exists (`tools/e2e/pgo_capture.ps1`) | `app.h` |
 
+### SDK thread affinity (no variable needed)
+
+`REX_IGNORE_THREAD_AFFINITIES` is the SDK's env mapping of the
+`ignore_thread_affinities` cvar (`third_party/rexglue-sdk/src/system/xthread.cpp`).
+Upstream defaults it to `true`, so `XThread::SetActiveCpu` skips
+`set_affinity_mask(1 << cpu_index)` and every guest thread is free to land on
+one host CPU - on the ARM64 port that was a periodic match stall (all 11,994
+in-gap ETW samples on one CPU, 1.00 core of 12). `tools/sdk/rexglue-arm64.patch`
+flips the default to `false`, so guest threads are pinned one per host CPU
+(CPUs 0-5) with nothing to set. The launcher does not set the variable; a
+player who wants the upstream behaviour can still pass
+`REX_IGNORE_THREAD_AFFINITIES=true`.
+
 ## Vulkan backend
 
 `NHL_VK_BACKEND` is defaulted to `1` in `OnPreSetup` of `app.h` unless it or `NHL_VK_BACKEND_OFF` is set (`_putenv_s`).
