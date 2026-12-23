@@ -356,6 +356,22 @@ whole list on a clean `bd9b5191` checkout):
   page stays no-access. Guest stack walkers read the trampoline frame's back
   chain at `stack_base_`; the 0xBE stack fill is unaligned, so the walker
   stops on its alignment check instead of faulting.
+- `src/codegen/builders/system.cpp`: PPC `lwsync`/`sync`/`eieio` now emit
+  ARM64 fences (`std::atomic_thread_fence(std::memory_order_acq_rel)` /
+  `seq_cst`; upstream `bd833a2a`). They were x86 no-ops, so the guest's
+  lock-free sim/render handoffs had no barriers on ARM64 (504 sites in 273
+  generated functions). Re-run codegen after applying.
+- `src/graphics/vulkan/pipeline_cache.{h,cpp}` + `command_processor.cpp`:
+  pipeline-creation stall fix. `EndSubmission()` no longer waits on
+  `creation_completion_event_`; placeholder pipelines are removed;
+  `ConfigurePipeline` queues the real VS+PS pipeline asynchronously and a
+  pending entry returns null so draws/presentation are skipped until the
+  creation thread publishes it. `REX_VK_PIPELINE_LOG=1` logs
+  `[vk-pipeline] new async=1 cp_thread_ms=…` / `created async=1 ok=… ms=…`.
+- `include/rex/ui/vulkan/wait_trace.h` (new) + `submission_tracker.h`,
+  `vulkan_submission_tracker.cpp`, `presenter.h`, `vulkan_presenter.cpp`,
+  `command_processor.cpp`: `NHL_PERF_TRACE=1` `[vk-wait]` per-call-site wait
+  counters (13 sites) and `[vk-guestout]` guest-output size-change logs.
 
 FidelityFX is disabled at configure time (`-DREXGLUE_ENABLE_FIDELITYFX=OFF`
 in `_sdk_configure_arm64.bat`), not by a source patch.
