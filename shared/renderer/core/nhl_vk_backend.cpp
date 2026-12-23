@@ -772,6 +772,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // Single long frames (stutter) vanish in the 1 s average; log each one.
   const double swap_ms = std::chrono::duration<double, std::milli>(now - last_swap_).count();
   last_swap_ = now;
+  nhl::dev::CpuSamplerNoteFrame(swap_ms);
   window_max_ms_ = std::max(window_max_ms_, swap_ms);
   window_frame_ms_.push_back(float(swap_ms));
   FrameCsv& csv = frame_csv();
