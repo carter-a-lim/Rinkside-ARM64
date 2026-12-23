@@ -1,0 +1,384 @@
+diff --git a/src/core/exception_handler_win.cpp b/src/core/exception_handler_win.cpp
+index 4a9b1ee2..28adbcea 100644
+--- a/src/core/exception_handler_win.cpp
++++ b/src/core/exception_handler_win.cpp
+@@ -41,12 +41,22 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
+   }
+ 
+   HostThreadContext thread_context;
++#if REX_ARCH_AMD64
+   thread_context.rip = ex_info->ContextRecord->Rip;
+   thread_context.eflags = ex_info->ContextRecord->EFlags;
+   std::memcpy(thread_context.int_registers, &ex_info->ContextRecord->Rax,
+               sizeof(thread_context.int_registers));
+   std::memcpy(thread_context.xmm_registers, &ex_info->ContextRecord->Xmm0,
+               sizeof(thread_context.xmm_registers));
++#elif REX_ARCH_ARM64
++  std::memcpy(thread_context.x, ex_info->ContextRecord->X, sizeof(thread_context.x));
++  thread_context.sp = ex_info->ContextRecord->Sp;
++  thread_context.pc = ex_info->ContextRecord->Pc;
++  thread_context.pstate = ex_info->ContextRecord->Cpsr;
++  thread_context.fpsr = ex_info->ContextRecord->Fpsr;
++  thread_context.fpcr = ex_info->ContextRecord->Fpcr;
++  std::memcpy(thread_context.v, ex_info->ContextRecord->V, sizeof(thread_context.v));
++#endif
+ 
+   // https://msdn.microsoft.com/en-us/library/ms679331(v=vs.85).aspx
+   // https://msdn.microsoft.com/en-us/library/aa363082(v=vs.85).aspx
+@@ -80,6 +90,7 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
+   for (size_t i = 0; i < rex::countof(handlers_) && handlers_[i].first; ++i) {
+     if (handlers_[i].first(&ex, handlers_[i].second)) {
+       // Exception handled.
++#if REX_ARCH_AMD64
+       ex_info->ContextRecord->Rip = thread_context.rip;
+       ex_info->ContextRecord->EFlags = thread_context.eflags;
+       uint32_t modified_register_index;
+@@ -95,6 +106,26 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
+         std::memcpy(&ex_info->ContextRecord->Xmm0 + modified_register_index,
+                     &thread_context.xmm_registers[modified_register_index], sizeof(vec128_t));
+       }
++#elif REX_ARCH_ARM64
++      ex_info->ContextRecord->Pc = thread_context.pc;
++      ex_info->ContextRecord->Sp = thread_context.sp;
++      ex_info->ContextRecord->Cpsr = static_cast<DWORD>(thread_context.pstate);
++      ex_info->ContextRecord->Fpsr = thread_context.fpsr;
++      ex_info->ContextRecord->Fpcr = thread_context.fpcr;
++      uint32_t modified_register_index;
++      uint32_t modified_x_registers_remaining = ex.modified_x_registers();
++      while (rex::bit_scan_forward(modified_x_registers_remaining, &modified_register_index)) {
++        modified_x_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
++        ex_info->ContextRecord->X[modified_register_index] =
++            thread_context.x[modified_register_index];
++      }
++      uint32_t modified_v_registers_remaining = ex.modified_v_registers();
++      while (rex::bit_scan_forward(modified_v_registers_remaining, &modified_register_index)) {
++        modified_v_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
++        std::memcpy(&ex_info->ContextRecord->V[modified_register_index],
++                    &thread_context.v[modified_register_index], sizeof(vec128_t));
++      }
++#endif
+       return EXCEPTION_CONTINUE_EXECUTION;
+     }
+   }
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 633e205b..62aaec6d 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <bit>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+@@ -5514,6 +5515,46 @@ void VulkanCommandProcessor::InitializeTrace() {
+   }
+ }
+ 
++namespace {
++// NHL_PERF_TRACE=1: once a second, how long the command processor blocks
++// waiting for GPU submission fences (and draining the submission worker first).
++struct CpFenceTrace {
++  bool init = false;
++  bool enabled = false;
++  uint64_t waits = 0;
++  uint64_t blocked = 0;
++  double total_ms = 0.0;
++  double max_ms = 0.0;
++  std::chrono::steady_clock::time_point window_start;
++  void Init() {
++    if (init) return;
++    init = true;
++    const char* v = std::getenv("NHL_PERF_TRACE");
++    enabled = v && *v && *v != '0';
++    window_start = std::chrono::steady_clock::now();
++  }
++  void Add(double ms, std::chrono::steady_clock::time_point now) {
++    if (!enabled) return;
++    ++waits;
++    if (ms >= 1.0) ++blocked;
++    total_ms += ms;
++    if (ms > max_ms) max_ms = ms;
++    const double elapsed = std::chrono::duration<double>(now - window_start).count();
++    if (elapsed >= 1.0) {
++      REXLOG_INFO("[vk-cp] fence_n={} fence_ms={:.2f} fence_max={:.1f} fence_blk={}", waits,
++                  total_ms / double(waits), max_ms, blocked);
++      waits = blocked = 0;
++      total_ms = max_ms = 0.0;
++      window_start = now;
++    }
++  }
++};
++CpFenceTrace& cp_fence_trace() {
++  static CpFenceTrace t;
++  return t;
++}
++}  // namespace
++
+ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_submission) {
+   // Only report once, no need to retry a wait that won't succeed anyway.
+   if (device_lost_) {
+@@ -5536,6 +5577,15 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+   size_t fences_total = submissions_in_flight_fences_.size();
+   size_t fences_awaited = 0;
+   if (await_submission > submission_completed_) {
++    CpFenceTrace& ft = cp_fence_trace();
++    ft.Init();
++    const auto ft_start =
++        ft.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
++    // The submission worker may not have called vkQueueSubmit for these fences
++    // yet; waiting on a fence before it is submitted hangs the Adreno driver.
++    if (!vulkan_device->OnSubmissionWorker()) {
++      vulkan_device->DrainSubmissions();
++    }
+     // Await in a blocking way if requested.
+     // TODO(Triang3l): Await only one fence. "Fence signal operations that are
+     // defined by vkQueueSubmit additionally include in the first
+@@ -5544,10 +5594,15 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+     VkResult wait_result =
+         dfn.vkWaitForFences(device, uint32_t(await_submission - submission_completed_),
+                             submissions_in_flight_fences_.data(), VK_TRUE, UINT64_MAX);
++    if (ft.enabled) {
++      const auto ft_end = std::chrono::steady_clock::now();
++      ft.Add(std::chrono::duration<double, std::milli>(ft_end - ft_start).count(), ft_end);
++    }
+     if (wait_result == VK_SUCCESS) {
+       fences_awaited += await_submission - submission_completed_;
+     } else {
+-      REXGPU_ERROR("Failed to await submission completion Vulkan fences");
++      REXGPU_ERROR("Failed to await submission completion Vulkan fences (VkResult {})",
++                   int(wait_result));
+       if (wait_result == VK_ERROR_DEVICE_LOST) {
+         device_lost_ = true;
+       }
+diff --git a/src/system/xex_module.cpp b/src/system/xex_module.cpp
+index f3c57595..eb0bc8d3 100644
+--- a/src/system/xex_module.cpp
++++ b/src/system/xex_module.cpp
+@@ -9,6 +9,13 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#if defined(_WIN32)
++// On ARM64 simde emulates SSE and pulls in <windows.h>; include it before
++// pe_image.h so pe_image.h sees IMAGE_NT_SIGNATURE and skips its own copies
++// of the PE structs (otherwise winnt.h redefines them).
++#include <windows.h>
++#endif
++
+ #include "crypto/TinySHA1.hpp"
+ #include "crypto/rijndael-alg-fst.c"
+ #include "crypto/rijndael-alg-fst.h"
+diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
+index e6766c87..934e5094 100644
+--- a/src/system/xthread.cpp
++++ b/src/system/xthread.cpp
+@@ -307,9 +307,13 @@ bool XThread::AllocateStack(uint32_t size) {
+   // Initialize the stack with junk
+   memory()->Fill(stack_alloc_base_, actual_size, 0xBE);
+ 
+-  // Setup the guard pages
++  // Setup the guard pages. The low page stays no-access (stack overflow). The
++  // high page is above the initial stack pointer and is read by guest stack
++  // walkers (the back chain of the thread trampoline frame is stack_base_);
++  // keep it read-only so writes still fault but the walk reads the 0xBE fill
++  // and stops on its alignment check instead of crashing (crash_20261222-211129).
+   heap->Protect(stack_alloc_base_, padding / 2, memory::kMemoryProtectNoAccess);
+-  heap->Protect(stack_base_, padding / 2, memory::kMemoryProtectNoAccess);
++  heap->Protect(stack_base_, padding / 2, memory::kMemoryProtectRead);
+ 
+   return true;
+ }
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index a92c4a5f..8593cfd7 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -1635,8 +1635,13 @@ void Presenter::WaitForUITickFromUIThread() {
+ 
+ void Presenter::ForceUIThreadPaintTick() {
+ #if REX_PLATFORM_WIN32
+-  std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+-  dxgi_ui_tick_force_requested_ = true;
++  {
++    std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
++    dxgi_ui_tick_force_requested_ = true;
++  }
++  // Wake the UI thread if it is already waiting for a vertical blank tick: a
++  // guest swap must be presented as soon as possible, not at the next tick.
++  dxgi_ui_tick_signal_condition_.notify_all();
+ #endif  // XE_PLATFORM
+ }
+ 
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index aaedc57a..e3a63ea2 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
++#include <cstdlib>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cmath>
+@@ -1740,15 +1742,96 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+   return true;
+ }
+ 
++namespace {
++// NHL_PERF_TRACE=1: once a second, where the UI thread's paint spends its time
++// (waiting for the paint submission 3 ago, acquiring a swapchain image,
++// submitting, presenting). Off by default.
++struct PaintTrace {
++  bool init = false;
++  bool enabled = false;
++  uint64_t paints = 0;
++  uint64_t await_blocked = 0, acquire_blocked = 0, submit_blocked = 0, present_blocked = 0;
++  double await_ms = 0, acquire_ms = 0, submit_ms = 0, present_ms = 0, total_ms = 0;
++  double max_await_ms = 0, max_acquire_ms = 0, max_submit_ms = 0, max_present_ms = 0,
++         max_total_ms = 0;
++  std::chrono::steady_clock::time_point window_start;
++  void Init() {
++    if (init) return;
++    init = true;
++    const char* v = std::getenv("NHL_PERF_TRACE");
++    enabled = v && *v && *v != '0';
++    window_start = std::chrono::steady_clock::now();
++  }
++  static double Ms(std::chrono::steady_clock::time_point a,
++                   std::chrono::steady_clock::time_point b) {
++    return std::chrono::duration<double, std::milli>(b - a).count();
++  }
++  void Add(double& sum, double& max, uint64_t& blocked, double ms) {
++    sum += ms;
++    if (ms > max) max = ms;
++    if (ms >= 1.0) ++blocked;
++  }
++  void Log(std::chrono::steady_clock::time_point now) {
++    if (!enabled) return;
++    const double elapsed = std::chrono::duration<double>(now - window_start).count();
++    if (elapsed < 1.0 || paints == 0) return;
++    REXLOG_INFO(
++        "[vk-paint] n={} await_ms={:.2f} acquire_ms={:.2f} submit_ms={:.2f} present_ms={:.2f} "
++        "total_ms={:.2f} max_await={:.1f} max_acquire={:.1f} max_submit={:.1f} "
++        "max_present={:.1f} max_total={:.1f} await_blk={} acquire_blk={} submit_blk={} "
++        "present_blk={}",
++        paints, await_ms / double(paints), acquire_ms / double(paints),
++        submit_ms / double(paints), present_ms / double(paints), total_ms / double(paints),
++        max_await_ms, max_acquire_ms, max_submit_ms, max_present_ms, max_total_ms, await_blocked,
++        acquire_blocked, submit_blocked, present_blocked);
++    paints = 0;
++    await_ms = acquire_ms = submit_ms = present_ms = total_ms = 0;
++    max_await_ms = max_acquire_ms = max_submit_ms = max_present_ms = max_total_ms = 0;
++    await_blocked = acquire_blocked = submit_blocked = present_blocked = 0;
++    window_start = now;
++  }
++};
++PaintTrace& paint_trace() {
++  static PaintTrace t;
++  return t;
++}
++struct PaintTraceScope {
++  PaintTrace& t;
++  bool on;
++  std::chrono::steady_clock::time_point start;
++  explicit PaintTraceScope(PaintTrace& t_) : t(t_), on(t_.enabled) {
++    if (on) start = std::chrono::steady_clock::now();
++  }
++  ~PaintTraceScope() {
++    if (!on) return;
++    const auto now = std::chrono::steady_clock::now();
++    const double total = PaintTrace::Ms(start, now);
++    ++t.paints;
++    t.total_ms += total;
++    if (total > t.max_total_ms) t.max_total_ms = total;
++    t.Log(now);
++  }
++};
++}  // namespace
++
+ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
++  PaintTrace& pt = paint_trace();
++  pt.Init();
++  PaintTraceScope pt_scope(pt);
+   // Begin the submission in place of the one not currently potentially used on
+   // the GPU.
+   uint64_t current_paint_submission_index =
+       paint_context_.submission_tracker.GetCurrentSubmission();
+   uint64_t paint_submission_count = uint64_t(paint_context_.submissions.size());
+   if (current_paint_submission_index >= paint_submission_count) {
++    const auto pt_await_start =
++        pt.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
+                                                                 paint_submission_count);
++    if (pt.enabled) {
++      pt.Add(pt.await_ms, pt.max_await_ms, pt.await_blocked,
++             PaintTrace::Ms(pt_await_start, std::chrono::steady_clock::now()));
++    }
+   }
+   const PaintContext::Submission& paint_submission =
+       *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
+@@ -1797,9 +1880,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   // a crash; drawing to a replaced one's framebuffers can lose the device).
+   const VkSwapchainKHR painted_swapchain = paint_context_.swapchain;
+   uint32_t swapchain_image_index;
++  const auto pt_acquire_start =
++      pt.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+   VkResult acquire_result =
+       dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+                                 VK_NULL_HANDLE, &swapchain_image_index);
++  if (pt.enabled) {
++    pt.Add(pt.acquire_ms, pt.max_acquire_ms, pt.acquire_blocked,
++           PaintTrace::Ms(pt_acquire_start, std::chrono::steady_clock::now()));
++  }
+   switch (acquire_result) {
+     case VK_SUCCESS:
+     case VK_SUBOPTIMAL_KHR:
+@@ -2068,6 +2157,9 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+                 swapchain_effect, paint_context_.swapchain_render_pass);
+             if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+               guest_output_flow.effect_count = 0;
++            } else {
++              swapchain_effect_pipeline.swapchain_format =
++                  paint_context_.swapchain_render_pass_format;
+             }
+           }
+         }
+@@ -2432,6 +2524,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+       ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
+     }
+     VkResult submit_result;
++    const auto pt_submit_start =
++        pt.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+     {
+       const VulkanDevice::Queue::Acquisition queue_acquisition =
+           vulkan_device_->AcquireQueue(vulkan_device_->queue_family_graphics_compute(), 0);
+@@ -2444,6 +2538,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+         }
+       }
+     }
++    if (pt.enabled) {
++      pt.Add(pt.submit_ms, pt.max_submit_ms, pt.submit_blocked,
++             PaintTrace::Ms(pt_submit_start, std::chrono::steady_clock::now()));
++    }
+     if (submit_result != VK_SUCCESS) {
+       REXLOG_ERROR("VulkanPresenter: Failed to submit command buffers");
+       fence_acqusition.SubmissionFailedOrDropped();
+@@ -2481,9 +2579,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   {
+     // Waits only on the semaphore of this paint's own submission: no need to
+     // drain the queued guest submissions first (rexglue-vk-async-submit).
++    const auto pt_present_start =
++        pt.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+     const VulkanDevice::Queue::Acquisition queue_acquisition =
+         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0, false);
+     present_result = dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
++    if (pt.enabled) {
++      pt.Add(pt.present_ms, pt.max_present_ms, pt.present_blocked,
++             PaintTrace::Ms(pt_present_start, std::chrono::steady_clock::now()));
++    }
+   }
+   switch (present_result) {
+     case VK_SUCCESS:

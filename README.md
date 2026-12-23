@@ -28,6 +28,8 @@ title update can prevent installation.
 
 For a local Apple Silicon build, see the [experimental macOS client and two-player setup](documentation/macos.md).
 
+For a local Windows on ARM build, see the [experimental Windows ARM64 port](documentation/windows-arm64.md).
+
 For Windows and Linux, you’ll need about **10 GB free**, a Vulkan-capable GPU and an **x86-64-v3 CPU** with AVX2, FMA and BMI1/2.
 
 | Platform | Install |

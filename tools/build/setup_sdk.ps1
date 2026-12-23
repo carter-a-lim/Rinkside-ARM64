@@ -110,6 +110,13 @@ if ($LASTEXITCODE -ne 0) { throw "git submodule update failed" }
 #      just-cleared depth buffer (forward_constant_depth_clears), rectangle draws
 #      claim only the rows they touch (claim_only_rectangle_rows), resolves without
 #      the EDRAM buffer in between (direct_host_resolve; shaders: step 2b)
+#    - Windows ARM64 (win-arm64): ARM64 exception-handler context copy/writeback
+#      and the <windows.h> include order in xex_module.cpp; DrainSubmissions()
+#      before a blocking vkWaitForFences (the Adreno driver hangs on a fence
+#      whose vkQueueSubmit has not run yet); the swapchain_format assignment
+#      that stops the guest output paint pipeline being recreated every paint;
+#      the presenter UI-tick notify; the high guard page read-only for guest
+#      stack walkers; NHL_PERF_TRACE=1 [vk-paint]/[vk-cp] timing lines
 $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.patch"),
              (Join-Path $repo "tools\sdk\rexglue-netplay-clock.patch"),
              (Join-Path $repo "tools\sdk\rexglue-guest-vblank-rate.patch"),
@@ -146,7 +153,8 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              (Join-Path $repo "tools\sdk\rexglue-sdl-player-one-slot.patch"),
              (Join-Path $repo "tools\sdk\rexglue-vk-resolution-scale-1-5x.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rosetta-vdswap-scalar-zero.patch"),
-             (Join-Path $repo "tools\sdk\rexglue-rt-cheaper-passes.patch"))
+             (Join-Path $repo "tools\sdk\rexglue-rt-cheaper-passes.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-arm64.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a
