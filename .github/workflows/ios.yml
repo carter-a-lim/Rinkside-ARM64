@@ -50,6 +50,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Read the Xcode version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
       - name: Restore the prepared SDK checkout
         id: sdk-src
         uses: actions/cache/restore@v4
@@ -61,7 +64,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/ios-sdk
-          key: ios-sdk-build-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+          key: ios-sdk-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
       - name: Restore compiled objects
         id: ccache
         uses: actions/cache/restore@v4
@@ -122,6 +125,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Read the Xcode version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
       - name: Restore the prepared SDK checkout
         id: sdk-src
         uses: actions/cache/restore@v4
@@ -139,13 +145,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/ios-host
-          key: ios-host-build-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+          key: ios-host-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
       - name: Restore the iOS game build
         id: game-build
         uses: actions/cache/restore@v4
         with:
           path: out/ios-arm64
-          key: ios-game-build-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
+          key: ios-game-build-${{ steps.xcode.outputs.version }}-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
       - name: Restore compiled objects
         id: ccache
         uses: actions/cache/restore@v4
