@@ -12,7 +12,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(tools/build/engine.cmake)
 
 if(APPLE)
-    include(tools/build/macos/configure.cmake)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        include(tools/build/ios/configure.cmake)
+    else()
+        include(tools/build/macos/configure.cmake)
+    endif()
     return()
 endif()
 

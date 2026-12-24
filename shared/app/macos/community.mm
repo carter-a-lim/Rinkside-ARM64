@@ -1,12 +1,50 @@
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#include <rex/platform.h>
+#if REX_PLATFORM_IOS
+#include <dispatch/dispatch.h>
+#else
 #include <curl/curl.h>
+#endif
 #include <stdexcept>
 #include "shared/app/macos/community.h"
 
 namespace nhl::mac {
 std::string PublicGet(const std::string& url, long timeout_ms, size_t limit, uint32_t& status) {
   status = 0;
+#if REX_PLATFORM_IOS
+  // iOS has no libcurl in the SDK; the same public HTTPS GETs go through
+  // NSURLSession. The request timeout ends the wait, so the completion
+  // handler always runs before the stack frame goes away.
+  @autoreleasepool {
+    NSURL* nsurl = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+    if (!nsurl) return {};
+    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:nsurl];
+    request.timeoutInterval = timeout_ms / 1000.0;
+    __block std::string data;
+    __block uint32_t code = 0;
+    __block bool too_large = false;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    NSURLSessionDataTask* task = [[NSURLSession sharedSession]
+        dataTaskWithRequest:request
+                  completionHandler:^(NSData* body, NSURLResponse* response, NSError* error) {
+                    if (!error) {
+                      if ([response isKindOfClass:[NSHTTPURLResponse class]])
+                        code = uint32_t([(NSHTTPURLResponse*)response statusCode]);
+                      if (body.length > limit)
+                        too_large = true;
+                      else if (body.length)
+                        data.assign(static_cast<const char*>(body.bytes), body.length);
+                    }
+                    dispatch_semaphore_signal(done);
+                  }];
+    [task resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (too_large) return {};
+    status = code;
+    return code == 200 ? std::move(data) : std::string{};
+  }
+#else
   static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
   if (initialized != CURLE_OK) return {};
   auto* client = curl_easy_init();
@@ -28,6 +66,7 @@ std::string PublicGet(const std::string& url, long timeout_ms, size_t limit, uin
   curl_easy_cleanup(client);
   status = uint32_t(code);
   return code == 200 ? std::move(buffer.data) : std::string{};
+#endif
 }
 
 std::vector<uint8_t> DecodeImage(const std::vector<uint8_t>& bytes, unsigned side) {

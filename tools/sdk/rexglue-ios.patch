@@ -1,0 +1,1132 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6fff098..0014c00 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3,10 +3,16 @@ cmake_minimum_required(VERSION 3.25)
+ 
+ if (APPLE)
+   set(REXGLUE_LANGUAGES C CXX OBJC OBJCXX)
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    set(_rexglue_default_deployment_target "18.0")
++  else ()
++    set(_rexglue_default_deployment_target "13.3")
++  endif ()
+   set(CMAKE_OSX_DEPLOYMENT_TARGET
+-      "13.3"
+-      CACHE STRING "Minimum macOS version to build for"
++      "${_rexglue_default_deployment_target}"
++      CACHE STRING "Minimum OS version to build for"
+   )
++  unset(_rexglue_default_deployment_target)
+ else ()
+   set(REXGLUE_LANGUAGES C CXX)
+ endif ()
+@@ -186,7 +192,13 @@ elseif (UNIX AND NOT APPLE)
+     set(REX_PLATFORM "linux-${REX_TARGET_PROCESSOR}")
+   endif ()
+ elseif (APPLE)
+-  if (REX_TARGET_PROCESSOR MATCHES "AMD64|x86_64")
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    if (REX_TARGET_PROCESSOR MATCHES "aarch64|ARM64|arm64")
++      set(REX_PLATFORM "ios-arm64")
++    else ()
++      set(REX_PLATFORM "ios-${REX_TARGET_PROCESSOR}")
++    endif ()
++  elseif (REX_TARGET_PROCESSOR MATCHES "AMD64|x86_64")
+     set(REX_PLATFORM "mac-amd64")
+   elseif (REX_TARGET_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+     set(REX_PLATFORM "mac-arm64")
+@@ -197,6 +209,15 @@ else ()
+   message(FATAL_ERROR "Unsupported platform. ReXGlue supports Windows, Linux, and macOS only.")
+ endif ()
+ 
++# iOS links every SDK module into the app: the sandbox has no dlopen of
++# side-by-side dylibs, so the modules are static archives registered with
++# ModuleGroup::Add through the static module registry.
++if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  set(REXGLUE_LIBRARY_TYPE STATIC)
++else ()
++  set(REXGLUE_LIBRARY_TYPE SHARED)
++endif ()
++
+ # Build config as compile definition (multi-config generators don't know config at configure time)
+ add_compile_definitions(REXGLUE_BUILD_CONFIG="$<CONFIG>")
+ 
+@@ -308,8 +329,12 @@ add_subdirectory(src/kernel)
+ add_subdirectory(src/xam)
+ add_subdirectory(src/xbdm)
+ add_subdirectory(src/app)
+-add_subdirectory(src/codegen)
+-add_subdirectory(src/rexglue)
++# The codegen tool and the loader are host programs; iOS cross-compiles the
++# runtime only (codegen runs on the Mac runner, see tools/build/ios/build.sh).
++if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  add_subdirectory(src/codegen)
++  add_subdirectory(src/rexglue)
++endif ()
+ rexglue_group_object_libraries()
+ include(cmake/rexglue_sdk.cmake)
+ 
+diff --git a/cmake/rexglue_export_targets.cmake b/cmake/rexglue_export_targets.cmake
+index fa74e83..bc8d26b 100644
+--- a/cmake/rexglue_export_targets.cmake
++++ b/cmake/rexglue_export_targets.cmake
+@@ -3,7 +3,9 @@ set_target_properties(rexppc PROPERTIES EXPORT_NAME ppc)
+ set_target_properties(rexkernel PROPERTIES EXPORT_NAME kernel)
+ set_target_properties(rexxam PROPERTIES EXPORT_NAME xam)
+ set_target_properties(rexxbdm PROPERTIES EXPORT_NAME xbdm)
+-set_target_properties(rexcodegen PROPERTIES EXPORT_NAME codegen)
++if (TARGET rexcodegen)
++  set_target_properties(rexcodegen PROPERTIES EXPORT_NAME codegen)
++endif ()
+ set_target_properties(rexgpu PROPERTIES EXPORT_NAME gpu)
+ 
+ set(REXGLUE_INSTALL_TARGETS
+@@ -33,7 +35,7 @@ set(REXGLUE_MODULE_TARGETS
+ if (REXGLUE_USE_VULKAN)
+   list(APPEND REXGLUE_MODULE_TARGETS rexgpu-xenos-vulkan)
+ endif ()
+-if (REXGLUE_USE_METAL)
++if (REXGLUE_USE_METAL AND TARGET rexgpu-xenos-metal)
+   list(APPEND REXGLUE_MODULE_TARGETS rexgpu-xenos-metal)
+ endif ()
+ if (WIN32)
+diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
+index 39cabb6..80a0d86 100644
+--- a/cmake/rexglue_install.cmake
++++ b/cmake/rexglue_install.cmake
+@@ -70,8 +70,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
+       CONFIGURATIONS Debug RelWithDebInfo
+       OPTIONAL
+     )
++  elseif (REXGLUE_LIBRARY_TYPE STREQUAL "STATIC")
++    install(TARGETS ${_module} ARCHIVE DESTINATION ${_module_dir})
+   else ()
+-    install(TARGETS ${_module} LIBRARY DESTINATION ${_module_dir} NAMELINK_SKIP)
++    install(TARGETS ${_module} ARCHIVE DESTINATION ${_module_dir} LIBRARY DESTINATION
++            ${_module_dir} NAMELINK_SKIP)
+   endif ()
+ 
+   set(_set "  set_property(TARGET ${_imported}")
+@@ -101,11 +104,13 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rexglueModules-$<CONFIG>.cmake
+ )
+ 
+ # A Debug codegen tool runs an order of magnitude slower, so only Release is installed.
+-install(
+-  TARGETS rexglue
+-  EXPORT rexglueTargets
+-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} CONFIGURATIONS Release
+-)
++if (TARGET rexglue)
++  install(
++    TARGETS rexglue
++    EXPORT rexglueTargets
++    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} CONFIGURATIONS Release
++  )
++endif ()
+ 
+ # Install public headers
+ install(DIRECTORY include/rex DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+diff --git a/cmake/rexglue_project.cmake b/cmake/rexglue_project.cmake
+index 9a835b4..f0522e4 100644
+--- a/cmake/rexglue_project.cmake
++++ b/cmake/rexglue_project.cmake
+@@ -98,14 +98,19 @@ macro (rexglue_project name)
+   if (REXGLUE_RECOMP_MAX_FILE_SIZE)
+     set(_rexglue_codegen_max_file_size MAX_FILE_SIZE "${REXGLUE_RECOMP_MAX_FILE_SIZE}")
+   endif ()
+-  rexglue_add_codegen(
+-    ${name}_codegen
+-    MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/${name}_manifest.toml"
+-    OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}"
+-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+-    TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
+-    SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
+-  )
++  # iOS cross-compiles the runtime only: the codegen tool is a host program and
++  # the generated sources come from the host (macOS) configure, which writes
++  # the same generated/default folder this configure includes above.
++  if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    rexglue_add_codegen(
++      ${name}_codegen
++      MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/${name}_manifest.toml"
++      OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}"
++      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
++      TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
++      SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
++    )
++  endif ()
+ 
+   # Include DLL module shared library targets if codegen has generated them
+   if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/dll_targets.cmake")
+@@ -136,7 +141,9 @@ macro (rexglue_setup_host_library library_name)
+                             ${REXGLUE_ENTRYPOINT_INCLUDE_DIR}
+   )
+   target_link_libraries(${library_name} PRIVATE rex::sdk)
+-  add_dependencies(${library_name} ${_rexglue_project_name}_codegen)
++  if (TARGET ${_rexglue_project_name}_codegen)
++    add_dependencies(${library_name} ${_rexglue_project_name}_codegen)
++  endif ()
+   unset(_rexglue_project_name)
+ endmacro ()
+ 
+@@ -160,13 +167,17 @@ macro (rexglue_setup_target target_name)
+       ${_rexglue_project_name}_recompiled
+       "${REXGLUE_ENTRYPOINT_INCLUDE_DIR}/${REXGLUE_ENTRYPOINT_PREFIX}_pch.h"
+     )
+-    add_dependencies(${_rexglue_project_name}_recompiled ${_rexglue_project_name}_codegen)
++    if (TARGET ${_rexglue_project_name}_codegen)
++      add_dependencies(${_rexglue_project_name}_recompiled ${_rexglue_project_name}_codegen)
++    endif ()
+   endif ()
+   if (TARGET ${_rexglue_project_name}_recompiled)
+     target_link_libraries(${target_name} PRIVATE ${_rexglue_project_name}_recompiled)
+   endif ()
+   # The host depends on it too, so a tree that has never run codegen generates it.
+-  add_dependencies(${target_name} ${_rexglue_project_name}_codegen)
++  if (TARGET ${_rexglue_project_name}_codegen)
++    add_dependencies(${target_name} ${_rexglue_project_name}_codegen)
++  endif ()
+   target_include_directories(
+     ${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src
+                            ${REXGLUE_ENTRYPOINT_INCLUDE_DIR}
+diff --git a/cmake/rexglue_target.cmake b/cmake/rexglue_target.cmake
+index 84f086b..8e33abc 100644
+--- a/cmake/rexglue_target.cmake
++++ b/cmake/rexglue_target.cmake
+@@ -491,6 +491,11 @@ endfunction ()
+ # after target_name.
+ function (_rexglue_stage_runtime_files target_name)
+   set(excluded ${ARGN})
++  # iOS links the SDK modules statically into the app bundle; there are no
++  # runtime libraries or provider modules to copy next to the executable.
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    return()
++  endif ()
+   set(stage_commands "")
+   if (NOT WIN32)
+     _rexglue_stage_unix_runtime(stage_commands ${target_name} ${excluded})
+@@ -549,7 +554,7 @@ function (rexglue_configure_target target_name)
+ 
+   if (UNIX AND NOT APPLE)
+     rexglue_set_rpath(${target_name} "$ORIGIN")
+-  elseif (APPLE)
++  elseif (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+     # macOS analogue of $ORIGIN to resolve @rpath dylibs (librexkernel,
+     # libTracyClient, ...) next to the executable. Pairs with the runtime
+     # dylib staging below so the app is self-contained.
+diff --git a/include/rex/app/app.h b/include/rex/app/app.h
+index 0bf7913..4b11867 100644
+--- a/include/rex/app/app.h
++++ b/include/rex/app/app.h
+@@ -385,6 +385,22 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
+     return ::rex::app::detail::RunGuarded(                               \
+         [&] { return fn(::rex::CLIArgList::Parse(argc, argv)); });       \
+   }
++#elif REX_PLATFORM_IOS
++// UIKit owns the main thread: SDL_RunApp enters UIApplicationMain and calls
++// the app entry from the application delegate. Declared here so this header
++// does not pull in SDL_main.h (which redefines main).
++extern "C" int SDL_RunApp(int argc, char* argv[], int (*mainFunction)(int, char*[]),
++                          void* reserved);
++#define REX_DETAIL_ENTRY_POINTS(fn)                                \
++  namespace {                                                      \
++  int rex_entry(int argc, char** argv) {                           \
++    return ::rex::app::detail::RunGuarded(                         \
++        [&] { return fn(::rex::CLIArgList::Parse(argc, argv)); }); \
++  }                                                                \
++  }                                                                \
++  int main(int argc, char** argv) {                                \
++    return SDL_RunApp(argc, argv, rex_entry, nullptr);             \
++  }
+ #else
+ #define REX_DETAIL_ENTRY_POINTS(fn)                                \
+   int main(int argc, char** argv) {                                \
+diff --git a/include/rex/module.h b/include/rex/module.h
+index ffb9eb3..f1e10de 100644
+--- a/include/rex/module.h
++++ b/include/rex/module.h
+@@ -331,6 +331,18 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out,
+   return count;
+ }
+ 
++/** Returns the module a static registration names, or null. */
++using StaticModuleFactory = IModule* (*)();
++
++/**
++ * Registers a module compiled into the program, for platforms that link the
++ * SDK modules statically instead of loading them with dlopen (iOS).
++ */
++REX_API void RegisterStaticModule(StaticModuleFactory factory);
++
++/** Finds a registered static module by the name its GetName returns. */
++REX_API IModule* FindStaticModule(std::string_view name);
++
+ }  // namespace detail
+ }  // namespace rex
+ 
+@@ -363,6 +375,28 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out,
+  * @param ModuleClass A class deriving from IModule, with a default constructor. One instance exists
+  * as long as the library.
+  */
++#if REX_PLATFORM_IOS
++// iOS links every module into the app: there are no module libraries to
++// export symbols from, so each module registers its instance with the static
++// module registry ModuleGroup::Load consults. The app links the module
++// archives with -force_load so these initializers run.
++#define REX_DECLARE_MODULE(ModuleClass)                                                           \
++  namespace {                                                                                     \
++  using ReXModuleType = ModuleClass;                                                              \
++  ReXModuleType& ReXModuleInstance() {                                                            \
++    static ModuleClass instance;                                                                  \
++    return instance;                                                                              \
++  }                                                                                               \
++  struct ReXStaticModuleRegistrar {                                                               \
++    ReXStaticModuleRegistrar() {                                                                  \
++      ::rex::detail::RegisterStaticModule([]() -> ::rex::IModule* {                               \
++        return &ReXModuleInstance();                                                              \
++      });                                                                                         \
++    }                                                                                             \
++  };                                                                                              \
++  const ReXStaticModuleRegistrar rex_static_module_registrar{};                                   \
++  }
++#else
+ #define REX_DECLARE_MODULE(ModuleClass)                                                           \
+   namespace {                                                                                     \
+   using ReXModuleType = ModuleClass;                                                              \
+@@ -382,3 +416,4 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out,
+                                                                  ::rex::u32 capacity) {           \
+     return ::rex::detail::EnumerateModuleInterfaces(ReXModuleInstance(), out, capacity);          \
+   }
++#endif
+diff --git a/include/rex/platform.h b/include/rex/platform.h
+index e86a6af..aaa2433 100644
+--- a/include/rex/platform.h
++++ b/include/rex/platform.h
+@@ -31,6 +31,13 @@
+ #error Unsupported target OS.
+ #endif
+ 
++// iOS is a variant of the Mac platform: TARGET_OS_MAC stays set, and the
++// REX_PLATFORM_MAC code paths (16 KiB pages, MapViewsMac) remain in use. Only
++// the macOS-only APIs are guarded out with !REX_PLATFORM_IOS.
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++#define REX_PLATFORM_IOS 1
++#endif
++
+ /**
+  * Each REX_PLATFORM_ flag not set above is 0, so it works in preprocessor conditions and
+  * static_assert.
+@@ -38,6 +45,9 @@
+ #ifndef REX_PLATFORM_MAC
+ #define REX_PLATFORM_MAC 0
+ #endif
++#ifndef REX_PLATFORM_IOS
++#define REX_PLATFORM_IOS 0
++#endif
+ #ifndef REX_PLATFORM_WIN32
+ #define REX_PLATFORM_WIN32 0
+ #endif
+@@ -347,6 +357,7 @@ namespace rex::platform {
+ inline constexpr bool kWindows = REX_PLATFORM_WIN32;
+ inline constexpr bool kLinux = REX_PLATFORM_LINUX;
+ inline constexpr bool kMac = REX_PLATFORM_MAC;
++inline constexpr bool kIOS = REX_PLATFORM_IOS;
+ inline constexpr bool kPosix = kLinux || kMac;
+ 
+ #if REX_PLATFORM_WIN32
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index 0af6f97..8489010 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ add_library(rexapp-objects OBJECT app.cpp command_line.cpp lifecycle.cpp title_app.cpp)
+-add_library(rexapp SHARED $<TARGET_OBJECTS:rexapp-objects>)
++add_library(rexapp ${REXGLUE_LIBRARY_TYPE} $<TARGET_OBJECTS:rexapp-objects>)
+ add_library(rex::app ALIAS rexapp)
+ rex_target_headers(rexapp DIRS app)
+ rexglue_link_host_allocator(rexapp)
+diff --git a/src/apu/CMakeLists.txt b/src/apu/CMakeLists.txt
+index 959f0c9..705b44b 100644
+--- a/src/apu/CMakeLists.txt
++++ b/src/apu/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ add_library(rexapu-objects OBJECT audio_module.cpp audio_system.cpp mix.cpp)
+-add_library(rexapu SHARED module_entry.cpp $<TARGET_OBJECTS:rexapu-objects>)
++add_library(rexapu ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexapu-objects>)
+ add_library(rex::apu ALIAS rexapu)
+ rex_target_headers(rexapu DIRS apu)
+ rexglue_link_host_allocator(rexapu)
+diff --git a/src/apu/sdl3/CMakeLists.txt b/src/apu/sdl3/CMakeLists.txt
+index 8f308dc..4c434bb 100644
+--- a/src/apu/sdl3/CMakeLists.txt
++++ b/src/apu/sdl3/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(rexapu-sdl3 SHARED sdl3_audio_driver.cpp)
++add_library(rexapu-sdl3 ${REXGLUE_LIBRARY_TYPE} sdl3_audio_driver.cpp)
+ add_library(rex::apu-sdl3 ALIAS rexapu-sdl3)
+ rexglue_link_host_allocator(rexapu-sdl3)
+ set_target_properties(
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index ada2fcf..c8c1e39 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(rexbase SHARED)
++add_library(rexbase ${REXGLUE_LIBRARY_TYPE})
+ 
+ # Each group below names the target it moves to when the library splits.
+ 
+diff --git a/src/base/memory_posix.cpp b/src/base/memory_posix.cpp
+index 1d7cd9f..cdbe898 100644
+--- a/src/base/memory_posix.cpp
++++ b/src/base/memory_posix.cpp
+@@ -15,6 +15,7 @@
+ #include <cerrno>
+ #include <cstddef>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <functional>
+ #include <charconv>
+@@ -35,10 +36,16 @@
+ #include <rex/memory/virtual_memory.h>
+ #include <rex/platform.h>
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC && !REX_PLATFORM_IOS
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
+ #include <mach/vm_region.h>
++#elif REX_PLATFORM_IOS
++// mach/mach_vm.h is unsupported in the iOS SDK; the vm_* calls in vm_map.h
++// cover the region query.
++#include <mach/mach.h>
++#include <mach/vm_map.h>
++#include <mach/vm_region.h>
+ #endif  // REX_PLATFORM_MAC
+ 
+ #include "base/memory_posix.h"
+@@ -62,6 +69,7 @@ static_assert(sizeof(off_t) == 8);
+ namespace rex {
+ namespace memory {
+ 
++#if !REX_PLATFORM_IOS
+ /** Builds a shm_open name from a path, hashing long names on macOS (31 character limit). */
+ static std::string BuildSHMName(const std::filesystem::path& path) {
+   std::string name = path.string();
+@@ -83,6 +91,7 @@ static std::string BuildSHMName(const std::filesystem::path& path) {
+ #endif
+   return name;
+ }
++#endif  // !REX_PLATFORM_IOS
+ 
+ #if REX_PLATFORM_ANDROID
+ static void* libandroid_;
+@@ -200,9 +209,13 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
+ 
+   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+ #if REX_PLATFORM_MAC
++#if !REX_PLATFORM_IOS
++  // iOS does not allow MAP_JIT; the guest image is AOT-compiled, so no
++  // executable guest pages are needed.
+   if (access == PageAccess::kExecuteReadWrite || access == PageAccess::kExecuteReadOnly) {
+     flags |= MAP_JIT;
+   }
++#endif
+   if (base_address) {
+     flags |= MAP_FIXED;
+   }
+@@ -278,7 +291,41 @@ bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* o
+ }
+ 
+ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_IOS
++  vm_address_t address = reinterpret_cast<vm_address_t>(base_address);
++  vm_size_t region_size = 0;
++  vm_region_basic_info_data_64_t info;
++  mach_msg_type_number_t info_count = VM_REGION_BASIC_INFO_COUNT_64;
++  mach_port_t object_name;
++
++  kern_return_t kr =
++      vm_region_64(mach_task_self(), &address, &region_size, VM_REGION_BASIC_INFO_64,
++                   reinterpret_cast<vm_region_info_t>(&info), &info_count, &object_name);
++  if (kr != KERN_SUCCESS) {
++    return false;
++  }
++  if (address > reinterpret_cast<vm_address_t>(base_address)) {
++    return false;
++  }
++
++  length = static_cast<size_t>((address + region_size) -
++                               reinterpret_cast<vm_address_t>(base_address));
++
++  if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) ==
++      (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
++    access_out = PageAccess::kExecuteReadWrite;
++  } else if ((info.protection & (VM_PROT_READ | VM_PROT_EXECUTE)) ==
++             (VM_PROT_READ | VM_PROT_EXECUTE)) {
++    access_out = PageAccess::kExecuteReadOnly;
++  } else if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE)) {
++    access_out = PageAccess::kReadWrite;
++  } else if (info.protection & VM_PROT_READ) {
++    access_out = PageAccess::kReadOnly;
++  } else {
++    access_out = PageAccess::kNoAccess;
++  }
++  return true;
++#elif REX_PLATFORM_MAC
+   mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(base_address);
+   mach_vm_size_t region_size = 0;
+   vm_region_basic_info_data_64_t info;
+@@ -371,6 +418,24 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+       return kFileMappingHandleInvalid;
+   }
+   oflag |= O_CREAT | O_EXCL;
++#if REX_PLATFORM_IOS
++  // The iOS sandbox denies shm_open; back the guest mapping with an unlinked
++  // sparse file in TMPDIR instead. The file has no name once unlinked, so it
++  // disappears with the last descriptor.
++  (void)oflag;
++  const char* tmp = std::getenv("TMPDIR");
++  std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") + "/rex-guest-XXXXXX";
++  const int fd = mkstemp(pattern.data());
++  if (fd < 0) {
++    return kFileMappingHandleInvalid;
++  }
++  unlink(pattern.c_str());
++  if (ftruncate(fd, static_cast<off_t>(length)) != 0) {
++    close(fd);
++    return kFileMappingHandleInvalid;
++  }
++  return fd;
++#else
+   auto full_path = BuildSHMName(path);
+   int ret = shm_open(full_path.c_str(), oflag, 0777);
+   if (ret < 0) {
+@@ -383,6 +448,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+   }
+   return ret;
+ #endif
++#endif
+ }
+ 
+ std::filesystem::path CreateFileMappingName(std::string_view prefix) {
+@@ -416,9 +482,11 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
+ 
+ void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+   close(handle);
+-#if !REX_PLATFORM_ANDROID
++#if !REX_PLATFORM_ANDROID && !REX_PLATFORM_IOS
+   auto full_path = BuildSHMName(path);
+   shm_unlink(full_path.c_str());
++#else
++  (void)path;
+ #endif
+ }
+ 
+diff --git a/src/base/module_group.cpp b/src/base/module_group.cpp
+index d4ce0f5..f39fef3 100644
+--- a/src/base/module_group.cpp
++++ b/src/base/module_group.cpp
+@@ -15,6 +15,33 @@
+ 
+ namespace rex {
+ 
++namespace detail {
++
++namespace {
++std::vector<StaticModuleFactory>& StaticModuleFactories() {
++  static std::vector<StaticModuleFactory> factories;
++  return factories;
++}
++}  // namespace
++
++void RegisterStaticModule(StaticModuleFactory factory) {
++  if (factory) {
++    StaticModuleFactories().push_back(factory);
++  }
++}
++
++IModule* FindStaticModule(std::string_view name) {
++  for (StaticModuleFactory factory : StaticModuleFactories()) {
++    IModule* module = factory();
++    if (module && module->GetName() == name) {
++      return module;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace detail
++
+ namespace {
+ 
+ /** The build of the SDK this host was compiled from. */
+@@ -438,10 +465,22 @@ void ModuleGroup::Observe(std::function<void(IModule&, bool)> observer) {
+ 
+ Result<void> ModuleGroup::Load(std::string_view module_name) {
+   if (std::ranges::any_of(state_->entries, [&](const std::unique_ptr<Entry>& entry) {
+-        return static_cast<bool>(entry->library) && entry->label == module_name;
++        return entry->module && entry->label == module_name;
+       })) {
+     return Ok();
+   }
++#if REX_PLATFORM_IOS
++  // iOS links the SDK modules into the app; each one registered itself with
++  // the static module registry (REX_DECLARE_MODULE).
++  if (IModule* module = detail::FindStaticModule(module_name)) {
++    auto entry = std::make_unique<Entry>();
++    entry->label = std::string(module_name);
++    entry->module = module;
++    entry->types = detail::ListServedInterfaces(*module);
++    state_->entries.push_back(std::move(entry));
++    return state_->Settle(state_->entries.size() - 1);
++  }
++#endif
+   std::vector<std::filesystem::path> folders;
+   const std::filesystem::path file =
+       detail::FindLibraryFile(detail::ModuleFileName(module_name), folders);
+diff --git a/src/base/process_resources_posix.cpp b/src/base/process_resources_posix.cpp
+index 94d3d88..953e25f 100644
+--- a/src/base/process_resources_posix.cpp
++++ b/src/base/process_resources_posix.cpp
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <rex/platform/process.h>
++#include <rex/platform.h>
+ 
+ #include <cctype>
+ #include <cerrno>
+@@ -22,10 +23,16 @@
+ #include <dirent.h>
+ #include <sys/resource.h>
+ 
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && !REX_PLATFORM_IOS
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
+ #include <mach/vm_region.h>
++#elif REX_PLATFORM_IOS
++// mach/mach_vm.h is unsupported in the iOS SDK; vm_region_64 in vm_map.h
++// covers the region walk.
++#include <mach/mach.h>
++#include <mach/vm_map.h>
++#include <mach/vm_region.h>
+ #endif
+ 
+ namespace rex::platform {
+@@ -60,16 +67,27 @@ long CountOpenDescriptors() {
+ #if defined(__APPLE__)
+ 
+ long CountMemoryRegions() {
++#if REX_PLATFORM_IOS
++  vm_address_t address = 0;
++  vm_size_t size = 0;
++#else
+   mach_vm_address_t address = 0;
+   mach_vm_size_t size = 0;
++#endif
+   long regions = 0;
+   vm_region_basic_info_data_64_t info;
+   while (true) {
+     mach_msg_type_number_t info_count = VM_REGION_BASIC_INFO_COUNT_64;
+     mach_port_t object_name = MACH_PORT_NULL;
++#if REX_PLATFORM_IOS
++    const kern_return_t status =
++        vm_region_64(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
++                     reinterpret_cast<vm_region_info_t>(&info), &info_count, &object_name);
++#else
+     const kern_return_t status =
+         mach_vm_region(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
+                        reinterpret_cast<vm_region_info_t>(&info), &info_count, &object_name);
++#endif
+     if (status != KERN_SUCCESS) {
+       break;
+     }
+diff --git a/src/filesystem/CMakeLists.txt b/src/filesystem/CMakeLists.txt
+index 36e71a1..0b6c006 100644
+--- a/src/filesystem/CMakeLists.txt
++++ b/src/filesystem/CMakeLists.txt
+@@ -37,7 +37,7 @@ target_link_libraries(
+   PRIVATE excrypt mspack
+ )
+ 
+-add_library(rexfilesystem SHARED module_entry.cpp $<TARGET_OBJECTS:rexfilesystem-objects>)
++add_library(rexfilesystem ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexfilesystem-objects>)
+ add_library(rex::filesystem ALIAS rexfilesystem)
+ rex_target_headers(rexfilesystem DIRS filesystem)
+ rexglue_link_host_allocator(rexfilesystem)
+diff --git a/src/gpu/CMakeLists.txt b/src/gpu/CMakeLists.txt
+index ce26b83..dd57a0b 100644
+--- a/src/gpu/CMakeLists.txt
++++ b/src/gpu/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(rexgpu SHARED graphics_module.cpp graphics_system.cpp present_thread.cpp)
++add_library(rexgpu ${REXGLUE_LIBRARY_TYPE} graphics_module.cpp graphics_system.cpp present_thread.cpp)
+ set(REX_GPU_SCOPE PUBLIC)
+ add_library(rex::gpu ALIAS rexgpu)
+ rex_target_headers(rexgpu DIRS gpu)
+diff --git a/src/gpu/xenos/CMakeLists.txt b/src/gpu/xenos/CMakeLists.txt
+index 4ad042b..81e70ac 100644
+--- a/src/gpu/xenos/CMakeLists.txt
++++ b/src/gpu/xenos/CMakeLists.txt
+@@ -131,7 +131,7 @@ set(REXGPU_XENOS_PCH_HEADERS
+ 
+ # Adds a Xenos driver library exported as rex::<export_name>.
+ function (rexgpu_xenos_library target export_name description)
+-  add_library(${target} SHARED ${ARGN})
++  add_library(${target} ${REXGLUE_LIBRARY_TYPE} ${ARGN})
+   rexglue_link_host_allocator(${target})
+   add_library(rex::${export_name} ALIAS ${target})
+   set_target_properties(
+@@ -227,6 +227,28 @@ endif ()
+ # Metal driver. The fork's src/graphics/CMakeLists.txt is the template: the same three dependencies (Metal Shader Converter's
+ # dylib, spirv-cross msl/core from the MoltenVK submodule, the DXC/DXIL conversion headers) and the same frameworks.
+ if (REXGLUE_USE_METAL)
++  # The Metal shader path needs two external toolchains, and neither can be vendored:
++  #   - dxilconv, the DXBC -> DXIL component of Microsoft's DirectXShaderCompiler, built as its
++  #     own target (libdxilconv. It is a nested LLVM build, not a package);
++  #   - Apple's Metal Shader Converter, which converts DXIL to Metal IR.
++  # Point the build at them with these cache variables; the in-tree locations are only defaults
++  # for a checkout that already carries them.
++  set(REXGLUE_DXILCONV_LIBRARY_DIR "" CACHE PATH
++      "Directory containing libdxilconv (the DirectXShaderCompiler dxilconv target's output)")
++  set(REXGLUE_DXC_INCLUDE_DIR "" CACHE PATH
++      "DirectXShaderCompiler include directory (DxbcConverter.h and Support/)")
++  set(REXGLUE_METAL_SHADER_CONVERTER_DIR "" CACHE PATH
++      "Apple Metal Shader Converter root (containing lib/ and include/)")
++
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT REXGLUE_METAL_SHADER_CONVERTER_DIR)
++    # iOS has no runtime shader conversion and the backend still needs the converter's runtime
++    # header (metal_irconverter_runtime.h), which ships with Apple's Metal Shader Converter.
++    # Without it the Metal target cannot compile; skip it so the rest of the SDK still builds.
++    message(STATUS "rexglue: REXGLUE_METAL_SHADER_CONVERTER_DIR not set; skipping "
++                   "rexgpu-xenos-metal on iOS")
++    return()
++  endif ()
++
+   # The DXBC shader model (DXBCShader and its translations) is what the Metal backend's shader classes derive from.
+   set(REXGPU_XENOS_METAL_SOURCES
+       ${REXGLUE_ROOT}/thirdparty/dxbc/DXBCChecksum.cpp
+@@ -270,6 +292,15 @@ if (REXGLUE_USE_METAL)
+       ../../../src/ui/metal/metal_alloc_census.mm
+   )
+ 
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    # iOS has no runtime shader conversion: Apple's Metal Shader Converter is a
++    # macOS-only library and dxilconv is not built for iOS. Shaders are compiled
++    # on the Mac and loaded from the precompiled store (M1).
++    list(REMOVE_ITEM REXGPU_XENOS_METAL_SOURCES metal/dxbc_to_dxil_converter.cc
++         metal/metal_shader_converter.cc)
++    list(APPEND REXGPU_XENOS_METAL_SOURCES metal/metal_shader_converter_ios.cc)
++  endif ()
++
+   rexgpu_xenos_library(
+     rexgpu-xenos-metal gpu-xenos-metal "ReXGlue Xenos GPU emulation on Metal"
+     ${REXGPU_XENOS_METAL_SOURCES}
+@@ -307,50 +338,46 @@ if (REXGLUE_USE_METAL)
+   rex_target_headers(rexgpu-xenos-metal DIRS graphics)
+ 
+ 
+-  # The Metal shader path needs two external toolchains, and neither can be vendored:
+-  #   - dxilconv, the DXBC -> DXIL component of Microsoft's DirectXShaderCompiler, built as its
+-  #     own target (libdxilconv. It is a nested LLVM build, not a package);
+-  #   - Apple's Metal Shader Converter, which converts DXIL to Metal IR.
+-  # Point the build at them with these cache variables; the in-tree locations are only defaults
+-  # for a checkout that already carries them.
+-  set(REXGLUE_DXILCONV_LIBRARY_DIR "" CACHE PATH
+-      "Directory containing libdxilconv (the DirectXShaderCompiler dxilconv target's output)")
+-  set(REXGLUE_DXC_INCLUDE_DIR "" CACHE PATH
+-      "DirectXShaderCompiler include directory (DxbcConverter.h and Support/)")
+-  set(REXGLUE_METAL_SHADER_CONVERTER_DIR "" CACHE PATH
+-      "Apple Metal Shader Converter root (containing lib/ and include/)")
+-
+-  find_library(DXILCONV_LIBRARY dxilconv
+-               HINTS "${REXGLUE_DXILCONV_LIBRARY_DIR}"
+-                     "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/build_dxilconv_macos/lib")
+-  if (NOT DXILCONV_LIBRARY)
+-    message(FATAL_ERROR
+-            "rexglue: libdxilconv not found. Build DirectXShaderCompiler's dxilconv target and set "
+-            "REXGLUE_DXILCONV_LIBRARY_DIR to the directory containing it.")
+-  endif ()
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    # iOS has no runtime shader conversion: Apple's Metal Shader Converter is a
++    # macOS-only library and dxilconv is not built for iOS. The backend still
++    # needs the converter's runtime header (metal_irconverter_runtime.h), which
++    # ships in the converter's include folder; the dylibs are not linked.
++    set(REXGLUE_DXC_INCLUDE_DIRS "${REXGLUE_ROOT}/thirdparty/dxc/include")
++    target_compile_definitions(rexgpu-xenos-metal PRIVATE REXGLUE_METAL_PRECOMPILED_ONLY=1)
++  else ()
++    find_library(DXILCONV_LIBRARY dxilconv
++                 HINTS "${REXGLUE_DXILCONV_LIBRARY_DIR}"
++                       "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/build_dxilconv_macos/lib")
++    if (NOT DXILCONV_LIBRARY)
++      message(FATAL_ERROR
++              "rexglue: libdxilconv not found. Build DirectXShaderCompiler's dxilconv target and set "
++              "REXGLUE_DXILCONV_LIBRARY_DIR to the directory containing it.")
++    endif ()
+ 
+-  find_library(METAL_IRCONVERTER_LIBRARY metalirconverter
+-               HINTS "${REXGLUE_METAL_SHADER_CONVERTER_DIR}/lib"
+-                     "${REXGLUE_ROOT}/thirdparty/metal-shader-converter/lib")
+-  if (NOT METAL_IRCONVERTER_LIBRARY)
+-    message(FATAL_ERROR
+-            "rexglue: libmetalirconverter not found. Install Apple's Metal Shader Converter and set "
+-            "REXGLUE_METAL_SHADER_CONVERTER_DIR to its root.")
+-  endif ()
++    find_library(METAL_IRCONVERTER_LIBRARY metalirconverter
++                 HINTS "${REXGLUE_METAL_SHADER_CONVERTER_DIR}/lib"
++                       "${REXGLUE_ROOT}/thirdparty/metal-shader-converter/lib")
++    if (NOT METAL_IRCONVERTER_LIBRARY)
++      message(FATAL_ERROR
++              "rexglue: libmetalirconverter not found. Install Apple's Metal Shader Converter and set "
++              "REXGLUE_METAL_SHADER_CONVERTER_DIR to its root.")
++    endif ()
+ 
+-  if (REXGLUE_DXC_INCLUDE_DIR)
+-    # DxbcConverter.h sits in the root; WinAdapter.h in dxc/Support.
+-    set(REXGLUE_DXC_INCLUDE_DIRS
+-        "${REXGLUE_ROOT}/thirdparty/dxc/include"
+-        "${REXGLUE_DXC_INCLUDE_DIR}"
+-        "${REXGLUE_DXC_INCLUDE_DIR}/dxc"
+-        "${REXGLUE_DXC_INCLUDE_DIR}/dxc/Support")
+-  else ()
+-    set(REXGLUE_DXC_INCLUDE_DIRS
+-        "${REXGLUE_ROOT}/thirdparty/dxc/include"
+-        "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include"
+-        "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include/dxc"
+-        "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include/dxc/Support")
++    if (REXGLUE_DXC_INCLUDE_DIR)
++      # DxbcConverter.h sits in the root; WinAdapter.h in dxc/Support.
++      set(REXGLUE_DXC_INCLUDE_DIRS
++          "${REXGLUE_ROOT}/thirdparty/dxc/include"
++          "${REXGLUE_DXC_INCLUDE_DIR}"
++          "${REXGLUE_DXC_INCLUDE_DIR}/dxc"
++          "${REXGLUE_DXC_INCLUDE_DIR}/dxc/Support")
++    else ()
++      set(REXGLUE_DXC_INCLUDE_DIRS
++          "${REXGLUE_ROOT}/thirdparty/dxc/include"
++          "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include"
++          "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include/dxc"
++          "${REXGLUE_ROOT}/thirdparty/DirectXShaderCompiler/include/dxc/Support")
++    endif ()
+   endif ()
+ 
+   target_include_directories(
+@@ -377,11 +404,13 @@ if (REXGLUE_USE_METAL)
+             "-framework Foundation"
+             "-framework QuartzCore"
+   )
+-  if (DXILCONV_LIBRARY)
+-    target_link_libraries(rexgpu-xenos-metal PRIVATE "${DXILCONV_LIBRARY}")
+-  endif ()
+-  if (METAL_IRCONVERTER_LIBRARY)
+-    target_link_libraries(rexgpu-xenos-metal PRIVATE "${METAL_IRCONVERTER_LIBRARY}")
++  if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    if (DXILCONV_LIBRARY)
++      target_link_libraries(rexgpu-xenos-metal PRIVATE "${DXILCONV_LIBRARY}")
++    endif ()
++    if (METAL_IRCONVERTER_LIBRARY)
++      target_link_libraries(rexgpu-xenos-metal PRIVATE "${METAL_IRCONVERTER_LIBRARY}")
++    endif ()
+   endif ()
+   if (TARGET spirv-cross-msl)
+     target_link_libraries(rexgpu-xenos-metal PRIVATE spirv-cross-msl spirv-cross-core)
+diff --git a/src/gpu/xenos/metal/metal_shader_converter_ios.cc b/src/gpu/xenos/metal/metal_shader_converter_ios.cc
+new file mode 100644
+index 0000000..9d10ea8
+--- /dev/null
++++ b/src/gpu/xenos/metal/metal_shader_converter_ios.cc
+@@ -0,0 +1,89 @@
++/**
++ ******************************************************************************
++ * Xenia : Xbox 360 Emulator Research Project                                 *
++ ******************************************************************************
++ * Copyright 2026 Ben Vanik. All rights reserved.                             *
++ * Released under the BSD license - see LICENSE in the root for more details. *
++ ******************************************************************************
++ */
++
++// iOS has no runtime shader conversion: Apple's Metal Shader Converter is a
++// macOS-only library and dxilconv is not built for iOS. Shaders are compiled
++// on the Mac and loaded from the precompiled store (M1); until that store is
++// wired up, the runtime conversion path reports why it cannot run.
++
++#include "rex/graphics/metal/dxbc_to_dxil_converter.h"
++#include "rex/graphics/metal/metal_shader_converter.h"
++
++namespace rex {
++namespace graphics {
++namespace metal {
++
++namespace {
++constexpr char kUnavailable[] =
++    "runtime shader conversion is unavailable on iOS; precompiled shaders are required";
++}
++
++bool DxbcToDxilConverter::Initialize(std::string* error_out) {
++  is_available_ = false;
++  if (error_out) {
++    *error_out = kUnavailable;
++  }
++  return false;
++}
++
++bool DxbcToDxilConverter::Convert(const std::vector<uint8_t>& dxbc,
++                                  std::vector<uint8_t>& dxil_out, std::string* error_out) {
++  (void)dxbc;
++  (void)dxil_out;
++  if (error_out) {
++    *error_out = kUnavailable;
++  }
++  return false;
++}
++
++MetalShaderConverter::~MetalShaderConverter() = default;
++
++IRRootSignature* MetalShaderConverter::CreateXbox360RootSignature(bool bindless_resources_used,
++                                                                  std::string* error_out) {
++  (void)bindless_resources_used;
++  if (error_out) {
++    *error_out = kUnavailable;
++  }
++  return nullptr;
++}
++
++bool MetalShaderConverter::Initialize(bool bindless_resources_used, std::string* error_out) {
++  (void)bindless_resources_used;
++  if (error_out) {
++    *error_out = kUnavailable;
++  }
++  return false;
++}
++
++bool MetalShaderConverter::Convert(Stage stage, const std::vector<uint8_t>& dxil,
++                                   std::vector<uint8_t>& metallib_out, std::string* error_out) {
++  (void)stage;
++  (void)dxil;
++  (void)metallib_out;
++  if (error_out) {
++    *error_out = kUnavailable;
++  }
++  return false;
++}
++
++bool MetalShaderConverter::ConvertForGeometryEmulation(Stage stage,
++                                                        const std::vector<uint8_t>& dxil,
++                                                        InputTopology input_topology,
++                                                        GeometryEmulationResult& result) {
++  (void)stage;
++  (void)dxil;
++  (void)input_topology;
++  result = GeometryEmulationResult{};
++  result.error = kUnavailable;
++  return false;
++}
++
++}  // namespace metal
++}  // namespace gpu
++}  // namespace rex
+diff --git a/src/hid/CMakeLists.txt b/src/hid/CMakeLists.txt
+index 268e65d..fb55ed5 100644
+--- a/src/hid/CMakeLists.txt
++++ b/src/hid/CMakeLists.txt
+@@ -11,7 +11,7 @@ add_library(
+   keystroke.cpp
+   merge.cpp
+ )
+-add_library(rexhid SHARED module_entry.cpp $<TARGET_OBJECTS:rexhid-objects>)
++add_library(rexhid ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexhid-objects>)
+ add_library(rex::hid ALIAS rexhid)
+ rex_target_headers(rexhid DIRS hid)
+ rexglue_link_host_allocator(rexhid)
+diff --git a/src/hid/sdl3/CMakeLists.txt b/src/hid/sdl3/CMakeLists.txt
+index ab0735d..fe18640 100644
+--- a/src/hid/sdl3/CMakeLists.txt
++++ b/src/hid/sdl3/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(rexhid-sdl3 SHARED sdl3_input_driver.cpp)
++add_library(rexhid-sdl3 ${REXGLUE_LIBRARY_TYPE} sdl3_input_driver.cpp)
+ add_library(rex::hid-sdl3 ALIAS rexhid-sdl3)
+ rexglue_link_host_allocator(rexhid-sdl3)
+ set_target_properties(
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index 4388fd4..ea2edc6 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ add_library(rexkernel-objects OBJECT)
+-add_library(rexkernel SHARED module_entry.cpp $<TARGET_OBJECTS:rexkernel-objects>)
++add_library(rexkernel ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexkernel-objects>)
+ add_library(rex::kernel ALIAS rexkernel)
+ rex_target_headers(rexkernel DIRS kernel)
+ rexglue_link_host_allocator(rexkernel)
+diff --git a/src/ppc/CMakeLists.txt b/src/ppc/CMakeLists.txt
+index aca508d..302df0f 100644
+--- a/src/ppc/CMakeLists.txt
++++ b/src/ppc/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ add_library(
+-  rexppc SHARED
++  rexppc ${REXGLUE_LIBRARY_TYPE}
+   detour_check.cpp
+   dispatch.cpp
+   embedded_metadata.cpp
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 5185079..4c47276 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -22,7 +22,7 @@ add_library(
+   video_mode.cpp
+   window_settings.cpp
+ )
+-add_library(rexui SHARED module_entry.cpp $<TARGET_OBJECTS:rexui-objects>)
++add_library(rexui ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexui-objects>)
+ add_library(rex::ui ALIAS rexui)
+ rex_target_headers(rexui DIRS ui)
+ rexglue_link_host_allocator(rexui)
+diff --git a/src/ui/sdl3/CMakeLists.txt b/src/ui/sdl3/CMakeLists.txt
+index 9a14b64..137dc61 100644
+--- a/src/ui/sdl3/CMakeLists.txt
++++ b/src/ui/sdl3/CMakeLists.txt
+@@ -7,7 +7,7 @@ else ()
+   list(APPEND REX_UI_SDL3_SOURCES message_box_posix.cpp)
+ endif ()
+ 
+-add_library(rexui-sdl3 SHARED ${REX_UI_SDL3_SOURCES})
++add_library(rexui-sdl3 ${REXGLUE_LIBRARY_TYPE} ${REX_UI_SDL3_SOURCES})
+ add_library(rex::ui-sdl3 ALIAS rexui-sdl3)
+ rexglue_link_host_allocator(rexui-sdl3)
+ set_target_properties(
+diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
+index 980ef0c..9766f5d 100644
+--- a/src/ui/sdl3/sdl3_ui_driver.cpp
++++ b/src/ui/sdl3/sdl3_ui_driver.cpp
+@@ -423,7 +423,7 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
+   REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
+   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+   std::string driver = video_driver.Get();
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC && !REX_PLATFORM_IOS
+   if (driver.empty()) {
+     driver = "cocoa";
+   }
+@@ -510,7 +510,7 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
+     s.ApplyFullscreenMode();
+     SDL_SetWindowFullscreen(s.window, true);
+   }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC && !REX_PLATFORM_IOS
+   CFPreferencesSetAppValue(CFSTR("ApplePressAndHoldEnabled"), kCFBooleanFalse,
+                            kCFPreferencesCurrentApplication);
+   CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+@@ -704,6 +704,22 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
+     result.window = hwnd;
+     return result;
+   }
++#if REX_PLATFORM_IOS
++  // UIKit owns the window and view controller; SDL_Metal_CreateView adds the
++  // CAMetalLayer-backed UIView the presenter draws into.
++  if (void* uikit = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr)) {
++    result.type = NativeWindow::Type::kCocoa;
++    result.window = uikit;
++    State& mutable_state = *state_;
++    if (!mutable_state.metal_view) {
++      mutable_state.metal_view = SDL_Metal_CreateView(s.window);
++    }
++    result.layer = mutable_state.metal_view
++                       ? SDL_Metal_GetLayer(static_cast<SDL_MetalView>(mutable_state.metal_view))
++                       : nullptr;
++    return result;
++  }
++#endif
+   if (void* ns = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)) {
+     result.type = NativeWindow::Type::kCocoa;
+     result.window = ns;
+diff --git a/src/xam/CMakeLists.txt b/src/xam/CMakeLists.txt
+index 87ea8f4..6e4fff4 100644
+--- a/src/xam/CMakeLists.txt
++++ b/src/xam/CMakeLists.txt
+@@ -42,7 +42,7 @@ set(REXXAM_SOURCES
+ list(TRANSFORM REXXAM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+ 
+ add_library(rexxam-objects OBJECT ${REXXAM_SOURCES})
+-add_library(rexxam SHARED module_entry.cpp $<TARGET_OBJECTS:rexxam-objects>)
++add_library(rexxam ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexxam-objects>)
+ add_library(rex::xam ALIAS rexxam)
+ rex_target_headers(rexxam DIRS xam)
+ rexglue_link_host_allocator(rexxam)
+@@ -89,9 +89,9 @@ foreach (xam_target rexxam-objects rexxam)
+     target_compile_definitions(${xam_target} PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+   endif ()
+ endforeach ()
+-if (APPLE)
++if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+   target_link_options(rexxam PRIVATE -Wl,-undefined,error)
+-elseif (UNIX)
++elseif (UNIX AND NOT APPLE)
+   target_link_options(rexxam PRIVATE -Wl,--no-undefined)
+ endif ()
+ rex_target_pch(
+diff --git a/src/xbdm/CMakeLists.txt b/src/xbdm/CMakeLists.txt
+index 4f52354..175ce65 100644
+--- a/src/xbdm/CMakeLists.txt
++++ b/src/xbdm/CMakeLists.txt
+@@ -3,7 +3,7 @@ set(REXXBDM_SOURCES xbdm_bodies.cpp xbdm_module.cpp xbdm_stub.cpp)
+ list(TRANSFORM REXXBDM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+ 
+ add_library(rexxbdm-objects OBJECT ${REXXBDM_SOURCES})
+-add_library(rexxbdm SHARED module_entry.cpp $<TARGET_OBJECTS:rexxbdm-objects>)
++add_library(rexxbdm ${REXGLUE_LIBRARY_TYPE} module_entry.cpp $<TARGET_OBJECTS:rexxbdm-objects>)
+ add_library(rex::xbdm ALIAS rexxbdm)
+ rexglue_link_host_allocator(rexxbdm)
+ set_target_properties(rexxbdm PROPERTIES EXPORT_NAME xbdm)
+@@ -25,9 +25,9 @@ foreach (xbdm_target rexxbdm-objects rexxbdm)
+   target_include_directories(${xbdm_target} PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty)
+   target_link_libraries(${xbdm_target} PUBLIC rexbase rexppc simde)
+ endforeach ()
+-if (APPLE)
++if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+   target_link_options(rexxbdm PRIVATE -Wl,-undefined,error)
+-elseif (UNIX)
++elseif (UNIX AND NOT APPLE)
+   target_link_options(rexxbdm PRIVATE -Wl,--no-undefined)
+ endif ()
+ rex_target_pch(rexxbdm-objects <rex/ppc/hook.h>)
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index afb6629..b6fdb49 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -215,8 +215,14 @@ endif ()
+ # SDL3 - Cross-platform media layer
+ #=============================================================================
+ set(SDL_INSTALL ON)
+-set(SDL_SHARED ON)
+-set(SDL_STATIC OFF)
++if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  # iOS apps link SDL statically; the sandbox has no side-by-side dylibs.
++  set(SDL_SHARED OFF)
++  set(SDL_STATIC ON)
++else ()
++  set(SDL_SHARED ON)
++  set(SDL_STATIC OFF)
++endif ()
+ set(SDL_TEST OFF)
+ set(SDL_TEST_LIBRARY OFF)
+ set(SDL_UNIX_CONSOLE_BUILD ON)
+@@ -227,7 +233,11 @@ set(SDL_VIDEO ON)
+ if (APPLE)
+   # macOS uses SDL for windowing + Metal/Vulkan surface creation.
+   set(SDL_METAL ON)
+-  set(SDL_VULKAN ON)
++  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    set(SDL_VULKAN OFF)
++  else ()
++    set(SDL_VULKAN ON)
++  endif ()
+ else ()
+   set(SDL_METAL OFF)
+   # Linux picks X11 or Wayland at runtime, so the surface has to come from

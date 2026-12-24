@@ -1,0 +1,33 @@
+#!/bin/bash
+# Compile-only iOS build: the codegen tool runs on the Mac, the game is
+# cross-compiled for arm64-apple-ios and assembled into an unsigned .app.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+[[ $(uname -sm) == "Darwin arm64" ]] || { echo "Run on Apple Silicon." >&2; exit 1; }
+sdk=${REXSDK_DIR:?Set REXSDK_DIR to the patched ReXGlue checkout}
+metal=${METAL_TOOLS:?Set METAL_TOOLS to the Metal toolchain directory}
+host=out/ios-host
+build=out/ios-arm64
+printf '%s  out/game/default.xex\n' d818eb15775c1fee34b057b0fc494b211535d07123230ee45bd7d40991c55624 | shasum -a 256 -c -
+# The codegen tool is a macOS host program: configure the macOS target in its
+# own folder and build only the codegen target, which writes generated/default.
+cmake -S . -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \
+  -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
+  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc" -DREXGLUE_DXILCONV_LIBRARY_DIR="$metal/lib"
+if [[ ! -f generated/default/sources.cmake ]]; then
+    cmake --build "$host" --target nhllegacy_macos_codegen --parallel "${NHL_BUILD_JOBS:-6}"
+    test -s generated/default/sources.cmake
+fi
+# Cross-compile the runtime and the game for arm64-apple-ios. The SDK modules
+# are static archives linked into the app; no dylibs are staged.
+cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \
+  -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
+  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc"
+cmake --build "$build" --target nhllegacy --parallel "${NHL_BUILD_JOBS:-6}"
+
+tools/build/ios/package.sh

@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <fstream>
+#include <rex/platform.h>
 
 // Shared by the Vulkan and Metal command processors. Only the SDK types,
 // memory reads and direct draw entry points differ between the two ports.
@@ -29,10 +30,17 @@ struct CrewProcessor::Officials {
   static uint32_t goals() { return officials_host.load(std::memory_order_acquire)->goals(); }
   static int tiled_offset(int x, int y, int width) { return rex::xenos::GetTiledOffset2D(x, y, width, 3); }
   static bool copy(const void* src, void* dst, size_t bytes) {
+#if REX_PLATFORM_IOS
+    vm_size_t copied = 0;
+    return vm_read_overwrite(mach_task_self(), reinterpret_cast<vm_address_t>(src), bytes,
+                             reinterpret_cast<vm_address_t>(dst), &copied) == KERN_SUCCESS &&
+           copied == bytes;
+#else
     mach_vm_size_t copied = 0;
     return mach_vm_read_overwrite(mach_task_self(), reinterpret_cast<mach_vm_address_t>(src), bytes,
                                   reinterpret_cast<mach_vm_address_t>(dst), &copied) == KERN_SUCCESS &&
            copied == bytes;
+#endif
   }
   static void submit(CrewProcessor& cp, crew_gpu::PrimitiveType type, unsigned count,
                      IndexBufferInfo* indices, bool major, bool /*extra*/ = false) {

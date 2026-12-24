@@ -1,0 +1,93 @@
+# iOS compile-only checks (M0). No signing, no device install, no publishing.
+#
+# sdk  compiles the patched ReXGlue runtime for arm64-apple-ios without any
+#      private inputs: REX_PLATFORM_IOS, the static module registry, the
+#      SDL_RunApp entry point and the UIKit/Metal native window. The Metal
+#      backend (rexgpu-xenos-metal) needs Apple's Metal Shader Converter
+#      header, so it is skipped here and compiled by the game job.
+# game compiles the game target for iOS when the private inputs are present:
+#      repository variable MAC_INPUTS_SHA256 and secret MAC_INPUTS_URL (the
+#      same private zip the Mac release uses: default.xex, the Metal Shader
+#      Converter headers and dylibs, the DXC headers and libdxilconv).
+name: iOS
+
+on:
+  push:
+    branches: [ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      NHL_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare the patched iOS SDK
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          cmake --version
+          command -v ninja || brew install ninja
+          export REXSDK_DIR="$RUNNER_TEMP/rexglue"
+          echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
+          bash tools/build/macos/prepare-sdk.sh
+      - name: Configure the SDK for iOS
+        run: |
+          cmake -S "$REXSDK_DIR" -B out/ios-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DREXGLUE_USE_METAL=ON -DREXGLUE_USE_VULKAN=OFF \
+            -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF
+      - name: Compile the SDK runtime for iOS
+        run: |
+          cmake --build out/ios-sdk --parallel "$NHL_BUILD_JOBS" --target \
+            rexbase rexppc rexxenos rexkernel rexxam rexxbdm rexapp \
+            rexfilesystem rexapu rexhid rexui rexgpu \
+            rexgpu-xenos-base rexgpu-xenos-null rexui-sdl3 rexhid-sdl3 rexapu-sdl3
+
+  game:
+    needs: sdk
+    if: vars.MAC_INPUTS_SHA256 != ''
+    runs-on: macos-26
+    timeout-minutes: 350
+    env:
+      NHL_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain and private inputs
+        env:
+          MAC_INPUTS_URL: ${{ secrets.MAC_INPUTS_URL }}
+          MAC_INPUTS_SHA256: ${{ vars.MAC_INPUTS_SHA256 }}
+        run: |
+          test "$(uname -m)" = arm64
+          test -n "$MAC_INPUTS_URL" || { echo "Set the MAC_INPUTS_URL repository secret" >&2; exit 1; }
+          command -v ninja || brew install ninja
+          export REXSDK_DIR="$RUNNER_TEMP/rexglue"
+          export METAL_TOOLS="$RUNNER_TEMP/metal"
+          echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
+          echo "METAL_TOOLS=$METAL_TOOLS" >> "$GITHUB_ENV"
+          python3 tools/release/macos/inputs.py
+          bash tools/build/macos/prepare-sdk.sh
+      - name: Compile the game for iOS
+        run: bash tools/build/ios/build.sh
+      - name: Upload the unsigned bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rinkside-ios-unsigned
+          path: out/ios-arm64/RinkSide.app
+          if-no-files-found: error
+          retention-days: 7

@@ -3,8 +3,14 @@
 #pragma once
 #include <atomic>
 #include <bit>
+#include <rex/platform.h>
 #include <mach/mach.h>
+#if REX_PLATFORM_IOS
+// mach/mach_vm.h is unsupported in the iOS SDK; vm_map.h has vm_read_overwrite.
+#include <mach/vm_map.h>
+#else
 #include <mach/mach_vm.h>
+#endif
 #include <rex/kernel/heap.h>
 #include "officials_host.h"
 #include "../../gameplay/skater_state.h"

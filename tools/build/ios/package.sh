@@ -1,0 +1,37 @@
+#!/bin/bash
+# Assemble an unsigned iOS application bundle. Do not distribute the recompiled
+# title or converter headers. Installing on a device needs an Apple Developer
+# identity and provisioning profile (M4).
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+build=out/ios-arm64
+app="$build/RinkSide.app"
+stage=$(mktemp -d "$build/bundle.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+contents="$stage/RinkSide.app"
+mkdir -p "$contents"
+cp launcher/ios/Info.plist "$contents/"
+cp "$build/nhllegacy" "$contents/nhllegacy"
+lipo "$build/nhllegacy" -verify_arch arm64
+# Optional local test build with a warm referee animation cache.
+if [[ -n "${NHL_OFFICIALS_STRIDES:-}" ]]; then
+    mkdir -p "$contents/officials"
+    cp "$NHL_OFFICIALS_STRIDES"/official-{forward,backward}-v1.bin "$contents/officials/"
+fi
+# Reuse the same numbered resources as the PC client. NSBundle.mainBundle
+# resolves them from the bundle root of a flat iOS app.
+art=shared/assets/branding
+mkdir -p "$contents/branding"
+while read -r id path; do
+    cp "$art/$path" "$contents/branding/$id"
+done < <(awk '/RCDATA .*\.(png|bc3)"/ {gsub(/"@RINKSIDE_BRANDING@\/|"/, "", $3); print $1, $3}' "$art/branding.rc.in")
+while read -r id path; do
+    cp "shared/assets/modern-teams/$path" "$contents/branding/$id"
+done < <(awk '/RCDATA .*\.png"/ {gsub(/"@RINKSIDE_MODERN_LOGOS@\/|"/, "", $3); print $1, $3}' shared/assets/modern-teams/logos.rc.in)
+# Ad-hoc signature only: it makes the bundle structurally valid on the build
+# machine, not installable on a device.
+codesign --force --sign - "$contents"
+codesign --verify --strict "$contents"
+if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
+mv "$stage/RinkSide.app" "$app"
+printf 'Built %s/%s\n' "$PWD" "$app"
