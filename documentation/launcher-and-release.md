@@ -512,12 +512,20 @@ Behaviours by feature:
   `WEBVIEW2_USER_DATA_FOLDER`). Voice: `voice`, `voice_input_device`.
   Controller: `pad_ls_sens`/`pad_rs_sens` (x100), `pad_ls_antidz`/`pad_rs_antidz`,
   `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
-  `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h). Settings > Controller >
-  Advanced controller settings (Open expands the panel in place) saves each change at once
-  through `set_controller {values: {key: value, ...}}` (a preset is one save; out-of-range
-  values are skipped) and answers with the refreshed view. The view carries `pad_values`
-  (every integer key, defaults when unset), `pad_remap`, `pad_mute_p2`. Sliders save on
-  release. E2E: `node tools/e2e/launcher_controller_test.mjs <rinkside.exe> <run dir>`
+  `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h), and `pad_layout`
+  (`xbox`/`switch`/`playstation`; empty = default). Settings > Controller > Controller
+  layout picks it: Switch writes `pad_remap` = `B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT`
+  (A/B and X/Y swapped, the same as the Invert face buttons remap preset; the prompts stay
+  Xbox letters); PlayStation writes `pad_remap` empty and forces `NHL_BUTTON_ICONS=playstation`
+  in the game's environment (`launch::game_env`); Xbox writes `pad_remap` empty and leaves the
+  icons to the game's own Sony detection (an explicit `xbox` forces `NHL_BUTTON_ICONS=xbox`).
+  The layout preset sets `pad_remap`; the remap rows edit the same key, so a manual remap after
+  a layout is kept (the remap preset shows Custom) and picking a layout again resets it.
+  Settings > Controller > Advanced controller settings (Open expands the panel in place) saves
+  each change at once through `set_controller {values: {key: value, ...}}` (a preset is one
+  save; out-of-range values are skipped) and answers with the refreshed view. The view carries
+  `pad_values` (every integer key, defaults when unset), `pad_remap`, `pad_layout`, `pad_mute_p2`.
+  Sliders save on release. E2E: `node tools/e2e/launcher_controller_test.mjs <rinkside.exe> <run dir>`
   (WebView2 over DevTools, throwaway install, screenshots in both themes; also wheels a
   remap dropdown to its last option with real mouse input). Launcher dropdowns close when the
   page scrolls but not when their own list scrolls (app.js `Select`; `.menu` has

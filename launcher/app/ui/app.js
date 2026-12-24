@@ -1210,6 +1210,10 @@
     ["Swap stick clicks", [["L3", "R3"]]],
     ["Invert face buttons", [["A", "B"], ["X", "Y"]]],
   ];
+  // Controller layouts (the game's pad_layout): Xbox (default), Switch (A/B and X/Y
+  // swapped in pad_remap; the prompts stay Xbox letters) and PlayStation (PlayStation
+  // button icons, NHL_BUTTON_ICONS=playstation).
+  const PAD_LAYOUTS = [["xbox", "Xbox"], ["switch", "Switch"], ["playstation", "PlayStation"]];
   const remapOf = (pairs) => {
     const map = PAD_KEYS.slice();
     for (const [a, b] of pairs) {
@@ -1230,6 +1234,9 @@
     return values;
   };
   const pad = {
+    layout: Select($("#padLayout"), (i) => {
+      if (i < PAD_LAYOUTS.length) padSet({ pad_layout: PAD_LAYOUTS[i][0] });
+    }),
     stickPreset: Select($("#padStickPreset"), (i) => { if (i < STICK_PRESETS.length) padSet(stickValues(STICK_PRESETS[i])); }),
     lsCurve: Select($("#padLsCurve"), (i) => padSet({ pad_ls_curve: i })),
     rsCurve: Select($("#padRsCurve"), (i) => padSet({ pad_rs_curve: i })),
@@ -1278,9 +1285,11 @@
   });
   $("#padRemapReset").addEventListener("click", () => padSet({ pad_remap: "" }));
   $("#padDefaults").addEventListener("click", () =>
-    padSet({ ...stickValues(STICK_PRESETS[0]), pad_remap: "", pad_rumble: 100, pad_mute_p2: false }));
+    padSet({ ...stickValues(STICK_PRESETS[0]), pad_layout: "", pad_remap: "", pad_rumble: 100, pad_mute_p2: false }));
   function paintController() {
     const values = S.pad_values || {};
+    const layout = PAD_LAYOUTS.findIndex(([k]) => k === (S.pad_layout || "xbox"));
+    pad.layout.set(PAD_LAYOUTS.map(([, n]) => n), layout < 0 ? 0 : layout);
     const stick = (side) => STICK_FIELDS.map((f) => values[`pad_${side}_${f}`]);
     const ls = stick("ls"), rs = stick("rs");
     const preset = STICK_PRESETS.findIndex((p) => p[1].every((v, n) => v === ls[n]) && p[2].every((v, n) => v === rs[n]));

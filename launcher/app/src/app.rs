@@ -48,6 +48,16 @@ const PAD_BUTTONS: [&str; 16] = [
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT",
     "DPAD_RIGHT",
 ];
+/// The Switch layout's pad_remap: input A's value goes to B, B to A, X to Y, Y to X
+/// (a Switch pad's A is where an Xbox pad's B is, and so on).
+const PAD_REMAP_SWITCH: &str = "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+
+/// The pad_remap a controller layout writes: Switch swaps A/B and X/Y (the same as
+/// the "Invert face buttons" remap preset); Xbox and PlayStation leave every input
+/// as itself.
+fn layout_remap(layout: &str) -> &'static str {
+    if layout == "switch" { PAD_REMAP_SWITCH } else { "" }
+}
 
 #[cfg(target_os = "macos")]
 use rinkside_core::macos::{Graphics, EFFECTS, FPS_CAPS, WINDOW_SIZES};
@@ -2979,6 +2989,13 @@ impl App {
             })
             .collect();
         let remap = gs.str("pad_remap", "");
+        // The stored layout ("" = the default, which leaves the icons to the game's
+        // own detection); the view shows the default as Xbox.
+        let layout = match gs.str("pad_layout", "").as_str() {
+            "switch" => "switch",
+            "playstation" => "playstation",
+            _ => "xbox",
+        };
         // Defaults as the game's (nhl_settings.h, the SDK's vsync cvar, nhllegacy_app.h).
         let hud = (
             gs.bool("vsync", true),
@@ -2991,7 +3008,7 @@ impl App {
             gs.bool("goal_cards", true),
         );
         let key = format!(
-            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{}/{}/{hud:?}",
+            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{}/{}/{hud:?}",
             gs.int("supersampling", 1),
             gs.bool("render_1080p", false),
             gs.int("anisotropic", 5),
@@ -3056,13 +3073,15 @@ impl App {
         v.voice_enabled = gs.bool("voice", true);
         v.pad_values = pad;
         v.pad_remap = remap;
+        v.pad_layout = layout.to_string();
         v.pad_mute_p2 = gs.bool("pad_mute_p2", false);
         v.menu_kbm = gs.bool("menu_kbm", true);
         self.settings_key = key;
     }
 
-    /// Advanced controller settings: `values` maps `pad_*` keys to their new values, so a
-    /// preset is one save. A value out of range or of the wrong kind is skipped.
+    /// Controller settings: `values` maps `pad_*` keys to their new values, so a preset
+    /// is one save. A value out of range or of the wrong kind is skipped. `pad_layout`
+    /// also writes the layout's `pad_remap` (Switch swaps A/B and X/Y).
     fn set_controller(&mut self, values: &Value) {
         let Some(values) = values.as_object() else { return };
         let s = self.game_settings();
@@ -3083,6 +3102,16 @@ impl App {
                     s.set_str(key, "");
                 } else if names.len() == PAD_BUTTONS.len() && names.iter().all(|n| PAD_BUTTONS.contains(n)) {
                     s.set_str(key, list);
+                }
+            } else if key == "pad_layout" {
+                if let Some(layout) = value.as_str() {
+                    let layout = match layout {
+                        "" => "",
+                        "xbox" | "switch" | "playstation" => layout,
+                        _ => continue,
+                    };
+                    s.set_str("pad_layout", layout);
+                    s.set_str("pad_remap", layout_remap(layout));
                 }
             }
         }
@@ -3565,5 +3594,22 @@ mod tests {
         // The main token travels in the body only: it's no session of the staging server's.
         assert!(!request.to_ascii_lowercase().contains("authorization"), "{request}");
         assert!(request.ends_with(r#"{"token":"main-tok"}"#), "{request}");
+    }
+
+    #[test]
+    fn switch_layout_swaps_a_b_and_x_y() {
+        let out: Vec<&str> = PAD_REMAP_SWITCH.split(',').collect();
+        assert_eq!(out.len(), PAD_BUTTONS.len());
+        assert!(out.iter().all(|n| PAD_BUTTONS.contains(n)), "{out:?}");
+        let at = |name: &str| out[PAD_BUTTONS.iter().position(|&b| b == name).unwrap()];
+        assert_eq!((at("A"), at("B"), at("X"), at("Y")), ("B", "A", "Y", "X"));
+        for name in ["LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"] {
+            assert_eq!(at(name), name);
+        }
+        // The preset sets pad_remap; Xbox and PlayStation leave every input as itself.
+        assert_eq!(layout_remap("switch"), PAD_REMAP_SWITCH);
+        assert_eq!(layout_remap("xbox"), "");
+        assert_eq!(layout_remap("playstation"), "");
+        assert_eq!(layout_remap(""), "");
     }
 }
