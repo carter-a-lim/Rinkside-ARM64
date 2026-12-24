@@ -354,10 +354,16 @@ pub fn sync_art_packs(
         // Sized from the index up front (the body arrives gzipped, without a length).
         let size = c["size"].as_u64().unwrap_or(0).min(1 << 30) as usize;
         let mut pack = Vec::with_capacity(size);
-        let got = http::retrying(|| {
-            pack.clear();
-            http::get_to(server, &format!("/updates/art/{file}"), "", &mut pack)
-        });
+        // A chunk can be hundreds of MB: a dropped or stalled connection picks up where it
+        // stopped instead of downloading it again from the start.
+        let got = http::download_resuming(
+            server,
+            &format!("/updates/art/{file}"),
+            "",
+            &mut pack,
+            &mut |_, _| {},
+            &|| false,
+        );
         if !got.ok() {
             save(&state);
             return Err(format!("downloading pictures: {}", got.error));

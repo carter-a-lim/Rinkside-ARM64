@@ -189,6 +189,13 @@ impl Sink for std::fs::File {
     }
 }
 
+impl Sink for Vec<u8> {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.clear();
+        Ok(())
+    }
+}
+
 /// How one try of a download ended.
 enum Part {
     Done,
