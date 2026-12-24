@@ -48,6 +48,34 @@ index 7b938b97..1e9bc5db 100644
    size_t creation_threads_shutdown_from_ = SIZE_MAX;
    std::vector<std::unique_ptr<rex::thread::Thread>> creation_threads_;
  };
+diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
+index e8935bd8..875ffc6d 100644
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -304,6 +304,11 @@ class VulkanDevice {
+   // Blocks until every job enqueued so far has finished.
+   void DrainSubmissions() const;
+   bool OnSubmissionWorker() const;
++  // Stops new EnqueueSubmission calls from reaching vkQueueSubmit until
++  // ResumeSubmissions, so the worker can be drained and the device waited
++  // idle before a swapchain recreation.
++  void PauseSubmissions() const;
++  void ResumeSubmissions() const;
+ 
+   struct MemoryTypes {
+     uint32_t device_local = 0b0;
+diff --git a/include/rex/ui/vulkan/functions/device_1_0.inc b/include/rex/ui/vulkan/functions/device_1_0.inc
+index b3b5e135..951baa2c 100644
+--- a/include/rex/ui/vulkan/functions/device_1_0.inc
++++ b/include/rex/ui/vulkan/functions/device_1_0.inc
+@@ -66,6 +66,7 @@ XE_UI_VULKAN_FUNCTION(vkDestroyRenderPass)
+ XE_UI_VULKAN_FUNCTION(vkDestroySampler)
+ XE_UI_VULKAN_FUNCTION(vkDestroySemaphore)
+ XE_UI_VULKAN_FUNCTION(vkDestroyShaderModule)
++XE_UI_VULKAN_FUNCTION(vkDeviceWaitIdle)
+ XE_UI_VULKAN_FUNCTION(vkEndCommandBuffer)
+ XE_UI_VULKAN_FUNCTION(vkFlushMappedMemoryRanges)
+ XE_UI_VULKAN_FUNCTION(vkFreeMemory)
 diff --git a/include/rex/ui/vulkan/presenter.h b/include/rex/ui/vulkan/presenter.h
 index 5fcdda81..db3a2846 100644
 --- a/include/rex/ui/vulkan/presenter.h
@@ -236,6 +264,70 @@ index 00000000..f8e1b880
 +}  // namespace vulkan
 +}  // namespace ui
 +}  // namespace rex
+diff --git a/resources/templates/codegen/init_h.inja b/resources/templates/codegen/init_h.inja
+index 7d7de714..39b9575f 100644
+--- a/resources/templates/codegen/init_h.inja
++++ b/resources/templates/codegen/init_h.inja
+@@ -110,6 +110,59 @@ extern PPCFuncMapping PPCFuncMappings[];
+ 
+ #define REX_RAW_ADDR(x) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
+ 
++//=============================================================================
++// Atomic Reserve / Store Conditional (lwarx/ldarx/stwcx/stdcx)
++//=============================================================================
++
++inline bool rex_atomic_reserve_enabled() {
++  static const bool enabled = [] {
++    const char* v = std::getenv("REX_ATOMIC_RESERVE");
++    if (!v || !*v) return true;
++    return !(v[0] == '0' || v[0] == 'f' || v[0] == 'F' || v[0] == 'n' || v[0] == 'N');
++  }();
++  return enabled;
++}
++
++inline uint32_t& rex_reserve_ea() {
++  static thread_local uint32_t ea = 0;
++  return ea;
++}
++inline bool& rex_reserve_valid() {
++  static thread_local bool valid = false;
++  return valid;
++}
++
++inline uint32_t rex_lwarx_u32(void* p, uint32_t ea) {
++  if (!rex_atomic_reserve_enabled() || (ea & 3u) != 0)
++    return *reinterpret_cast<volatile uint32_t*>(p);
++  rex_reserve_ea() = ea;
++  rex_reserve_valid() = true;
++  return __atomic_load_n(reinterpret_cast<uint32_t*>(p), __ATOMIC_ACQUIRE);
++}
++inline uint64_t rex_ldarx_u64(void* p, uint32_t ea) {
++  if (!rex_atomic_reserve_enabled() || (ea & 7u) != 0)
++    return *reinterpret_cast<volatile uint64_t*>(p);
++  rex_reserve_ea() = ea;
++  rex_reserve_valid() = true;
++  return __atomic_load_n(reinterpret_cast<uint64_t*>(p), __ATOMIC_ACQUIRE);
++}
++inline bool rex_stwcx_u32(void* p, uint32_t ea, uint32_t expected, uint32_t desired) {
++  if (!rex_atomic_reserve_enabled())
++    return __sync_bool_compare_and_swap(reinterpret_cast<uint32_t*>(p), expected, desired);
++  bool reserved = rex_reserve_valid() && rex_reserve_ea() == ea;
++  rex_reserve_valid() = false;
++  if (!reserved) return false;
++  return __sync_bool_compare_and_swap(reinterpret_cast<uint32_t*>(p), expected, desired);
++}
++inline bool rex_stdcx_u64(void* p, uint32_t ea, uint64_t expected, uint64_t desired) {
++  if (!rex_atomic_reserve_enabled())
++    return __sync_bool_compare_and_swap(reinterpret_cast<uint64_t*>(p), expected, desired);
++  bool reserved = rex_reserve_valid() && rex_reserve_ea() == ea;
++  rex_reserve_valid() = false;
++  if (!reserved) return false;
++  return __sync_bool_compare_and_swap(reinterpret_cast<uint64_t*>(p), expected, desired);
++}
++
+ #define REX_LOAD_U8(x) (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+ #define REX_LOAD_U16(x) __builtin_bswap16(*(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+ #define REX_LOAD_U32(x) __builtin_bswap32(*(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
 diff --git a/src/codegen/builders.h b/src/codegen/builders.h
 index 24894f2e..1e0ca1ea 100644
 --- a/src/codegen/builders.h
@@ -248,6 +340,70 @@ index 24894f2e..1e0ca1ea 100644
  bool build_db16cyc(BuilderContext& ctx);
  bool build_cctpl(BuilderContext& ctx);
  bool build_cctpm(BuilderContext& ctx);
+diff --git a/src/codegen/builders/helpers.h b/src/codegen/builders/helpers.h
+index dbc8d515..064ec45b 100644
+--- a/src/codegen/builders/helpers.h
++++ b/src/codegen/builders/helpers.h
+@@ -267,7 +267,10 @@ inline const char* getStoreMacro(BuilderContext& ctx, const char* normal_macro,
+ /**
+  * Emit atomic load-and-reserve instruction (lwarx/ldarx pattern).
+  *
+- * Pattern: EA = rA + rB; reserved = *(T*)REX_RAW_ADDR(EA); rD = bswap(reserved)
++ * Pattern: EA = rA + rB; reserved = atomic_acquire_load(EA); rD = bswap(reserved)
++ * The load is acquire-ordered and records the reservation address; the
++ * paired stwcx./stdcx. checks it. REX_ATOMIC_RESERVE=0 restores the old
++ * plain-load lowering for A/B.
+  *
+  * @param ctx The builder context
+  * @param ptr_type The pointer type (e.g., "uint32_t", "uint64_t")
+@@ -276,12 +279,13 @@ inline const char* getStoreMacro(BuilderContext& ctx, const char* normal_macro,
+  */
+ inline void emitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, const char* bswap_func,
+                                   const char* reserved_field) {
++  const bool is64 = ptr_type[4] == '6';
+   ctx.print("\t{} = ", ctx.ea());
+   if (ctx.insn.operands[1] != 0)
+     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
+   ctx.println("{}.u32;", ctx.r(ctx.insn.operands[2]));
+-  ctx.println("\t{}.{} = *({}*)REX_RAW_ADDR({});", ctx.reserved(), reserved_field, ptr_type,
+-              ctx.ea());
++  ctx.println("\t{}.{} = {}(REX_RAW_ADDR({}), {});", ctx.reserved(), reserved_field,
++              is64 ? "rex_ldarx_u64" : "rex_lwarx_u32", ctx.ea(), ctx.ea());
+   ctx.println("\t{}.u64 = {}({}.{});", ctx.r(ctx.insn.operands[0]), bswap_func, ctx.reserved(),
+               reserved_field);
+ }
+@@ -290,6 +294,9 @@ inline void emitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, con
+  * Emit atomic store-conditional instruction (stwcx./stdcx. pattern).
+  *
+  * Pattern: EA = rA + rB; cr0 = CAS(EA, reserved, bswap(rS))
++ * The CAS is a full barrier (release on success); the helper also requires a
++ * live reservation on the same EA. REX_ATOMIC_RESERVE=0 skips the reservation
++ * check and old load lowering.
+  *
+  * @param ctx The builder context
+  * @param ptr_type The pointer type (e.g., "uint32_t", "uint64_t")
+@@ -298,17 +305,16 @@ inline void emitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, con
+  */
+ inline void emitAtomicStoreConditional(BuilderContext& ctx, const char* ptr_type,
+                                        const char* bswap_func, const char* field) {
++  const bool is64 = field[1] == '6';
+   ctx.print("\t{} = ", ctx.ea());
+   if (ctx.insn.operands[1] != 0)
+     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
+   ctx.println("{}.u32;", ctx.r(ctx.insn.operands[2]));
+   ctx.println("\t{}.lt = 0;", ctx.cr(0));
+   ctx.println("\t{}.gt = 0;", ctx.cr(0));
+-  ctx.println(
+-      "\t{}.eq = __sync_bool_compare_and_swap(reinterpret_cast<{}*>(REX_RAW_ADDR({})), "
+-      "{}.{}, {}({}.{}));",
+-      ctx.cr(0), ptr_type, ctx.ea(), ctx.reserved(), field, bswap_func, ctx.r(ctx.insn.operands[0]),
+-      field);
++  ctx.println("\t{}.eq = {}(REX_RAW_ADDR({}), {}, {}.{}, {}({}.{}));", ctx.cr(0),
++              is64 ? "rex_stdcx_u64" : "rex_stwcx_u32", ctx.ea(), ctx.ea(), ctx.reserved(), field,
++              bswap_func, ctx.r(ctx.insn.operands[0]), field);
+   ctx.println("\t{}.so = {}.so;", ctx.cr(0), ctx.xer());
+ }
+ 
 diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
 index b2d70f53..a9277c3c 100644
 --- a/src/codegen/builders/system.cpp
@@ -1052,7 +1208,7 @@ index a92c4a5f..8593cfd7 100644
  }
  
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index 1d072219..d2cd1419 100644
+index 1d072219..59fd8143 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
 @@ -26,6 +26,7 @@
@@ -1063,7 +1219,53 @@ index 1d072219..d2cd1419 100644
  
  REXCVAR_DEFINE_BOOL(vulkan_require_fragment_stores_and_atomics, true, "UI/Vulkan",
                      "Deprecated and ignored for parity; fragmentStoresAndAtomics is always "
-@@ -946,8 +947,11 @@ void VulkanDevice::DrainSubmissions() const {
+@@ -880,7 +881,9 @@ struct VulkanDevice::SubmissionWorker {
+   std::mutex mutex;
+   std::condition_variable work_cv;  // jobs available or stopping
+   std::condition_variable idle_cv;  // queue drained
++  std::condition_variable gate_cv;  // gate paused state changed
+   std::deque<std::function<void()>> jobs;
++  bool paused = false;
+   bool running = true;
+   bool busy = false;
+   bool enabled = true;
+@@ -931,23 +934,46 @@ VulkanDevice::SubmissionWorker* VulkanDevice::GetSubmissionWorker() const {
+ void VulkanDevice::EnqueueSubmission(std::function<void()> job) const {
+   SubmissionWorker* w = GetSubmissionWorker();
+   if (!w->enabled || OnSubmissionWorker()) {
++    if (!OnSubmissionWorker()) {
++      std::unique_lock<std::mutex> lock(w->mutex);
++      w->gate_cv.wait(lock, [&] { return !w->paused; });
++    }
+     job();
+     return;
+   }
+   {
+-    std::lock_guard<std::mutex> lock(w->mutex);
++    std::unique_lock<std::mutex> lock(w->mutex);
++    w->gate_cv.wait(lock, [&] { return !w->paused; });
+     w->jobs.push_back(std::move(job));
+   }
+   w->work_cv.notify_one();
+ }
+ 
++void VulkanDevice::PauseSubmissions() const {
++  SubmissionWorker* w = GetSubmissionWorker();
++  std::lock_guard<std::mutex> lock(w->mutex);
++  w->paused = true;
++}
++
++void VulkanDevice::ResumeSubmissions() const {
++  SubmissionWorker* w = GetSubmissionWorker();
++  {
++    std::lock_guard<std::mutex> lock(w->mutex);
++    w->paused = false;
++  }
++  w->gate_cv.notify_all();
++}
++
+ void VulkanDevice::DrainSubmissions() const {
+   SubmissionWorker* w = GetSubmissionWorker();
    if (!w->enabled) {
      return;
    }
@@ -1076,7 +1278,7 @@ index 1d072219..d2cd1419 100644
  
  bool VulkanDevice::OnSubmissionWorker() const {
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index aaedc57a..2efdf0fa 100644
+index aaedc57a..6eb0993d 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -11,6 +11,8 @@
@@ -1088,7 +1290,47 @@ index aaedc57a..2efdf0fa 100644
  #include <cstddef>
  #include <cstdint>
  #include <cmath>
-@@ -1094,8 +1096,11 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
+@@ -60,6 +62,9 @@ REXCVAR_DEFINE_BOOL(vulkan_prefer_present_mode_mailbox, false, "UI/Vulkan",
+                     "Use mailbox present mode ahead of immediate where the surface supports "
+                     "it (otherwise the usual order applies, immediate first)");
+ 
++REXCVAR_DEFINE_BOOL(vulkan_recreate_gate, true, "UI/Vulkan",
++                    "Pause GPU submissions and wait for device idle around swapchain recreation");
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -798,6 +803,29 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
+ 
+   VkFormat new_swapchain_format;
+ 
++  // Serialize swapchain recreation against GPU work: block the submission
++  // worker, wait for the device to be idle, then recreate and resume. Without
++  // this, vkCreateSwapchainKHR while frames are in flight hangs on Adreno
++  // 31.0.178.0 and trips a TDR (ARMN-245).
++  const bool gate_recreate =
++      paint_context_.vulkan_surface != VK_NULL_HANDLE && REXCVAR_GET(vulkan_recreate_gate);
++  struct RecreateGate {
++    const VulkanDevice* device;
++    bool active;
++    ~RecreateGate() {
++      if (active) {
++        device->ResumeSubmissions();
++      }
++    }
++  } recreate_gate{vulkan_device_, gate_recreate};
++  if (gate_recreate) {
++    vulkan_device_->PauseSubmissions();
++    vulkan_device_->DrainSubmissions();
++    const VkResult idle_result = dfn.vkDeviceWaitIdle(device);
++    REXLOG_INFO("VulkanPresenter: recreate gate: submissions paused, vkDeviceWaitIdle {}",
++                int(idle_result));
++  }
++
+   // ConnectOrReconnectToSurfaceFromUIThread may be called only for the
+   // ui::Surface of the current swapchain or when the old swapchain and
+   // VkSurface have, if the ui::Surface is the same, try using the existing
+@@ -1094,8 +1122,11 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
    GuestOutputImageInstance& image_instance = guest_output_images_[mailbox_index];
    if (image_instance.image && (image_instance.image->extent().width != frontbuffer_width ||
                                 image_instance.image->extent().height != frontbuffer_height)) {
@@ -1101,7 +1343,7 @@ index aaedc57a..2efdf0fa 100644
      image_instance.image.reset();
    }
    if (!image_instance.image) {
-@@ -1104,6 +1109,8 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
+@@ -1104,6 +1135,8 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
      if (!new_image) {
        return false;
      }
@@ -1110,7 +1352,7 @@ index aaedc57a..2efdf0fa 100644
      image_instance.SetToNewImage(std::move(new_image), guest_output_image_next_version_++);
    }
  
-@@ -1740,15 +1747,96 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+@@ -1740,15 +1773,96 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
    return true;
  }
  
@@ -1209,7 +1451,7 @@ index aaedc57a..2efdf0fa 100644
    }
    const PaintContext::Submission& paint_submission =
        *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
-@@ -1797,9 +1885,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1797,9 +1911,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    // a crash; drawing to a replaced one's framebuffers can lose the device).
    const VkSwapchainKHR painted_swapchain = paint_context_.swapchain;
    uint32_t swapchain_image_index;
@@ -1225,7 +1467,7 @@ index aaedc57a..2efdf0fa 100644
    switch (acquire_result) {
      case VK_SUCCESS:
      case VK_SUBOPTIMAL_KHR:
-@@ -1916,7 +2010,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1916,7 +2036,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
            // its descriptors.
            paint_context_.submission_tracker.AwaitSubmissionCompletion(
                paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_new_index]
@@ -1235,7 +1477,7 @@ index aaedc57a..2efdf0fa 100644
          }
          guest_output_image_paint_ref_index = guest_output_image_paint_ref_new_index;
          // The actual submission index will be set if the image is actually
-@@ -1964,7 +2059,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1964,7 +2085,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
              // size is needed.
              if (intermediate_image_ptr_ref) {
                paint_context_.submission_tracker.AwaitSubmissionCompletion(
@@ -1245,7 +1487,7 @@ index aaedc57a..2efdf0fa 100644
                intermediate_image_ptr_ref.reset();
                util::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
                                           paint_context_.guest_output_intermediate_framebuffers[i]);
-@@ -2057,7 +2153,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2057,7 +2179,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
                swapchain_effect_pipeline.swapchain_format !=
                    paint_context_.swapchain_render_pass_format) {
              paint_context_.submission_tracker.AwaitSubmissionCompletion(
@@ -1255,7 +1497,7 @@ index aaedc57a..2efdf0fa 100644
              util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                         swapchain_effect_pipeline.swapchain_pipeline);
            }
-@@ -2068,6 +2165,9 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2068,6 +2191,9 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
                  swapchain_effect, paint_context_.swapchain_render_pass);
              if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
                guest_output_flow.effect_count = 0;
@@ -1265,7 +1507,7 @@ index aaedc57a..2efdf0fa 100644
              }
            }
          }
-@@ -2432,6 +2532,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2432,6 +2558,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
        ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
      }
      VkResult submit_result;
@@ -1274,7 +1516,7 @@ index aaedc57a..2efdf0fa 100644
      {
        const VulkanDevice::Queue::Acquisition queue_acquisition =
            vulkan_device_->AcquireQueue(vulkan_device_->queue_family_graphics_compute(), 0);
-@@ -2444,6 +2546,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2444,6 +2572,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
          }
        }
      }
@@ -1285,7 +1527,7 @@ index aaedc57a..2efdf0fa 100644
      if (submit_result != VK_SUCCESS) {
        REXLOG_ERROR("VulkanPresenter: Failed to submit command buffers");
        fence_acqusition.SubmissionFailedOrDropped();
-@@ -2481,9 +2587,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2481,9 +2613,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    {
      // Waits only on the semaphore of this paint's own submission: no need to
      // drain the queued guest submissions first (rexglue-vk-async-submit).
