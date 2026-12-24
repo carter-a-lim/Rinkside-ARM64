@@ -94,6 +94,21 @@ See [README.md](../README.md) for legal requirements.
 - **`ffmpeg.exe` in the payload and install is the x64 binary** (runs under
   Windows 11 ARM64 emulation; the VP6 bridge was not exercised on ARM64).
 
+### Known issues (playtest)
+
+Observed in playtest. These are known issues for the beta, not blockers for
+the rest of the port.
+
+- **Some cutscenes show broken character models.** Some cutscene sequences
+  render messed-up character models. Cause not yet known.
+- **The referee sometimes does not come in close enough to the centre dot
+  for the puck drop.** A scripted-cutscene glitch, not gameplay. Cause not
+  yet known.
+- **The puck and some physics movement feel off in play.** Open item. The
+  game runs uncapped (70-85 fps) while the simulation was authored for the
+  console's 60 Hz tick, which is the current lead; the quick test is
+  `NHL_FPS_CAP` or the FPS cap setting set to 60. Not yet confirmed.
+
 ## Build
 
 The build uses the same ReXGlue SDK pin as the x64 port
