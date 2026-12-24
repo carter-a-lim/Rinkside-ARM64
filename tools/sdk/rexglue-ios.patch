@@ -392,7 +392,7 @@ index ada2fcf..c8c1e39 100644
  # Each group below names the target it moves to when the library splits.
  
 diff --git a/src/base/memory_posix.cpp b/src/base/memory_posix.cpp
-index 1d7cd9f..cdbe898 100644
+index 1d7cd9f..df99c9f 100644
 --- a/src/base/memory_posix.cpp
 +++ b/src/base/memory_posix.cpp
 @@ -15,6 +15,7 @@
@@ -494,7 +494,7 @@ index 1d7cd9f..cdbe898 100644
    mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(base_address);
    mach_vm_size_t region_size = 0;
    vm_region_basic_info_data_64_t info;
-@@ -371,6 +418,24 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+@@ -371,6 +418,25 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
        return kFileMappingHandleInvalid;
    }
    oflag |= O_CREAT | O_EXCL;
@@ -503,6 +503,7 @@ index 1d7cd9f..cdbe898 100644
 +  // sparse file in TMPDIR instead. The file has no name once unlinked, so it
 +  // disappears with the last descriptor.
 +  (void)oflag;
++  (void)path;
 +  const char* tmp = std::getenv("TMPDIR");
 +  std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") + "/rex-guest-XXXXXX";
 +  const int fd = mkstemp(pattern.data());
@@ -519,7 +520,7 @@ index 1d7cd9f..cdbe898 100644
    auto full_path = BuildSHMName(path);
    int ret = shm_open(full_path.c_str(), oflag, 0777);
    if (ret < 0) {
-@@ -383,6 +448,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+@@ -383,6 +449,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
    }
    return ret;
  #endif
@@ -527,7 +528,7 @@ index 1d7cd9f..cdbe898 100644
  }
  
  std::filesystem::path CreateFileMappingName(std::string_view prefix) {
-@@ -416,9 +482,11 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
+@@ -416,9 +483,11 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
  
  void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
    close(handle);
