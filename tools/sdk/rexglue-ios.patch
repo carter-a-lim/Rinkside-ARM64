@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 6fff098..0014c00 100644
+index 6fff098..4d1ee62 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -3,10 +3,16 @@ cmake_minimum_required(VERSION 3.25)
@@ -67,6 +67,20 @@ index 6fff098..0014c00 100644
  rexglue_group_object_libraries()
  include(cmake/rexglue_sdk.cmake)
  
+@@ -340,7 +365,12 @@ include(cmake/rexglue_export_targets.cmake)
+ # SDK install/export rules (skipped when consumed as a subdirectory)
+ if (PROJECT_IS_TOP_LEVEL)
+   include(cmake/rexglue_devenv.cmake)
+-  include(cmake/rexglue_install.cmake)
++  # iOS links the SDK statically into the app and consumes it as a
++  # subdirectory; install(EXPORT) would require every static dependency
++  # (tomlplusplus, xxHash, spdlog, FFmpeg, ...) to be in an export set too.
++  if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    include(cmake/rexglue_install.cmake)
++  endif ()
+ else ()
+   # When consumed via add_subdirectory(), provide the same interface as find_package().
+   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_target.cmake)
 diff --git a/cmake/rexglue_export_targets.cmake b/cmake/rexglue_export_targets.cmake
 index fa74e83..bc8d26b 100644
 --- a/cmake/rexglue_export_targets.cmake

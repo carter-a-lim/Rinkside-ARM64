@@ -9,6 +9,10 @@
 #      repository variable MAC_INPUTS_SHA256 and secret MAC_INPUTS_URL (the
 #      same private zip the Mac release uses: default.xex, the Metal Shader
 #      Converter headers and dylibs, the DXC headers and libdxilconv).
+#
+# Every push to ios is a compile verdict: the prepared SDK checkout, the SDK
+# and game build folders, the generated sources and ccache are restored from
+# earlier runs, so only what changed is compiled.
 name: iOS
 
 on:
@@ -23,22 +27,58 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # macos-15 minutes are free for public repositories. Its default Xcode is
+  # 16.4; the SDK needs AppleClang 17 (Xcode 26) for C++23.
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  NHL_BUILD_JOBS: "4"
+  CCACHE_MAXSIZE: 2G
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CMAKE_OBJC_COMPILER_LAUNCHER: ccache
+  CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
+  # A precompiled header holds its time: without this every file that uses it misses.
+  CFLAGS: -Xclang -fno-pch-timestamp
+  CXXFLAGS: -Xclang -fno-pch-timestamp
+  OBJCXXFLAGS: -Xclang -fno-pch-timestamp
+
 jobs:
   sdk:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     env:
-      NHL_BUILD_JOBS: "4"
+      CCACHE_DIR: ${{ runner.temp }}/ccache-store
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Restore the prepared SDK checkout
+        id: sdk-src
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rexglue
+          key: ios-sdk-src-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+      - name: Restore the iOS SDK build
+        id: sdk-build
+        uses: actions/cache/restore@v4
+        with:
+          path: out/ios-sdk
+          key: ios-sdk-build-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+      - name: Restore compiled objects
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache-store
+          key: ios-ccache-${{ github.run_id }}-sdk
+          restore-keys: ios-ccache-
       - name: Prepare the patched iOS SDK
         run: |
           test "$(uname -m)" = arm64
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           cmake --version
-          command -v ninja || brew install ninja
+          command -v ccache || brew install ccache
           export REXSDK_DIR="$RUNNER_TEMP/rexglue"
           echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
           bash tools/build/macos/prepare-sdk.sh
@@ -56,18 +96,67 @@ jobs:
             rexbase rexppc rexxenos rexkernel rexxam rexxbdm rexapp \
             rexfilesystem rexapu rexhid rexui rexgpu \
             rexgpu-xenos-base rexgpu-xenos-null rexui-sdl3 rexhid-sdl3 rexapu-sdl3
+      - name: Save the prepared SDK checkout
+        if: success() && steps.sdk-src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rexglue
+          key: ${{ steps.sdk-src.outputs.cache-primary-key }}
+      - name: Save the iOS SDK build
+        if: success() && steps.sdk-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/ios-sdk
+          key: ${{ steps.sdk-build.outputs.cache-primary-key }}
+      - name: Save compiled objects
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache-store
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   game:
     needs: sdk
     if: vars.MAC_INPUTS_SHA256 != ''
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 350
     env:
-      NHL_BUILD_JOBS: "4"
+      CCACHE_DIR: ${{ runner.temp }}/ccache-store
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Restore the prepared SDK checkout
+        id: sdk-src
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rexglue
+          key: ios-sdk-src-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+      - name: Restore the generated sources
+        id: codegen
+        uses: actions/cache/restore@v4
+        with:
+          path: generated/default
+          key: ios-codegen-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/macos/overrides.toml', 'nhllegacy_functions.toml', 'nhllegacy_macos_manifest.toml') }}
+      - name: Restore the host build
+        id: host-build
+        uses: actions/cache/restore@v4
+        with:
+          path: out/ios-host
+          key: ios-host-build-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+      - name: Restore the iOS game build
+        id: game-build
+        uses: actions/cache/restore@v4
+        with:
+          path: out/ios-arm64
+          key: ios-game-build-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
+      - name: Restore compiled objects
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache-store
+          key: ios-ccache-${{ github.run_id }}-game
+          restore-keys: ios-ccache-
       - name: Prepare toolchain and private inputs
         env:
           MAC_INPUTS_URL: ${{ secrets.MAC_INPUTS_URL }}
@@ -75,7 +164,9 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           test -n "$MAC_INPUTS_URL" || { echo "Set the MAC_INPUTS_URL repository secret" >&2; exit 1; }
-          command -v ninja || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v ccache || brew install ccache
           export REXSDK_DIR="$RUNNER_TEMP/rexglue"
           export METAL_TOOLS="$RUNNER_TEMP/metal"
           echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
@@ -83,11 +174,34 @@ jobs:
           python3 tools/release/macos/inputs.py
           bash tools/build/macos/prepare-sdk.sh
       - name: Compile the game for iOS
-        run: bash tools/build/ios/build.sh
-      - name: Upload the unsigned bundle
-        uses: actions/upload-artifact@v4
+        run: RINKSIDE_IOS_PACKAGE=0 bash tools/build/ios/build.sh
+      - name: Save the prepared SDK checkout
+        if: success() && steps.sdk-src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
-          name: rinkside-ios-unsigned
-          path: out/ios-arm64/RinkSide.app
-          if-no-files-found: error
-          retention-days: 7
+          path: ${{ runner.temp }}/rexglue
+          key: ${{ steps.sdk-src.outputs.cache-primary-key }}
+      - name: Save the generated sources
+        if: success() && steps.codegen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: generated/default
+          key: ${{ steps.codegen.outputs.cache-primary-key }}
+      - name: Save the host build
+        if: success() && steps.host-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/ios-host
+          key: ${{ steps.host-build.outputs.cache-primary-key }}
+      - name: Save the iOS game build
+        if: success() && steps.game-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/ios-arm64
+          key: ${{ steps.game-build.outputs.cache-primary-key }}
+      - name: Save compiled objects
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache-store
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

@@ -29,5 +29,10 @@ cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
   -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc"
 cmake --build "$build" --target nhllegacy --parallel "${NHL_BUILD_JOBS:-6}"
+# Prove the binary targets iOS (LC_BUILD_VERSION platform 2), not macOS.
+otool -l "$build/nhllegacy" | grep -A4 LC_BUILD_VERSION | grep -q "platform 2" ||
+    { echo "nhllegacy is not an iOS binary" >&2; exit 1; }
 
-tools/build/ios/package.sh
+if [[ ${RINKSIDE_IOS_PACKAGE:-1} != 0 ]]; then
+    tools/build/ios/package.sh
+fi
