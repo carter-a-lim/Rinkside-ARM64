@@ -28,9 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # macos-15 minutes are free for public repositories. Its default Xcode is
-  # 16.4; the SDK needs AppleClang 17 (Xcode 26) for C++23.
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  # macos-26 is the runner the Mac checks and release workflows use; its
+  # default Xcode 26 has the AppleClang 17 the SDK needs for C++23.
   NHL_BUILD_JOBS: "4"
   CCACHE_MAXSIZE: 2G
   CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
@@ -45,7 +44,7 @@ env:
 
 jobs:
   sdk:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
@@ -117,7 +116,7 @@ jobs:
   game:
     needs: sdk
     if: vars.MAC_INPUTS_SHA256 != ''
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
