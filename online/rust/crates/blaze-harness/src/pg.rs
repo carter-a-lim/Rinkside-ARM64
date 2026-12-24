@@ -112,6 +112,20 @@ impl Pg {
         self.client("psql", &["-v", "ON_ERROR_STOP=1", "-At", "-c", q])
     }
 
+    /// Runs an SQL file of this PC (RINKSIDE_PG_BIN only: the container does not see it).
+    pub fn file(&self, path: &Path) -> Result<(), String> {
+        self.client("psql", &["-v", "ON_ERROR_STOP=1", "-q", "-f", &path.to_string_lossy()]).map(|_| ())
+    }
+
+    /// The server's log so far.
+    pub fn log(&self) -> String {
+        match &self.local {
+            Some((_, dir)) => std::fs::read(dir.join("server.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
+            None => Command::new("docker").args(["logs", &self.name]).stdin(Stdio::null()).output()
+                .map(|o| String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()).unwrap_or_default(),
+        }
+    }
+
     /// Back to an empty database (every table, sequence and index gone).
     pub fn reset(&self) -> Result<(), String> {
         self.sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;").map(|_| ())

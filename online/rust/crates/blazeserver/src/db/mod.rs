@@ -44,7 +44,8 @@ const CONNECTIONS: usize = 16;
 const CHECKOUTS: usize = 24;
 
 /// A connection's prepared statements, by SQL text: PostgreSQL parses and plans each statement once
-/// per connection instead of on every call (half its time in the HUT bench went to planning).
+/// per connection instead of on every call (half its time in the HUT bench went to planning). It keeps
+/// them in memory on every connection, so a text must stay short and have few variants (blaze.md).
 type Stmts = std::sync::Mutex<HashMap<String, Statement>>;
 /// SQL built from server data (report columns, pack filters) has a bounded number of shapes; past this
 /// many a connection's statements are dropped and prepared again as used.

@@ -791,6 +791,13 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   the auction search) and Change Team cards (applied, refused, sold, a new card set).
 - `hutawards` (about 4 minutes, the shortest game that pays; needs PostgreSQL): the award rates sent to the game and the coins
   of finished HUT games, offline, online and over the cap.
+- `eashlstats [--blaze2 B] [--data dump.sql]` (about 25 s with two builds, needs PostgreSQL; `statsquery.rs`): every EASHL stat group
+  at every position, every player's career and lobby card, and the player boards, over 60 players and 600 made-up games, then
+  again with later columns and tables missing. Fails when a database connection holds over 8 MB afterwards. With `--blaze2`
+  (a build from before the change) both must give the same answers, listed in `differences-*.txt` if not: run it for any change to
+  `eashl_stats::count_sql`. `--data` (with `RINKSIDE_PG_BIN` only) asks about a `pg_dump` of `reports_otp`, `games`,
+  `eashl_games`, `eashl_outcomes`, `eashl_walkovers`, `forfeits` and `forfeit_players` instead (571 players: 110 s). 2026-12-23, that data,
+  17 connections: 743 MB before the query was rewritten, 92 MB after, no answer different.
 - `dbcompat --blaze A --blaze2 B` (about 15 s): the schema each makes on an empty database (pg_dump, compared), then
   the write checks with A and the read checks with B, then the reverse. Writes `dbcompat.json` and `schema-0.sql`,
   `schema-1.sql`.

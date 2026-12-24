@@ -16,6 +16,8 @@
 //!   baseline    as bench, then writes baselines/<impl>-<date>-provisional.json (--impl csharp, --final drops "-provisional")
 //!   dbcompat    --blaze <A> --blaze2 <B> [--out <dir>]: a database made by A opened by B and the reverse
 //!   results     [--blaze <exe>] [--out <dir>]   only conformance's result path checks (resultchecks.rs)
+//!   eashlstats  [--blaze <exe>] [--blaze2 <exe>] [--data <dump.sql>] [--out <dir>]: the EASHL stats query: PostgreSQL's memory after every
+//!               group, position, board and card, and with --blaze2 the same answers from both (statsquery.rs)
 //!   queuecompat --blaze <A> --blaze2 <B> [--out <dir>]: a result queue folder left by A drained by B and the reverse
 //!
 //! Output goes to out/blaze-harness/<command>-<time>/ under the repo root. Localhost only; the
@@ -41,6 +43,7 @@ mod midmatch;
 mod pg;
 mod proto;
 mod resultchecks;
+mod statsquery;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -117,6 +120,16 @@ fn main() {
             write("conformance.json", &r);
             std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
         }
+        "eashlstats" => {
+            let other = arg(&args, "--blaze2").map(|p| blaze::find_exe(Some(&p), &repo).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }));
+            let r = statsquery::run(&exe, other.as_deref(), arg(&args, "--data").as_deref().map(Path::new), &out);
+            println!("eashlstats: {} passed, {} failed ({} s)", r["passed"], r["failed"], r["seconds"]);
+            write("eashlstats.json", &r);
+            std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
+        }
         "dbcompat" | "queuecompat" => {
             let other = match blaze::find_exe(arg(&args, "--blaze2").as_deref(), &repo) {
                 Ok(e) if arg(&args, "--blaze2").is_some() => e,
@@ -175,7 +188,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|bench|baseline|dbcompat|queuecompat [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
+            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|bench|baseline|dbcompat|queuecompat|eashlstats [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
             std::process::exit(2);
         }
     }
