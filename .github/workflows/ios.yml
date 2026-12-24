@@ -47,8 +47,6 @@ jobs:
   sdk:
     runs-on: macos-15
     timeout-minutes: 120
-    env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache-store
     steps:
       - uses: actions/checkout@v6
         with:
@@ -81,6 +79,7 @@ jobs:
           command -v ccache || brew install ccache
           export REXSDK_DIR="$RUNNER_TEMP/rexglue"
           echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-store" >> "$GITHUB_ENV"
           bash tools/build/macos/prepare-sdk.sh
       - name: Configure the SDK for iOS
         run: |
@@ -120,8 +119,6 @@ jobs:
     if: vars.MAC_INPUTS_SHA256 != ''
     runs-on: macos-15
     timeout-minutes: 350
-    env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache-store
     steps:
       - uses: actions/checkout@v6
         with:
@@ -171,6 +168,7 @@ jobs:
           export METAL_TOOLS="$RUNNER_TEMP/metal"
           echo "REXSDK_DIR=$REXSDK_DIR" >> "$GITHUB_ENV"
           echo "METAL_TOOLS=$METAL_TOOLS" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-store" >> "$GITHUB_ENV"
           python3 tools/release/macos/inputs.py
           bash tools/build/macos/prepare-sdk.sh
       - name: Compile the game for iOS
