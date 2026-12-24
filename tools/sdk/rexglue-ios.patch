@@ -979,6 +979,27 @@ index 4388fd4..ea2edc6 100644
  add_library(rex::kernel ALIAS rexkernel)
  rex_target_headers(rexkernel DIRS kernel)
  rexglue_link_host_allocator(rexkernel)
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp b/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
+index e9bdf11..4e69715 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
+@@ -827,14 +827,14 @@ void ToHost(const XECRYPT_AES_STATE& title, EXCRYPT_AES_STATE& host) {
+ }
+ 
+ void ToHost(const AESSchedule& title, EXCRYPT_AES_SCHEDULE& host) {
+-  std::array<u32, std::size(title.words)> words;
++  std::array<u32, sizeof(title.words) / sizeof(u32)> words;
+   std::transform(std::begin(title.words), std::end(title.words), words.begin(),
+                  [](const be_u32& word) { return static_cast<u32>(word); });
+   std::memcpy(&host, words.data(), sizeof(host));
+ }
+ 
+ void ToGuest(const EXCRYPT_AES_SCHEDULE& host, AESSchedule& title) {
+-  std::array<u32, std::size(title.words)> words;
++  std::array<u32, sizeof(title.words) / sizeof(u32)> words;
+   std::memcpy(words.data(), &host, sizeof(host));
+   std::copy(words.begin(), words.end(), std::begin(title.words));
+ }
 diff --git a/src/ppc/CMakeLists.txt b/src/ppc/CMakeLists.txt
 index aca508d..302df0f 100644
 --- a/src/ppc/CMakeLists.txt
