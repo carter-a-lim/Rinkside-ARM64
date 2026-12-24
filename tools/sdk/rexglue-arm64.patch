@@ -49,7 +49,7 @@ index 7b938b97..1e9bc5db 100644
    std::vector<std::unique_ptr<rex::thread::Thread>> creation_threads_;
  };
 diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
-index e8935bd8..875ffc6d 100644
+index a015870c..4a3cfda6 100644
 --- a/include/rex/ui/vulkan/device.h
 +++ b/include/rex/ui/vulkan/device.h
 @@ -304,6 +304,11 @@ class VulkanDevice {
@@ -65,7 +65,7 @@ index e8935bd8..875ffc6d 100644
    struct MemoryTypes {
      uint32_t device_local = 0b0;
 diff --git a/include/rex/ui/vulkan/functions/device_1_0.inc b/include/rex/ui/vulkan/functions/device_1_0.inc
-index b3b5e135..951baa2c 100644
+index ce6af484..ab87c599 100644
 --- a/include/rex/ui/vulkan/functions/device_1_0.inc
 +++ b/include/rex/ui/vulkan/functions/device_1_0.inc
 @@ -66,6 +66,7 @@ XE_UI_VULKAN_FUNCTION(vkDestroyRenderPass)
@@ -77,7 +77,7 @@ index b3b5e135..951baa2c 100644
  XE_UI_VULKAN_FUNCTION(vkFlushMappedMemoryRanges)
  XE_UI_VULKAN_FUNCTION(vkFreeMemory)
 diff --git a/include/rex/ui/vulkan/presenter.h b/include/rex/ui/vulkan/presenter.h
-index 5fcdda81..db3a2846 100644
+index aa098cd0..93a1b40c 100644
 --- a/include/rex/ui/vulkan/presenter.h
 +++ b/include/rex/ui/vulkan/presenter.h
 @@ -145,7 +145,8 @@ class VulkanPresenter final : public Presenter {
@@ -265,13 +265,17 @@ index 00000000..f8e1b880
 +}  // namespace ui
 +}  // namespace rex
 diff --git a/resources/templates/codegen/init_h.inja b/resources/templates/codegen/init_h.inja
-index 7d7de714..39b9575f 100644
+index 6d3fcbd7..4b8148d1 100644
 --- a/resources/templates/codegen/init_h.inja
 +++ b/resources/templates/codegen/init_h.inja
-@@ -110,6 +110,59 @@ extern PPCFuncMapping PPCFuncMappings[];
+@@ -110,17 +110,89 @@ extern PPCFuncMapping PPCFuncMappings[];
  
  #define REX_RAW_ADDR(x) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
  
+-#define REX_LOAD_U8(x) (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+-#define REX_LOAD_U16(x) __builtin_bswap16(*(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+-#define REX_LOAD_U32(x) __builtin_bswap32(*(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+-#define REX_LOAD_U64(x) __builtin_bswap64(*(volatile u64*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
 +//=============================================================================
 +// Atomic Reserve / Store Conditional (lwarx/ldarx/stwcx/stdcx)
 +//=============================================================================
@@ -325,9 +329,43 @@ index 7d7de714..39b9575f 100644
 +  return __sync_bool_compare_and_swap(reinterpret_cast<uint64_t*>(p), expected, desired);
 +}
 +
- #define REX_LOAD_U8(x) (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
- #define REX_LOAD_U16(x) __builtin_bswap16(*(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
- #define REX_LOAD_U32(x) __builtin_bswap32(*(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
++inline bool rex_full_fence_enabled() {
++  static const bool enabled = [] {
++    const char* v = std::getenv("REX_FULL_FENCE");
++    return v && v[0] == '1';
++  }();
++  return enabled;
++}
++inline void rex_full_fence() {
++  if (rex_full_fence_enabled())
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++}
++
++#define REX_LOAD_U8(x) (rex_full_fence(), *(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
++#define REX_LOAD_U16(x) \
++  (rex_full_fence(), __builtin_bswap16(*(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))))
++#define REX_LOAD_U32(x) \
++  (rex_full_fence(), __builtin_bswap32(*(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))))
++#define REX_LOAD_U64(x) \
++  (rex_full_fence(), __builtin_bswap64(*(volatile u64*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))))
+ #define REX_LOAD_STRING(x, len) \
+   std::string_view(reinterpret_cast<const char*>(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)), (len))
+ 
+-#define REX_STORE_U8(x, y)  (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = (y))
+-#define REX_STORE_U16(x, y) (*(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap16(y))
+-#define REX_STORE_U32(x, y) (*(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap32(y))
+-#define REX_STORE_U64(x, y) (*(volatile u64*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap64(y))
++#define REX_STORE_U8(x, y) \
++  (rex_full_fence(), *(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = (y))
++#define REX_STORE_U16(x, y) \
++  (rex_full_fence(), *(volatile u16*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap16(y))
++#define REX_STORE_U32(x, y) \
++  (rex_full_fence(), *(volatile u32*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap32(y))
++#define REX_STORE_U64(x, y) \
++  (rex_full_fence(), *(volatile u64*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap64(y))
+ 
+ #define REX_MEMORY_SIZE 0x100000000ull
+ 
 diff --git a/src/codegen/builders.h b/src/codegen/builders.h
 index 24894f2e..1e0ca1ea 100644
 --- a/src/codegen/builders.h
@@ -460,6 +498,108 @@ index b2d70f53..a9277c3c 100644
    return true;
  }
  
+diff --git a/src/codegen/builders/vector.cpp b/src/codegen/builders/vector.cpp
+index cbdd7f79..5b7464c9 100644
+--- a/src/codegen/builders/vector.cpp
++++ b/src/codegen/builders/vector.cpp
+@@ -13,6 +13,7 @@
+ #include "helpers.h"
+ 
+ #include <cmath>
++#include <utility>
+ 
+ #include <simde/x86/sse.h>
+ 
+@@ -1399,9 +1400,9 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+ 
+     case 1:  // NORMSHORT2 - unpack 2 shorts to floats (3.0+X form)
+       for (size_t i = 0; i < 2; i++) {
+-        ctx.println("\t{}.f32 = 3.0f;", ctx.temp());
+-        ctx.println("\t{}.s32 += {}.s16[{}];", ctx.temp(), ctx.v(ctx.insn.operands[1]), 1 - i);
+-        ctx.println("\t{}.f32[{}] = {}.f32;", ctx.v_temp(), 3 - i, ctx.temp());
++        auto vSrc = ctx.v(ctx.insn.operands[1]);
++        ctx.println("\t{}.s32[{}] = {}.s16[{}] == -32768 ? 0x7FC00000 : 0x40400000 + {}.s16[{}];",
++                    ctx.v_temp(), 3 - i, vSrc, 1 - i, vSrc, 1 - i);
+       }
+       ctx.println("\t{}.f32[1] = 0.0f;", ctx.v_temp());
+       ctx.println("\t{}.f32[0] = 1.0f;", ctx.v_temp());
+@@ -1416,22 +1417,14 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+       //         z --> Guest element 2 (host u32[1]), w --> Guest element 3 (host u32[0])
+       auto vSrc = ctx.v(ctx.insn.operands[1]);
+       auto vDst = ctx.v(ctx.insn.operands[0]);
+-      // x (bits 0-9) - sign extend from 10 bits --> Guest element 0 (host u32[3])
+-      ctx.println("\t{}.s32 = ({}.s32[0] << 22) >> 22;", ctx.temp(), vSrc);
+-      ctx.println("\t{}.s32[0] = {}.s32 == -512 ? 0x7FC00000 : ({}.s32 + 0x40400000);",
+-                  ctx.v_temp(), ctx.temp(), ctx.temp());
+-      ctx.println("\t{}.u32[3] = {}.u32[0];", vDst, ctx.v_temp());
+-      // y (bits 10-19) - sign extend from 10 bits --> Guest element 1 (host u32[2])
+-      ctx.println("\t{}.s32 = ({}.s32[0] << 12) >> 22;", ctx.temp(), vSrc);
+-      ctx.println("\t{}.s32[0] = {}.s32 + 0x40400000;", ctx.v_temp(), ctx.temp());
+-      ctx.println("\t{}.u32[2] = {}.u32[0];", vDst, ctx.v_temp());
+-      // z (bits 20-29) - sign extend from 10 bits --> Guest element 2 (host u32[1])
+-      ctx.println("\t{}.s32 = ({}.s32[0] << 2) >> 22;", ctx.temp(), vSrc);
+-      ctx.println("\t{}.s32[0] = {}.s32 + 0x40400000;", ctx.v_temp(), ctx.temp());
+-      ctx.println("\t{}.u32[1] = {}.u32[0];", vDst, ctx.v_temp());
+-      // w (bits 30-31) - 2 bits, convert to 1.0+w form --> Guest element 3 (host u32[0])
++      constexpr std::pair<int, size_t> kFields[] = {{22, 3}, {12, 2}, {2, 1}};
++      for (const auto& [shift, dstIdx] : kFields) {
++        ctx.println("\t{}.s32 = ({}.s32[0] << {}) >> 22;", ctx.temp(), vSrc, shift);
++        ctx.println("\t{}.s32[{}] = {}.s32 == -512 ? 0x7FC00000 : {}.s32 + 0x40400000;",
++                    ctx.v_temp(), dstIdx, ctx.temp(), ctx.temp());
++      }
+       ctx.println("\t{}.u32[0] = ({}.u32[0] >> 30) | 0x3F800000;", ctx.v_temp(), vSrc);
+-      ctx.println("\t{}.u32[0] = {}.u32[0];", vDst, ctx.v_temp());
++      ctx.println("\t{} = {};", vDst, ctx.v_temp());
+       break;
+     }
+ 
+@@ -1464,13 +1457,12 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+     {
+       // Unpack 4 shorts from Guest elements 2-3 (host u16[0-3]) to 4 floats
+       // Guest element order is reversed in host arrays
++      auto vSrc = ctx.v(ctx.insn.operands[1]);
+       for (size_t i = 0; i < 4; i++) {
+-        size_t srcIdx = 3 - i;  // Read from u16 indices 3, 2, 1, 0 (guest shorts 0, 1, 2, 3)
+-        size_t dstIdx = 3 - i;  // Write to f32 indices 3, 2, 1, 0 (Guest elements 0, 1, 2, 3)
+-        ctx.println("\t{}.f32 = 3.0f;", ctx.temp());
+-        ctx.println("\t{}.s32 += {}.s16[{}];", ctx.temp(), ctx.v(ctx.insn.operands[1]), srcIdx);
+-        ctx.println("\t{}.f32[{}] = {}.f32;", ctx.v(ctx.insn.operands[0]), dstIdx, ctx.temp());
++        ctx.println("\t{}.s32[{}] = {}.s16[{}] == -32768 ? 0x7FC00000 : 0x40400000 + {}.s16[{}];",
++                    ctx.v_temp(), 3 - i, vSrc, 3 - i, vSrc, 3 - i);
+       }
++      ctx.println("\t{} = {};", ctx.v(ctx.insn.operands[0]), ctx.v_temp());
+       break;
+     }
+ 
+@@ -1502,19 +1494,15 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+       auto vSrc = ctx.v(ctx.insn.operands[1]);
+       auto vDst = ctx.v(ctx.insn.operands[0]);
+       // Format: w(4 bits):z(20 bits):y(20 bits):x(20 bits) in 64 bits
+-      // x, y, z --> floats, w --> float
+-      ctx.println("\t{}.u64[0] = {}.u64[1];", ctx.v_temp(), vSrc);
+-      // x (bits 0-19) - sign extend from 20 bits
+-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 44) >> 44);", ctx.temp(), ctx.v_temp());
+-      ctx.println("\t{}.f32[0] = float({}.s32);", vDst, ctx.temp());
+-      // y (bits 20-39) - sign extend from 20 bits
+-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 24) >> 44);", ctx.temp(), ctx.v_temp());
+-      ctx.println("\t{}.f32[1] = float({}.s32);", vDst, ctx.temp());
+-      // z (bits 40-59) - sign extend from 20 bits
+-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 4) >> 44);", ctx.temp(), ctx.v_temp());
+-      ctx.println("\t{}.f32[2] = float({}.s32);", vDst, ctx.temp());
+-      // w (bits 60-63) - 4 bits
+-      ctx.println("\t{}.f32[3] = float({}.u64[0] >> 60);", vDst, ctx.v_temp());
++      constexpr std::pair<int, size_t> kFields[] = {{44, 3}, {24, 2}, {4, 1}};
++      for (const auto& [shift, dstIdx] : kFields) {
++        ctx.println("\t{}.s32 = (int32_t({}.u64[0] << {}) >> 44);", ctx.temp(), vSrc, shift);
++        ctx.println("\t{}.s32[{}] = {}.s32 == -524288 ? 0x7FC00000 : {}.s32 + 0x40400000;",
++                    ctx.v_temp(), dstIdx, ctx.temp(), ctx.temp());
++      }
++      ctx.println("\t{}.u32[0] = static_cast<uint32_t>({}.u64[0] >> 60) | 0x3F800000;", ctx.v_temp(),
++                  vSrc);
++      ctx.println("\t{} = {};", vDst, ctx.v_temp());
+       break;
+     }
+ 
 diff --git a/src/codegen/instruction_dispatch.cpp b/src/codegen/instruction_dispatch.cpp
 index 40ae2699..e1245555 100644
 --- a/src/codegen/instruction_dispatch.cpp
@@ -535,7 +675,7 @@ index 4a9b1ee2..28adbcea 100644
      }
    }
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index d68cfc64..33cab877 100644
+index a7a966f9..f8f6379f 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -1148,6 +1148,16 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
@@ -572,7 +712,7 @@ index d68cfc64..33cab877 100644
            rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
          }
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 633e205b..cd71bb07 100644
+index dcfb7812..cd71bb07 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -12,6 +12,7 @@
@@ -719,7 +859,7 @@ index 633e205b..cd71bb07 100644
        if (submit_result != VK_SUCCESS) {
          REXGPU_ERROR("Failed to submit a Vulkan command buffer");
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index 4f52f5a4..f9a70c0d 100644
+index fb65e152..dba8bd80 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
 @@ -66,13 +66,13 @@ namespace rex::graphics::vulkan {
@@ -1188,7 +1328,7 @@ index e6766c87..24855154 100644
    return true;
  }
 diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
-index a92c4a5f..8593cfd7 100644
+index 549d60bd..24e70275 100644
 --- a/src/ui/presenter.cpp
 +++ b/src/ui/presenter.cpp
 @@ -1635,8 +1635,13 @@ void Presenter::WaitForUITickFromUIThread() {
@@ -1208,7 +1348,7 @@ index a92c4a5f..8593cfd7 100644
  }
  
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index 1d072219..59fd8143 100644
+index a2da5cf7..01c53a27 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
 @@ -26,6 +26,7 @@
@@ -1278,7 +1418,7 @@ index 1d072219..59fd8143 100644
  
  bool VulkanDevice::OnSubmissionWorker() const {
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index aaedc57a..6eb0993d 100644
+index a670cdbe..6eb0993d 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -11,6 +11,8 @@
