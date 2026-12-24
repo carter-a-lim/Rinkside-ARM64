@@ -118,8 +118,27 @@ try {
   await sleep(300);
   await shot("2-panel-top-light");
 
-  await pick("#padStickPreset", "Competitive Deker");
   let kv = readIni();
+  step("layout starts Xbox", (await label("#padLayout")) === "Xbox");
+  await pick("#padLayout", "Switch");
+  kv = readIni();
+  step("Switch layout -> pad_layout=switch, pad_remap swaps A/B and X/Y",
+    kv.pad_layout === "switch" &&
+    kv.pad_remap === "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT", JSON.stringify(kv));
+  step("Switch layout shows the Invert face buttons remap preset and A -> B",
+    (await label("#padRemapPreset")) === "Invert face buttons" &&
+    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "B");
+  await pick("#padLayout", "PlayStation");
+  kv = readIni();
+  step("PlayStation layout -> pad_layout=playstation, pad_remap cleared",
+    kv.pad_layout === "playstation" && kv.pad_remap === "", JSON.stringify(kv));
+  await pick("#padLayout", "Xbox");
+  kv = readIni();
+  step("Xbox layout -> pad_layout=xbox, pad_remap cleared",
+    kv.pad_layout === "xbox" && kv.pad_remap === "", JSON.stringify(kv));
+
+  await pick("#padStickPreset", "Competitive Deker");
+  kv = readIni();
   const deker = { pad_ls_sens: "125", pad_ls_antidz: "10", pad_ls_outer: "90", pad_ls_curve: "0",
     pad_rs_sens: "165", pad_rs_antidz: "18", pad_rs_outer: "82", pad_rs_curve: "1" };
   step("stick preset writes all 8 stick keys", Object.entries(deker).every(([k, v]) => kv[k] === v), JSON.stringify(kv));
@@ -194,12 +213,13 @@ try {
   await js(`padDefaults.scrollIntoView({ block: "center" }); padDefaults.click(); await new Promise((x) => setTimeout(x, 400));`);
   kv = readIni();
   const defaults = { pad_ls_sens: "100", pad_ls_antidz: "0", pad_ls_outer: "100", pad_ls_curve: "0", pad_rs_sens: "100",
-    pad_rs_antidz: "0", pad_rs_outer: "100", pad_rs_curve: "0", pad_remap: "", pad_rumble: "100", pad_mute_p2: "0" };
+    pad_rs_antidz: "0", pad_rs_outer: "100", pad_rs_curve: "0", pad_layout: "", pad_remap: "", pad_rumble: "100", pad_mute_p2: "0" };
   step("Restore defaults writes every key at its default", Object.entries(defaults).every(([k, v]) => kv[k] === v), JSON.stringify(kv));
   await sleep(2500);
-  step("read back: Default preset, Default remap, A row reads A",
+  step("read back: Default preset, Default remap, A row reads A, layout Xbox",
     (await label("#padStickPreset")) === "Default (no change)" && (await label("#padRemapPreset")) === "Default" &&
-    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "A");
+    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "A" &&
+    (await label("#padLayout")) === "Xbox");
 } catch (e) {
   step("test ran to the end", false, e.message);
 } finally {

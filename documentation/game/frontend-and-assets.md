@@ -641,6 +641,10 @@ Set in the launcher (Settings > Controller > Advanced controller settings), read
 - Netplay: `SampleController` (`online/client/netplay/netplay.cpp`) tunes pad 0 before it goes into the lockstep stream, so both peers see the same tuned pad.
 - `NHL_PAD_TUNING_LOG=1` logs each changed pad 0 sample raw -> tuned; a start-up `[pad] advanced controller settings: ...` line lists non-default settings. Test: `tools/e2e/pad_tuning_test.ps1` (game) and `tools/e2e/launcher_controller_test.mjs` (launcher).
 
+### Controller layout (`pad_layout`, launcher Settings > Controller)
+
+The launcher's Controller layout dropdown writes `pad_layout` (`xbox`/`switch`/`playstation`; empty = default) and, for Switch, `pad_remap` = `B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT` (A/B and X/Y swapped; the same as the Invert face buttons remap preset). The SDK's SDL input driver maps Switch pads positionally (`SDL_GAMEPAD_BUTTON_SOUTH`/`EAST`/`WEST`/`NORTH` from the physical bottom/right/left/top buttons, then `xbutton_lookup` to XInput A/B/X/Y), so without the swap a Switch pad's A (right) reaches the game as B; the swap makes the button labelled A do what the game's A prompt says. The prompts stay the Xbox letters (no new art). PlayStation forces `NHL_BUTTON_ICONS=playstation` in the game's environment (`launch::game_env`); Xbox leaves the remap empty and the icons to the game's own Sony detection (an explicit `xbox` forces `NHL_BUTTON_ICONS=xbox`). The layout preset sets `pad_remap`; the advanced remap rows edit the same key, so a manual remap after a layout is kept and picking a layout again resets it.
+
 ---
 
 ## 14. `shared/diagnostics/menu_probe.h/.cpp` (diagnostic; menu latency)

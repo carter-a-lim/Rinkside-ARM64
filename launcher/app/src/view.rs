@@ -260,6 +260,9 @@ pub struct View {
     pub pad_values: BTreeMap<String, i32>,
     pub pad_remap: String,
     pub pad_mute_p2: bool,
+    /// Controller layout: "xbox" (default), "switch" (A/B and X/Y swapped in pad_remap)
+    /// or "playstation" (PlayStation button icons).
+    pub pad_layout: String,
     /// Keyboard and mouse in the game's menus (the game's `menu_kbm`, shared/input/menu_kbm.h).
     pub menu_kbm: bool,
 
