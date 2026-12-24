@@ -1,3 +1,53 @@
+diff --git a/include/rex/graphics/pipeline/shader/interpreter.h b/include/rex/graphics/pipeline/shader/interpreter.h
+index 9a90df25..52a55c9d 100644
+--- a/include/rex/graphics/pipeline/shader/interpreter.h
++++ b/include/rex/graphics/pipeline/shader/interpreter.h
+@@ -83,16 +83,17 @@ class ShaderInterpreter {
+     void Reset() { std::memset(this, 0, sizeof(*this)); }
+ 
+     int32_t GetLoopAddress() const {
+-      assert_true(loop_stack_depth && loop_stack_depth < 4);
+-      if (!loop_stack_depth || loop_stack_depth >= 4) {
++      assert_true(loop_stack_depth != 0);
++      if (!loop_stack_depth) {
+         return 0;
+       }
+-      xenos::LoopConstant loop_constant = loop_constants[loop_stack_depth];
++      const uint32_t level = loop_stack_depth - 1;
++      xenos::LoopConstant loop_constant = loop_constants[level];
+       // Clamp to the real range specified in the IPR2015-00325 sequencer
+       // specification.
+       // https://portal.unifiedpatents.com/ptab/case/IPR2015-00325
+       return std::min(INT32_C(256),
+-                      std::max(INT32_C(-256), int32_t(int32_t(loop_iterators[loop_stack_depth]) *
++                      std::max(INT32_C(-256), int32_t(int32_t(loop_iterators[level]) *
+                                                           loop_constant.step +
+                                                       loop_constant.start)));
+     }
+diff --git a/include/rex/graphics/util/draw.h b/include/rex/graphics/util/draw.h
+index 98daeb98..74e3f3ec 100644
+--- a/include/rex/graphics/util/draw.h
++++ b/include/rex/graphics/util/draw.h
+@@ -253,14 +253,11 @@ struct ViewportInfo {
+   // and Nvidia hardware (not WARP); as well as to hide the differences between
+   // 0 and 8+ viewportSubPixelBits on Vulkan, and to prevent any numerical error
+   // in bound checking in host APIs, viewport bounds are returned as integers.
+-  // Also they're returned as non-negative, also to make it easier to crop (so
+-  // Vulkan maxViewportDimensions and viewportBoundsRange don't have to be
+-  // handled separately - maxViewportDimensions is greater than or equal to the
+-  // largest framebuffer image size, so it's safe, and viewportBoundsRange is
+-  // always bigger than maxViewportDimensions. All fractional offsetting,
+-  // including the half-pixel offset, and cropping are handled via ndc_scale and
+-  // ndc_offset.
+-  uint32_t xy_offset[2];
++  // The offset can be negative, down to the negative of the maximum viewport
++  // size, so a viewport at a negative window offset keeps its size and scale.
++  // All fractional offsetting, including the half-pixel offset, and cropping
++  // are handled via ndc_scale and ndc_offset.
++  int32_t xy_offset[2];
+   // Extent can be zero for an empty viewport - host APIs not supporting empty
+   // viewports need to use an empty scissor rectangle.
+   uint32_t xy_extent[2];
 diff --git a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
 index 7b938b97..1e9bc5db 100644
 --- a/include/rex/graphics/vulkan/pipeline_cache.h
@@ -48,8 +98,106 @@ index 7b938b97..1e9bc5db 100644
    size_t creation_threads_shutdown_from_ = SIZE_MAX;
    std::vector<std::unique_ptr<rex::thread::Thread>> creation_threads_;
  };
+diff --git a/include/rex/graphics/xenos.h b/include/rex/graphics/xenos.h
+index f7fd14e7..51001ed8 100644
+--- a/include/rex/graphics/xenos.h
++++ b/include/rex/graphics/xenos.h
+@@ -611,6 +611,75 @@ enum class VertexFormat : uint32_t {
+   k_32_32_32_FLOAT = 57,
+ };
+ 
++/** Returns the format that a fetch reads a format number as. Every number without a name has one.
++ */
++constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
++  switch (static_cast<uint32_t>(format)) {
++    case 0:
++    case 2:
++    case 4:
++    case 8:
++    case 9:
++    case 10:
++    case 11:
++    case 12:
++    case 13:
++    case 14:
++    case 15:
++      return VertexFormat::k_8_8_8_8;
++    case 1:
++    case 3:
++    case 5:
++      return VertexFormat::k_2_10_10_10;
++    case 18:
++    case 20:
++    case 22:
++      return VertexFormat::k_10_11_11;
++    case 19:
++    case 21:
++    case 23:
++      return VertexFormat::k_11_11_10;
++    case 24:
++    case 27:
++      return VertexFormat::k_16_16;
++    case 28:
++    case 29:
++    case 30:
++    case 40:
++      return VertexFormat::k_16_16_FLOAT;
++    case 39:
++    case 44:
++    case 45:
++    case 47:
++      return VertexFormat::k_32_FLOAT;
++    case 41:
++    case 42:
++      return VertexFormat::k_32;
++    case 43:
++      return VertexFormat::k_32_32_32_32;
++    case 46:
++    case 51:
++    case 54:
++    case 59:
++    case 62:
++      return VertexFormat::k_32_32_32_32_FLOAT;
++    case 48:
++    case 49:
++    case 50:
++    case 52:
++    case 53:
++    case 55:
++    case 56:
++    case 58:
++    case 60:
++    case 61:
++    case 63:
++      return VertexFormat::k_32_32_32_FLOAT;
++    default:
++      return format;
++  }
++}
++
+ inline int GetVertexFormatComponentCount(VertexFormat format) {
+   switch (format) {
+     case VertexFormat::k_32:
+@@ -1110,9 +1179,14 @@ union alignas(uint32_t) xe_gpu_vertex_fetch_t {
+     FetchConstantType type : 2;  // +0
+     uint32_t address : 30;       // +2 address in dwords
+ 
+-    Endian endian : 2;       // +0
+-    uint32_t size : 24;      // +2 size in words
+-    uint32_t _pad_1_26 : 6;  // +26
++    Endian endian : 2;          // +0
++    uint32_t size : 24;         // +2 size in words
++    // Outside of the buffer, 0 reads the last dword and 1 reads zero.
++    uint32_t outside_reads_zero : 1;  // +26
++    uint32_t _pad_1_27 : 3;           // +27
++    // Reads outside of the buffer are not limited.
++    uint32_t is_size_ignored : 1;  // +30
++    uint32_t _pad_1_31 : 1;        // +31
+   };
+ };
+ static_assert_size(xe_gpu_vertex_fetch_t, sizeof(uint32_t) * 2);
 diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
-index a015870c..4a3cfda6 100644
+index e8935bd8..875ffc6d 100644
 --- a/include/rex/ui/vulkan/device.h
 +++ b/include/rex/ui/vulkan/device.h
 @@ -304,6 +304,11 @@ class VulkanDevice {
@@ -65,7 +213,7 @@ index a015870c..4a3cfda6 100644
    struct MemoryTypes {
      uint32_t device_local = 0b0;
 diff --git a/include/rex/ui/vulkan/functions/device_1_0.inc b/include/rex/ui/vulkan/functions/device_1_0.inc
-index ce6af484..ab87c599 100644
+index b3b5e135..951baa2c 100644
 --- a/include/rex/ui/vulkan/functions/device_1_0.inc
 +++ b/include/rex/ui/vulkan/functions/device_1_0.inc
 @@ -66,6 +66,7 @@ XE_UI_VULKAN_FUNCTION(vkDestroyRenderPass)
@@ -77,7 +225,7 @@ index ce6af484..ab87c599 100644
  XE_UI_VULKAN_FUNCTION(vkFlushMappedMemoryRanges)
  XE_UI_VULKAN_FUNCTION(vkFreeMemory)
 diff --git a/include/rex/ui/vulkan/presenter.h b/include/rex/ui/vulkan/presenter.h
-index aa098cd0..93a1b40c 100644
+index 5fcdda81..db3a2846 100644
 --- a/include/rex/ui/vulkan/presenter.h
 +++ b/include/rex/ui/vulkan/presenter.h
 @@ -145,7 +145,8 @@ class VulkanPresenter final : public Presenter {
@@ -265,7 +413,7 @@ index 00000000..f8e1b880
 +}  // namespace ui
 +}  // namespace rex
 diff --git a/resources/templates/codegen/init_h.inja b/resources/templates/codegen/init_h.inja
-index 6d3fcbd7..4b8148d1 100644
+index 7d7de714..4b8148d1 100644
 --- a/resources/templates/codegen/init_h.inja
 +++ b/resources/templates/codegen/init_h.inja
 @@ -110,17 +110,89 @@ extern PPCFuncMapping PPCFuncMappings[];
@@ -675,7 +823,7 @@ index 4a9b1ee2..28adbcea 100644
      }
    }
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a7a966f9..f8f6379f 100644
+index d68cfc64..33cab877 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -1148,6 +1148,16 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
@@ -711,8 +859,969 @@ index a7a966f9..f8f6379f 100644
          } else {
            rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
          }
+diff --git a/src/graphics/pipeline/shader/interpreter.cpp b/src/graphics/pipeline/shader/interpreter.cpp
+index 157e5a27..a2a3497c 100644
+--- a/src/graphics/pipeline/shader/interpreter.cpp
++++ b/src/graphics/pipeline/shader/interpreter.cpp
+@@ -121,7 +121,7 @@ void ShaderInterpreter::Execute() {
+         ucode::ControlFlowLoopStartInstruction cf_loop_start =
+             *reinterpret_cast<const ucode::ControlFlowLoopStartInstruction*>(&cf_instr);
+         assert_true(state_.loop_stack_depth < 4);
+-        if (++state_.loop_stack_depth > 4) {
++        if (state_.loop_stack_depth >= 4) {
+           cf_index_next = cf_loop_start.address();
+           continue;
+         }
+@@ -144,11 +144,6 @@ void ShaderInterpreter::Execute() {
+         if (!state_.loop_stack_depth) {
+           continue;
+         }
+-        assert_true(state_.loop_stack_depth <= 4);
+-        if (state_.loop_stack_depth > 4) {
+-          --state_.loop_stack_depth;
+-          continue;
+-        }
+         ucode::ControlFlowLoopEndInstruction cf_loop_end =
+             *reinterpret_cast<const ucode::ControlFlowLoopEndInstruction*>(&cf_instr);
+         xenos::LoopConstant loop_constant = state_.loop_constants[state_.loop_stack_depth - 1];
+@@ -971,7 +966,7 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+     }
+ 
+     uint32_t packed_components = 0b0000;
+-    uint32_t packed_widths[4], packed_offsets[4];
++    uint32_t packed_widths[4] = {}, packed_offsets[4] = {};
+     uint32_t packed_dwords[] = {data[0], data[0]};
+     switch (instr.data_format()) {
+       case xenos::VertexFormat::k_8_8_8_8: {
+@@ -1111,7 +1106,8 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruct
+             continue;
+           }
+           uint32_t packed_width = packed_widths[i];
+-          result[i] = float(packed_dwords[i >> 1] & ((UINT32_C(1) << packed_widths[i]) - 1));
++          result[i] = float((packed_dwords[i >> 1] >> packed_offsets[i]) &
++                            ((UINT32_C(1) << packed_widths[i]) - 1));
+         }
+         if (instr.is_normalized()) {
+           for (uint32_t i = 0; i < 4; ++i) {
+diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+index cf841085..d9962bd5 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -9,11 +9,14 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
++#include <array>
+ #include <climits>
+ #include <cmath>
+ #include <memory>
+ #include <sstream>
+ #include <utility>
++#include <vector>
+ 
+ #include <SPIRV/GLSL.std.450.h>
+ #include <fmt/format.h>
+@@ -23,8 +26,95 @@
+ #include <rex/graphics/util/resolution_scale.h>
+ #include <rex/math.h>
+ 
++#include "vertex_fetch_code.h"
++
+ namespace rex::graphics {
+ 
++namespace {
++
++class VertexFetchCodeEmitter {
++ public:
++  using Value = spv::Id;
++
++  VertexFetchCodeEmitter(SpirvBuilder& builder, uint32_t component_count, spv::Id type_uint,
++                         spv::Id type_bool, spv::Id ext_inst)
++      : builder_(builder),
++        component_count_(component_count),
++        type_uint_(type_uint),
++        type_bool_(type_bool),
++        ext_inst_(ext_inst) {}
++
++  Value Constant(uint32_t value) { return Constants({value, value, value, value}); }
++  Value Constants(const std::array<uint32_t, 4>& values) {
++    if (component_count_ == 1) {
++      return builder_.makeUintConstant(values[0]);
++    }
++    std::vector<spv::Id> components;
++    components.reserve(component_count_);
++    for (uint32_t i = 0; i < component_count_; ++i) {
++      components.push_back(builder_.makeUintConstant(values[i]));
++    }
++    return builder_.makeCompositeConstant(type_uint_, components);
++  }
++  Value Int(alu::IntOp op, Value a, Value b) {
++    switch (op) {
++      case alu::IntOp::kAnd:
++        return builder_.createBinOp(spv::OpBitwiseAnd, type_uint_, a, b);
++      case alu::IntOp::kOr:
++        return builder_.createBinOp(spv::OpBitwiseOr, type_uint_, a, b);
++      case alu::IntOp::kXor:
++        return builder_.createBinOp(spv::OpBitwiseXor, type_uint_, a, b);
++      case alu::IntOp::kShiftLeft:
++        return builder_.createBinOp(spv::OpShiftLeftLogical, type_uint_, a, b);
++      case alu::IntOp::kShiftRight:
++        return builder_.createBinOp(spv::OpShiftRightLogical, type_uint_, a, b);
++      case alu::IntOp::kAdd:
++        return builder_.createBinOp(spv::OpIAdd, type_uint_, a, b);
++      case alu::IntOp::kSubtract:
++        return builder_.createBinOp(spv::OpISub, type_uint_, a, b);
++      case alu::IntOp::kMultiplyHigh:
++        assert_always();
++        return a;
++      case alu::IntOp::kMin:
++        return builder_.createBinBuiltinCall(type_uint_, ext_inst_, GLSLstd450UMin, a, b);
++      case alu::IntOp::kMax:
++        return builder_.createBinBuiltinCall(type_uint_, ext_inst_, GLSLstd450UMax, a, b);
++      case alu::IntOp::kSignedShiftRight:
++        return builder_.createBinOp(spv::OpShiftRightArithmetic, type_uint_, a, b);
++      case alu::IntOp::kSignedMax:
++        return builder_.createBinBuiltinCall(type_uint_, ext_inst_, GLSLstd450SMax, a, b);
++    }
++    return a;
++  }
++  Value Compare(alu::IntCompare op, Value a, Value b) {
++    switch (op) {
++      case alu::IntCompare::kEqual:
++        return builder_.createBinOp(spv::OpIEqual, type_bool_, a, b);
++      case alu::IntCompare::kNotEqual:
++        return builder_.createBinOp(spv::OpINotEqual, type_bool_, a, b);
++      case alu::IntCompare::kLess:
++        return builder_.createBinOp(spv::OpULessThan, type_bool_, a, b);
++      case alu::IntCompare::kGreater:
++        return builder_.createBinOp(spv::OpUGreaterThan, type_bool_, a, b);
++      case alu::IntCompare::kSignedGreaterEqual:
++        return builder_.createBinOp(spv::OpSGreaterThanEqual, type_bool_, a, b);
++    }
++    return builder_.makeBoolConstant(false);
++  }
++  Value Select(Value condition, Value if_true, Value if_false) {
++    return builder_.createTriOp(spv::OpSelect, type_uint_, condition, if_true, if_false);
++  }
++
++ private:
++  SpirvBuilder& builder_;
++  uint32_t component_count_;
++  spv::Id type_uint_;
++  spv::Id type_bool_;
++  spv::Id ext_inst_;
++};
++
++}  // namespace
++
+ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+     const ParsedVertexFetchInstruction& instr) {
+   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+@@ -45,33 +135,40 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+   EnsureBuildPointAvailable();
+ 
+   uint32_t fetch_constant_word_0_index = instr.operands[1].storage_index << 1;
++  uint32_t fetch_constant_word_1_index = fetch_constant_word_0_index + 1;
+ 
+-  spv::Id address;
+-  if (instr.is_mini_fetch) {
+-    // `base + index * stride` loaded by vfetch_full.
+-    address = builder_->createLoad(var_main_vfetch_address_, spv::NoPrecision);
+-  } else {
+-    // Get the base address in dwords from the bits 2:31 of the first fetch
+-    // constant word.
++  auto load_fetch_constant_word = [&](uint32_t word_index) {
+     id_vector_temp_.clear();
+     // The only element of the fetch constant buffer.
+     id_vector_temp_.push_back(const_int_0_);
+     // Vector index.
+-    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_0_index >> 2)));
++    id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index >> 2)));
+     // Component index.
+-    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_0_index & 3)));
+-    spv::Id fetch_constant_word_0 =
+-        builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+-                                                         uniform_fetch_constants_, id_vector_temp_),
+-                             spv::NoPrecision);
++    id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index & 3)));
++    return builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
++                                                            uniform_fetch_constants_,
++                                                            id_vector_temp_),
++                                spv::NoPrecision);
++  };
++  spv::Id fetch_constant_word_0 = load_fetch_constant_word(fetch_constant_word_0_index);
++  spv::Id fetch_constant_word_1 = load_fetch_constant_word(fetch_constant_word_1_index);
++  // Base address in dwords from the bits 2:31 of the first fetch constant
++  // word.
++  spv::Id buffer_base = builder_->createUnaryOp(
++      spv::OpBitcast, type_int_,
++      builder_->createBinOp(spv::OpShiftRightLogical, type_uint_, fetch_constant_word_0,
++                            builder_->makeUintConstant(2)));
++
++  spv::Id address;
++  if (instr.is_mini_fetch) {
++    // `base + index * stride` loaded by vfetch_full.
++    address = builder_->createLoad(var_main_vfetch_address_, spv::NoPrecision);
++  } else {
+     // TODO(Triang3l): Verify the fetch constant type (that it's a vertex fetch,
+     // not a texture fetch) here instead of dropping draws with invalid vertex
+     // fetch constants on the CPU when proper bound checks are added - vfetch
+     // may be conditional, so fetch constants may also be used conditionally.
+-    address = builder_->createUnaryOp(
+-        spv::OpBitcast, type_int_,
+-        builder_->createBinOp(spv::OpShiftRightLogical, type_uint_, fetch_constant_word_0,
+-                              builder_->makeUintConstant(2)));
++    address = buffer_base;
+     if (instr.attributes.stride) {
+       // Convert the index to an integer by flooring or by rounding to the
+       // nearest (as floor(index + 0.5) because rounding to the nearest even
+@@ -86,6 +183,9 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+           builder_->createUnaryOp(spv::OpConvertFToS, type_int_,
+                                   builder_->createUnaryBuiltinCall(
+                                       type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor, index));
++      // A negative index reads the first vertex.
++      index = builder_->createBinBuiltinCall(type_int_, ext_inst_glsl_std_450_, GLSLstd450SMax,
++                                             index, const_int_0_);
+       if (instr.attributes.stride > 1) {
+         index = builder_->createBinOp(spv::OpIMul, type_int_, index,
+                                       builder_->makeIntConstant(int(instr.attributes.stride)));
+@@ -106,6 +206,7 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+   // Load the needed words.
+   unsigned int word_composite_indices[4] = {};
+   spv::Id word_composite_constituents[4];
++  spv::Id word_offsets[4];
+   uint32_t word_count = 0;
+   uint32_t words_remaining = needed_words;
+   uint32_t word_index;
+@@ -119,40 +220,82 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+       word_address = builder_->createBinOp(spv::OpIAdd, type_int_, word_address,
+                                            builder_->makeIntConstant(int(word_offset)));
+     }
++    word_offsets[word_count] = builder_->createUnaryOp(
++        spv::OpBitcast, type_uint_,
++        builder_->createBinOp(spv::OpISub, type_int_, word_address, buffer_base));
+     word_composite_indices[word_index] = word_count;
+-    // FIXME(Triang3l): Bound checking is not done here, but haven't encountered
+-    // any games relying on out-of-bounds access. On Adreno 200 on Android (LG
+-    // P705), however, words (not full elements) out of glBufferData bounds
+-    // contain 0.
+     word_composite_constituents[word_count++] = LoadUint32FromSharedMemory(word_address);
+   }
+-  spv::Id words;
+-  if (word_count > 1) {
+-    // Copying from the array to id_vector_temp_ now, not in the loop above,
+-    // because of the LoadUint32FromSharedMemory call (potentially using
+-    // id_vector_temp_ internally).
+-    id_vector_temp_.clear();
+-    id_vector_temp_.insert(id_vector_temp_.cend(), word_composite_constituents,
+-                           word_composite_constituents + word_count);
+-    words = builder_->createCompositeConstruct(type_uint_vectors_[word_count - 1], id_vector_temp_);
+-  } else {
+-    words = word_composite_constituents[0];
++  auto make_uint_vector = [&](const spv::Id* components) {
++    if (word_count == 1) {
++      return components[0];
++    }
++    // Copy to id_vector_temp_ after the loop, as LoadUint32FromSharedMemory may
++    // use it.
++    id_vector_temp_.assign(components, components + word_count);
++    return builder_->createCompositeConstruct(type_uint_vectors_[word_count - 1], id_vector_temp_);
++  };
++  auto splat_uint = [&](spv::Id component) {
++    const spv::Id components[4] = {component, component, component, component};
++    return make_uint_vector(components);
++  };
++  spv::Id words = make_uint_vector(word_composite_constituents);
++
++  // Outside of the buffer, the last dword is read if bit 26 of word 1 is 0 and
++  // the size isn't, zero otherwise. An empty buffer has one dword, and bit 30
++  // of word 1 turns the limit off.
++  {
++    spv::Id last_offset = builder_->createBinOp(
++        spv::OpISub, type_uint_,
++        builder_->createBinBuiltinCall(
++            type_uint_, ext_inst_glsl_std_450_, GLSLstd450UMax,
++            builder_->createBinOp(
++                spv::OpBitwiseAnd, type_uint_,
++                builder_->createBinOp(spv::OpShiftRightLogical, type_uint_, fetch_constant_word_1,
++                                      builder_->makeUintConstant(2)),
++                builder_->makeUintConstant((UINT32_C(1) << 24) - 1)),
++            builder_->makeUintConstant(1)),
++        builder_->makeUintConstant(1));
++    last_offset = builder_->createTriOp(
++        spv::OpSelect, type_uint_,
++        builder_->createBinOp(
++            spv::OpINotEqual, type_bool_,
++            builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, fetch_constant_word_1,
++                                  builder_->makeUintConstant(UINT32_C(1) << 30)),
++            const_uint_0_),
++        builder_->makeUintConstant(UINT32_MAX), last_offset);
++    const spv::Id is_outside =
++        builder_->createBinOp(spv::OpUGreaterThan, type_bool_vectors_[word_count - 1],
++                              make_uint_vector(word_offsets), splat_uint(last_offset));
++    const spv::Id is_any_outside =
++        word_count > 1 ? builder_->createUnaryOp(spv::OpAny, type_bool_, is_outside) : is_outside;
++    SpirvBuilder::IfBuilder outside_if(is_any_outside, spv::SelectionControlDontFlattenMask,
++                                       *builder_);
++    spv::Id words_outside;
++    {
++      const spv::Id is_last_read = builder_->createBinOp(
++          spv::OpULessThan, type_bool_,
++          builder_->createBinOp(
++              spv::OpISub, type_uint_,
++              builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, fetch_constant_word_1,
++                                    builder_->makeUintConstant(UINT32_C(0x07FFFFFC))),
++              builder_->makeUintConstant(1)),
++          builder_->makeUintConstant(UINT32_C(0x03FFFFFF)));
++      const spv::Id last_word = builder_->createTriOp(
++          spv::OpSelect, type_uint_, is_last_read,
++          LoadUint32FromSharedMemory(builder_->createBinOp(
++              spv::OpIAdd, type_int_, buffer_base,
++              builder_->createUnaryOp(spv::OpBitcast, type_int_, last_offset))),
++          const_uint_0_);
++      words_outside = builder_->createTriOp(spv::OpSelect, builder_->getTypeId(words), is_outside,
++                                            splat_uint(last_word), words);
++    }
++    outside_if.makeEndIf();
++    words = outside_if.createMergePhi(words_outside, words);
+   }
+ 
+   // Endian swap the words, getting the endianness from bits 0:1 of the second
+   // fetch constant word.
+-  uint32_t fetch_constant_word_1_index = fetch_constant_word_0_index + 1;
+-  id_vector_temp_.clear();
+-  // The only element of the fetch constant buffer.
+-  id_vector_temp_.push_back(const_int_0_);
+-  // Vector index.
+-  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_1_index >> 2)));
+-  // Component index.
+-  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_1_index & 3)));
+-  spv::Id fetch_constant_word_1 =
+-      builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+-                                                       uniform_fetch_constants_, id_vector_temp_),
+-                           spv::NoPrecision);
+   words = EndianSwap32Uint(
+       words, builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, fetch_constant_word_1,
+                                    builder_->makeUintConstant(0b11)));
+@@ -160,15 +303,36 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+   spv::Id result = spv::NoResult;
+ 
+   // Convert the format.
+-  uint32_t used_format_components =
+-      used_result_components &
+-      ((1 << xenos::GetVertexFormatComponentCount(instr.attributes.data_format)) - 1);
++  // Components that the format lacks are not in the write mask.
++  uint32_t used_format_components = used_result_components;
++  assert_true(!(used_format_components >>
++                xenos::GetVertexFormatComponentCount(instr.attributes.data_format)));
+   // If needed_words is not zero (checked in the beginning), this must not be
+   // zero too. For simplicity, it's assumed that something will be unpacked
+   // here.
+   assert_not_zero(used_format_components);
+   uint32_t used_format_component_count = rex::bit_count(used_format_components);
+   spv::Id result_type = type_float_vectors_[used_format_component_count - 1];
++  const spv::Id uint_type = type_uint_vectors_[used_format_component_count - 1];
++  const spv::Id bool_type = type_bool_vectors_[used_format_component_count - 1];
++  VertexFetchCodeEmitter code_emitter(*builder_, used_format_component_count, uint_type, bool_type,
++                                      ext_inst_glsl_std_450_);
++  auto uint_constants = [&](const std::array<uint32_t, 4>& values) {
++    return code_emitter.Constants(values);
++  };
++  auto uint_constant = [&](uint32_t value) { return code_emitter.Constant(value); };
++  auto float_constants = [&](const std::array<float, 4>& values) {
++    if (used_format_component_count == 1) {
++      return builder_->makeFloatConstant(values[0]);
++    }
++    std::vector<spv::Id> components;
++    components.reserve(used_format_component_count);
++    for (uint32_t i = 0; i < used_format_component_count; ++i) {
++      components.push_back(builder_->makeFloatConstant(values[i]));
++    }
++    return builder_->makeCompositeConstant(result_type, components);
++  };
++  auto float_constant = [&](float value) { return float_constants({value, value, value, value}); };
+   bool format_is_packed = false;
+   int packed_widths[4] = {}, packed_offsets[4] = {};
+   uint32_t packed_words[4] = {};
+@@ -262,44 +426,41 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+     case xenos::VertexFormat::k_32_32:
+     case xenos::VertexFormat::k_32_32_32_32:
+       assert_true(used_format_components == needed_words);
+-      if (instr.attributes.is_signed) {
+-        result = builder_->createUnaryOp(spv::OpBitcast,
+-                                         type_int_vectors_[used_format_component_count - 1], words);
+-        result = builder_->createUnaryOp(spv::OpConvertSToF, result_type, result);
+-      } else {
+-        result = builder_->createUnaryOp(spv::OpConvertUToF, result_type, words);
+-      }
+-      if (!instr.attributes.is_integer) {
++      // Rounded toward zero, see fetch::FixedToFloat.
++      {
++        spv::Id magnitude = words;
+         if (instr.attributes.is_signed) {
+-          switch (instr.attributes.signed_rf_mode) {
+-            case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
+-              result = builder_->createNoContractionBinOp(
+-                  spv::OpVectorTimesScalar, result_type, result,
+-                  builder_->makeFloatConstant(1.0f / 2147483647.0f));
+-              // No need to clamp to -1 if signed - 1/(2^31-1) is rounded to
+-              // 1/(2^31) as float32.
+-              break;
+-            case xenos::SignedRepeatingFractionMode::kNoZero: {
+-              result = builder_->createNoContractionBinOp(
+-                  spv::OpVectorTimesScalar, result_type, result,
+-                  builder_->makeFloatConstant(1.0f / 2147483647.5f));
+-              spv::Id const_no_zero = builder_->makeFloatConstant(0.5f / 2147483647.5f);
+-              if (used_format_component_count > 1) {
+-                id_vector_temp_.clear();
+-                id_vector_temp_.insert(id_vector_temp_.cend(), used_format_component_count,
+-                                       const_no_zero);
+-                const_no_zero = builder_->makeCompositeConstant(result_type, id_vector_temp_);
+-              }
+-              result = builder_->createNoContractionBinOp(spv::OpFAdd, result_type, result,
+-                                                          const_no_zero);
+-            } break;
+-            default:
+-              assert_unhandled_case(instr.attributes.signed_rf_mode);
+-          }
+-        } else {
+-          result =
+-              builder_->createNoContractionBinOp(spv::OpVectorTimesScalar, result_type, result,
+-                                                 builder_->makeFloatConstant(1.0f / 4294967295.0f));
++          const spv::Id int_type = type_int_vectors_[used_format_component_count - 1];
++          magnitude = builder_->createUnaryOp(
++              spv::OpBitcast, uint_type,
++              builder_->createUnaryBuiltinCall(
++                  int_type, ext_inst_glsl_std_450_, GLSLstd450SAbs,
++                  builder_->createUnaryOp(spv::OpBitcast, int_type, words)));
++        }
++        result = builder_->createUnaryOp(
++            spv::OpConvertUToF, result_type,
++            builder_->createBinOp(
++                spv::OpBitwiseAnd, uint_type, magnitude,
++                builder_->createUnaryOp(spv::OpNot, uint_type,
++                                        builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
++                                                              magnitude, uint_constant(24)))));
++        if (!instr.attributes.is_integer) {
++          result = builder_->createTriOp(
++              spv::OpSelect, result_type,
++              builder_->createBinOp(
++                  spv::OpUGreaterThanEqual, bool_type, magnitude,
++                  uint_constant(instr.attributes.is_signed ? INT32_MAX : UINT32_MAX)),
++              float_constant(1.0f),
++              builder_->createBinOp(
++                  spv::OpFMul, result_type, result,
++                  float_constant(instr.attributes.is_signed ? 0x1.0p-31f : 0x1.0p-32f)));
++        }
++        if (instr.attributes.is_signed) {
++          result = builder_->createTriOp(
++              spv::OpSelect, result_type,
++              builder_->createBinOp(spv::OpUGreaterThanEqual, bool_type, words,
++                                    uint_constant(UINT32_C(1) << 31)),
++              builder_->createUnaryOp(spv::OpFNegate, result_type, result), result);
+         }
+       }
+       break;
+@@ -324,7 +485,7 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+       // int.
+       words = builder_->createUnaryOp(spv::OpBitcast, type_int_vectors_[word_count - 1], words);
+     }
+-    int extracted_widths[4] = {};
++    std::array<uint32_t, 4> extracted_widths = {8, 8, 8, 8};
+     spv::Id extracted_components[4] = {};
+     uint32_t extracted_component_count = 0;
+     unsigned int extraction_word_current_index = UINT_MAX;
+@@ -345,7 +506,7 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+       }
+       int extraction_width = packed_widths[i];
+       assert_not_zero(extraction_width);
+-      extracted_widths[extracted_component_count] = extraction_width;
++      extracted_widths[extracted_component_count] = static_cast<uint32_t>(extraction_width);
+       extracted_components[extracted_component_count] = builder_->createTriOp(
+           instr.attributes.is_signed ? spv::OpBitFieldSExtract : spv::OpBitFieldUExtract,
+           instr.attributes.is_signed ? type_int_ : type_uint_, extraction_word_current,
+@@ -371,99 +532,58 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+         instr.attributes.is_signed ? spv::OpConvertSToF : spv::OpConvertUToF, result_type, result);
+     // Normalize.
+     if (!instr.attributes.is_integer) {
+-      float packed_scales[4];
+-      bool packed_scales_same = true;
+-      for (uint32_t i = 0; i < used_format_component_count; ++i) {
+-        int extracted_width = extracted_widths[i];
+-        // The signed case would result in 1.0 / 0.0 for 1-bit components, but
+-        // there are no Xenos formats with them.
+-        assert_true(extracted_width >= 2);
+-        packed_scales_same &= extracted_width != extracted_widths[0];
+-        float packed_scale_inv;
+-        if (instr.attributes.is_signed) {
+-          packed_scale_inv = float((uint32_t(1) << (extracted_width - 1)) - 1);
+-          if (instr.attributes.signed_rf_mode == xenos::SignedRepeatingFractionMode::kNoZero) {
+-            packed_scale_inv += 0.5f;
+-          }
+-        } else {
+-          packed_scale_inv = float((uint32_t(1) << extracted_width) - 1);
+-        }
+-        packed_scales[i] = 1.0f / packed_scale_inv;
++      // Rounded toward zero, see fetch::NormConstants.
++      std::array<float, 4> maxes, scales, rest_scales;
++      std::array<uint32_t, 4> rest_masks;
++      for (uint32_t i = 0; i < 4; ++i) {
++        const fetch::NormConstants constants =
++            fetch::GetNormConstants(extracted_widths[i] - (instr.attributes.is_signed ? 1 : 0));
++        maxes[i] = constants.max;
++        scales[i] = constants.scale;
++        rest_scales[i] = constants.rest_scale;
++        rest_masks[i] = constants.rest_mask;
+       }
+-      spv::Id const_packed_scale = builder_->makeFloatConstant(packed_scales[0]);
+-      spv::Op packed_scale_mul_op;
+-      if (used_format_component_count > 1) {
+-        if (packed_scales_same) {
+-          packed_scale_mul_op = spv::OpVectorTimesScalar;
+-        } else {
+-          packed_scale_mul_op = spv::OpFMul;
+-          id_vector_temp_.clear();
+-          id_vector_temp_.push_back(const_packed_scale);
+-          for (uint32_t i = 1; i < used_format_component_count; ++i) {
+-            id_vector_temp_.push_back(builder_->makeFloatConstant(packed_scales[i]));
+-          }
+-          const_packed_scale = builder_->makeCompositeConstant(result_type, id_vector_temp_);
+-        }
+-      } else {
+-        packed_scale_mul_op = spv::OpFMul;
++      const spv::Id value = result;
++      result = builder_->createBinOp(spv::OpFMul, result_type, value, float_constants(scales));
++      if (std::any_of(rest_masks.cbegin(), rest_masks.cbegin() + used_format_component_count,
++                      [](uint32_t mask) { return mask != 0; })) {
++        const spv::Id rest = builder_->createUnaryOp(
++            spv::OpBitcast, result_type,
++            builder_->createBinOp(spv::OpBitwiseAnd, uint_type,
++                                  builder_->createUnaryOp(spv::OpBitcast, uint_type, value),
++                                  uint_constants(rest_masks)));
++        result = builder_->createBinOp(
++            spv::OpFAdd, result_type, result,
++            builder_->createBinOp(spv::OpFMul, result_type, rest, float_constants(rest_scales)));
+       }
+-      result = builder_->createNoContractionBinOp(packed_scale_mul_op, result_type, result,
+-                                                  const_packed_scale);
++      spv::Id magnitude = value;
++      spv::Id limit = float_constant(1.0f);
+       if (instr.attributes.is_signed) {
+-        switch (instr.attributes.signed_rf_mode) {
+-          case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne: {
+-            // Treat both -(2^(n-1)) and -(2^(n-1)-1) as -1. Using regular FMax,
+-            // not NMax, because the number is known not to be NaN.
+-            spv::Id const_minus_1 = builder_->makeFloatConstant(-1.0f);
+-            if (used_format_component_count > 1) {
+-              id_vector_temp_.clear();
+-              id_vector_temp_.resize(used_format_component_count, const_minus_1);
+-              const_minus_1 = builder_->makeCompositeConstant(result_type, id_vector_temp_);
+-            }
+-            result = builder_->createBinBuiltinCall(result_type, ext_inst_glsl_std_450_,
+-                                                    GLSLstd450FMax, result, const_minus_1);
+-          } break;
+-          case xenos::SignedRepeatingFractionMode::kNoZero:
+-            id_vector_temp_.clear();
+-            for (uint32_t i = 0; i < used_format_component_count; ++i) {
+-              id_vector_temp_.push_back(builder_->makeFloatConstant(0.5f * packed_scales[i]));
+-            }
+-            result = builder_->createNoContractionBinOp(
+-                spv::OpFAdd, result_type, result,
+-                used_format_component_count > 1
+-                    ? builder_->makeCompositeConstant(result_type, id_vector_temp_)
+-                    : id_vector_temp_[0]);
+-            break;
+-          default:
+-            assert_unhandled_case(instr.attributes.signed_rf_mode);
+-        }
++        magnitude = builder_->createUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
++                                                     GLSLstd450FAbs, value);
++        limit = builder_->createTriBuiltinCall(result_type, ext_inst_glsl_std_450_,
++                                               GLSLstd450NClamp, value, float_constant(-1.0f),
++                                               limit);
+       }
++      result = builder_->createTriOp(
++          spv::OpSelect, result_type,
++          builder_->createBinOp(spv::OpFOrdGreaterThanEqual, bool_type, magnitude,
++                                float_constants(maxes)),
++          limit, result);
+     }
+   }
+ 
+-  if (result != spv::NoResult) {
++  if (result != spv::NoResult && instr.attributes.exp_adjust) {
+     // Apply the exponent bias.
+-    if (instr.attributes.exp_adjust) {
+-      result = builder_->createNoContractionBinOp(
+-          spv::OpVectorTimesScalar, builder_->getTypeId(result), result,
+-          builder_->makeFloatConstant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
+-    }
+-
+-    // If any components not present in the format were requested, pad the
+-    // resulting vector with zeros.
+-    uint32_t used_missing_components = used_result_components & ~used_format_components;
+-    if (used_missing_components) {
+-      // Bypassing the assertion in spv::Builder::createCompositeConstruct as of
+-      // November 5, 2020 - can construct vectors by concatenating vectors, not
+-      // just from individual scalars.
+-      std::unique_ptr<spv::Instruction> composite_construct_op = std::make_unique<spv::Instruction>(
+-          builder_->getUniqueId(), type_float_vectors_[rex::bit_count(used_result_components) - 1],
+-          spv::OpCompositeConstruct);
+-      composite_construct_op->addIdOperand(result);
+-      composite_construct_op->addIdOperand(
+-          const_float_vectors_0_[rex::bit_count(used_missing_components) - 1]);
+-      result = composite_construct_op->getResultId();
+-      builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
++    if (fetch::IsExponentBiasExact(instr.attributes.data_format)) {
++      result = builder_->createBinOp(spv::OpFMul, result_type, result,
++                                     float_constant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
++    } else {
++      result = builder_->createUnaryOp(
++          spv::OpBitcast, result_type,
++          fetch::EmitVertexExponentBias(
++              code_emitter, builder_->createUnaryOp(spv::OpBitcast, uint_type, result),
++              instr.attributes.exp_adjust));
+     }
+   }
+   StoreResult(instr.result, result);
+diff --git a/src/graphics/pipeline/shader/translator.cpp b/src/graphics/pipeline/shader/translator.cpp
+index e472251f..dda57bda 100644
+--- a/src/graphics/pipeline/shader/translator.cpp
++++ b/src/graphics/pipeline/shader/translator.cpp
+@@ -975,6 +975,25 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
+ 
+   ParseFetchInstructionResult(op.dest(), op.dest_swizzle(), op.is_dest_relative(), instr.result);
+ 
++  instr.attributes.data_format = xenos::GetVertexFormatReadAs(op.data_format());
++  // The packed formats with 3 components repeat X in W. Other components that a format lacks are
++  // not written.
++  if (instr.attributes.data_format == xenos::VertexFormat::k_10_11_11 ||
++      instr.attributes.data_format == xenos::VertexFormat::k_11_11_10) {
++    std::replace(instr.result.components, instr.result.components + 4, SwizzleSource::kW,
++                 SwizzleSource::kX);
++  }
++  const int format_component_count =
++      xenos::GetVertexFormatComponentCount(instr.attributes.data_format);
++  for (uint32_t i = 0; i < 4; ++i) {
++    const SwizzleSource component = instr.result.components[i];
++    if (component >= SwizzleSource::kX && component <= SwizzleSource::kW &&
++        static_cast<uint32_t>(component) - static_cast<uint32_t>(SwizzleSource::kX) >=
++            static_cast<uint32_t>(format_component_count)) {
++      instr.result.original_write_mask &= ~(UINT32_C(1) << i);
++    }
++  }
++
+   // Reuse previous vfetch_full if this is a mini.
+   const auto& full_op = op.is_mini_fetch() ? previous_full_op : op;
+   auto& src_op = instr.operands[instr.operand_count++];
+@@ -995,7 +1014,6 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
+   const_op.storage_source = InstructionStorageSource::kVertexFetchConstant;
+   const_op.storage_index = full_op.fetch_constant_index();
+ 
+-  instr.attributes.data_format = op.data_format();
+   instr.attributes.offset = op.offset();
+   instr.attributes.stride = full_op.stride();
+   instr.attributes.exp_adjust = op.exp_adjust();
+diff --git a/src/graphics/pipeline/shader/vertex_fetch_code.h b/src/graphics/pipeline/shader/vertex_fetch_code.h
+new file mode 100644
+index 00000000..0a23df42
+--- /dev/null
++++ b/src/graphics/pipeline/shader/vertex_fetch_code.h
+@@ -0,0 +1,245 @@
++/**
++ ******************************************************************************
++ * Xenia : Xbox 360 Emulator Research Project                                 *
++ ******************************************************************************
++ * Copyright 2026 Rien Gupta <rgupta9@scu.edu>                                *
++ *                                                                            *
++ * Released under the BSD license - see LICENSE in the root for more details. *
++ ******************************************************************************
++ *
++ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
++ */
++
++#pragma once
++
++#include <array>
++#include <bit>
++
++#include <rex/assert.h>
++#include <rex/graphics/xenos.h>
++#include <rex/types.h>
++
++namespace rex::graphics {
++
++namespace alu {
++
++enum class IntOp : u8 {
++  kAnd,
++  kOr,
++  kXor,
++  kShiftLeft,
++  kShiftRight,
++  kAdd,
++  kSubtract,
++  kMultiplyHigh,
++  kMin,
++  kMax,
++  kSignedShiftRight,
++  kSignedMax,
++};
++
++enum class IntCompare : u8 {
++  kEqual,
++  kNotEqual,
++  kLess,
++  kGreater,
++  kSignedGreaterEqual,
++};
++
++}  // namespace alu
++
++namespace fetch {
++
++/**
++ * Constants of value / max for max = 2^bits - 1, rounded toward zero. The quotient repeats the
++ * value's bits without end, so it is value * scale, the first 24 or fewer bits, plus what the mask
++ * leaves of the value's float bits * rest_scale. Both products and the sum are exact, so a host
++ * may round or fuse them in any way.
++ */
++struct NormConstants {
++  f32 max = 0.0f;
++  f32 scale = 0.0f;
++  /** 0 if scale has all 24 bits. */
++  f32 rest_scale = 0.0f;
++  u32 rest_mask = 0;
++};
++
++/** @param bits 1 to 16, without the sign. */
++constexpr NormConstants GetNormConstants(u32 bits) {
++  assert_true(bits >= 1 && bits <= 16);
++  NormConstants constants;
++  constants.max = static_cast<f32>((u32{1} << bits) - 1);
++  u32 repeat = 0, scale_bits = 0;
++  for (; scale_bits + bits <= 24; scale_bits += bits) {
++    repeat |= u32{1} << scale_bits;
++  }
++  constants.scale = static_cast<f32>(repeat) / static_cast<f32>(u32{1} << scale_bits);
++  if (scale_bits < 24) {
++    constants.rest_scale = 1.0f / static_cast<f32>(u64{1} << (scale_bits + bits));
++    constants.rest_mask = UINT32_MAX << scale_bits;
++  }
++  return constants;
++}
++
++/** Returns the value with the bits removed that a conversion to float would round. */
++constexpr u32 TruncateToFloatPrecision(u32 value) {
++  return value & ~(value >> 24);
++}
++
++/** Converts a sign extended or zero extended component. */
++inline f32 FixedToFloat(u32 value, u32 width, bool is_signed, bool is_normalized) {
++  const bool is_negative = is_signed && (value >> 31);
++  const u32 magnitude = is_negative ? 0u - value : value;
++  const u32 bits = width - (is_signed ? 1 : 0);
++  f32 result;
++  if (is_normalized && magnitude >= (u64{1} << bits) - 1) {
++    result = 1.0f;
++  } else if (width == 32) {
++    result = static_cast<f32>(TruncateToFloatPrecision(magnitude));
++    if (is_normalized) {
++      result *= is_signed ? 0x1.0p-31f : 0x1.0p-32f;
++    }
++  } else {
++    result = static_cast<f32>(magnitude);
++    if (is_normalized) {
++      const NormConstants constants = GetNormConstants(bits);
++      result = result * constants.scale +
++               std::bit_cast<f32>(std::bit_cast<u32>(result) & constants.rest_mask) *
++                   constants.rest_scale;
++    }
++  }
++  return is_negative ? -result : result;
++}
++
++/**
++ * Returns whether the exponent bias of a format is a multiplication, as no component becomes too
++ * small or too large for a float.
++ */
++constexpr bool IsExponentBiasExact(xenos::VertexFormat format) {
++  return format != xenos::VertexFormat::k_32_FLOAT &&
++         format != xenos::VertexFormat::k_32_32_FLOAT &&
++         format != xenos::VertexFormat::k_32_32_32_FLOAT &&
++         format != xenos::VertexFormat::k_32_32_32_32_FLOAT;
++}
++
++/**
++ * Emits the exponent bias of a fetch for float bits. It is added to the exponent field and the
++ * mantissa is kept. Zero, denormals, infinity and NaN are not changed, a sum below 1 gives exponent
++ * 0 and one above 255 gives 254.
++ *
++ * @param bias_exponent Returns the limited sum for an exponent field.
++ */
++template <typename Emitter, typename BiasExponent>
++Emitter::Value EmitExponentBias(Emitter& e, typename Emitter::Value bits,
++                                const BiasExponent& bias_exponent) {
++  using Value = typename Emitter::Value;
++  using alu::IntCompare;
++  using alu::IntOp;
++  const Value exponent =
++      e.Int(IntOp::kAnd, e.Int(IntOp::kShiftRight, bits, e.Constant(23)), e.Constant(0xFF));
++  const Value biased = bias_exponent(exponent);
++  const Value result = e.Int(IntOp::kOr, e.Int(IntOp::kAnd, bits, e.Constant(UINT32_C(0x807FFFFF))),
++                             e.Int(IntOp::kShiftLeft, biased, e.Constant(23)));
++  // Exponents 1 to 254.
++  const Value is_normal = e.Compare(
++      IntCompare::kLess, e.Int(IntOp::kSubtract, exponent, e.Constant(1)), e.Constant(254));
++  return e.Select(is_normal, result, bits);
++}
++
++/** Emits the exponent bias of a vertex fetch instruction. */
++template <typename Emitter>
++typename Emitter::Value EmitVertexExponentBias(Emitter& e, typename Emitter::Value bits, i32 bias) {
++  using Value = typename Emitter::Value;
++  using alu::IntCompare;
++  using alu::IntOp;
++  return EmitExponentBias(e, bits, [&](const Value& exponent) {
++    if (bias >= 0) {
++      const Value sum = e.Int(IntOp::kAdd, exponent, e.Constant(static_cast<u32>(bias)));
++      return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
++    }
++    const Value amount = e.Constant(static_cast<u32>(-bias));
++    return e.Int(IntOp::kSubtract, e.Int(IntOp::kMax, exponent, amount), amount);
++  });
++}
++
++/**
++ * Emits the exponent bias of a texture fetch constant.
++ *
++ * @param bias Signed, a value for each component.
++ */
++template <typename Emitter>
++typename Emitter::Value EmitTextureExponentBias(Emitter& e, typename Emitter::Value bits,
++                                                typename Emitter::Value bias) {
++  using Value = typename Emitter::Value;
++  using alu::IntCompare;
++  using alu::IntOp;
++  return EmitExponentBias(e, bits, [&](const Value& exponent) {
++    const Value sum = e.Int(IntOp::kSignedMax, e.Int(IntOp::kAdd, exponent, bias), e.Constant(0));
++    return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
++  });
++}
++
++/** Calculates the steps above for one component on the CPU. */
++class HostCodeEmitter {
++ public:
++  using Value = u32;
++
++  Value Constant(u32 value) const { return value; }
++  Value Int(alu::IntOp op, Value a, Value b) const {
++    switch (op) {
++      case alu::IntOp::kAnd:
++        return a & b;
++      case alu::IntOp::kOr:
++        return a | b;
++      case alu::IntOp::kXor:
++        return a ^ b;
++      case alu::IntOp::kShiftLeft:
++        assert_true(b < 32);
++        return a << (b & 31);
++      case alu::IntOp::kShiftRight:
++        assert_true(b < 32);
++        return a >> (b & 31);
++      case alu::IntOp::kAdd:
++        return a + b;
++      case alu::IntOp::kSubtract:
++        return a - b;
++      case alu::IntOp::kMultiplyHigh:
++        return static_cast<u32>((static_cast<u64>(a) * b) >> 32);
++      case alu::IntOp::kMin:
++        return a < b ? a : b;
++      case alu::IntOp::kMax:
++        return a > b ? a : b;
++      case alu::IntOp::kSignedShiftRight:
++        assert_true(b < 32);
++        return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
++      case alu::IntOp::kSignedMax:
++        return static_cast<i32>(a) > static_cast<i32>(b) ? a : b;
++    }
++    return 0;
++  }
++  Value Compare(alu::IntCompare op, Value a, Value b) const {
++    switch (op) {
++      case alu::IntCompare::kEqual:
++        return a == b;
++      case alu::IntCompare::kNotEqual:
++        return a != b;
++      case alu::IntCompare::kLess:
++        return a < b;
++      case alu::IntCompare::kGreater:
++        return a > b;
++      case alu::IntCompare::kSignedGreaterEqual:
++        return static_cast<i32>(a) >= static_cast<i32>(b);
++    }
++    return 0;
++  }
++  Value Select(Value condition, Value if_true, Value if_false) const {
++    return condition ? if_true : if_false;
++  }
++  Value HighestBit(Value value) const {
++    return static_cast<u32>(31 - std::countl_zero(value));
++  }
++};
++
++}  // namespace fetch
++
++}  // namespace rex::graphics
+diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
+index 0094def2..55fd6d28 100644
+--- a/src/graphics/util/draw.cpp
++++ b/src/graphics/util/draw.cpp
+@@ -170,8 +170,13 @@ namespace {
+ // 1.5x: the host viewport spans the whole host pixels [S(a0), S(a1)) while the
+ // guest pixels [a0, a1) are at [1.5 a0, 1.5 a1) on the host. Remaps the NDC
+ // (-1 at a0) so guest positions land exactly at 1.5x.
+-void Correct3_2ViewportAxis(uint32_t a0, uint32_t a1, float& ndc_scale, float& ndc_offset) {
+-  float host_0 = float((a0 * 3) >> 1), host_1 = float((a1 * 3) >> 1);
++// Signed analogue of ScaleAxis for viewport offsets, which may be negative.
++int32_t ScaleAxisSigned(int32_t guest, uint32_t scale) {
++  return IsScale3_2(scale) ? int32_t(std::floor(float(guest) * 1.5f)) : guest * int32_t(scale);
++}
++
++void Correct3_2ViewportAxis(int32_t a0, int32_t a1, float& ndc_scale, float& ndc_offset) {
++  float host_0 = std::floor(float(a0) * 1.5f), host_1 = std::floor(float(a1) * 1.5f);
+   if (host_1 <= host_0) {
+     return;
+   }
+@@ -404,14 +409,17 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
+       float scale_axis = scale_xy[i];
+       float scale_axis_abs = std::abs(scale_xy[i]);
+       float axis_max_unscaled_float = float(xy_max_unscaled[i]);
+-      uint32_t axis_0_int =
+-          uint32_t(rex::clamp_float(offset_axis - scale_axis_abs, 0.0f, axis_max_unscaled_float));
+-      uint32_t axis_1_int =
+-          uint32_t(rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float));
+-      uint32_t axis_extent_int = axis_1_int - axis_0_int;
+-      viewport_info_out.xy_offset[i] = ScaleAxis(axis_0_int, axis_resolution_scale);
+-      viewport_info_out.xy_extent[i] = ScaleAxis(axis_1_int, axis_resolution_scale) -
+-                                       ScaleAxis(axis_0_int, axis_resolution_scale);
++      int32_t axis_1_int = int32_t(std::floor(
++          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
++      int32_t axis_0_int = int32_t(std::floor(rex::clamp_float(
++          offset_axis - scale_axis_abs, float(axis_1_int) - axis_max_unscaled_float,
++          axis_max_unscaled_float)));
++      uint32_t axis_extent_int = axis_1_int > 0 ? uint32_t(axis_1_int - axis_0_int) : 0;
++      viewport_info_out.xy_offset[i] = ScaleAxisSigned(axis_0_int, axis_resolution_scale);
++      viewport_info_out.xy_extent[i] =
++          axis_extent_int != 0 ? uint32_t(ScaleAxisSigned(axis_1_int, axis_resolution_scale) -
++                                          ScaleAxisSigned(axis_0_int, axis_resolution_scale))
++                               : 0;
+       float ndc_scale_axis;
+       float ndc_offset_axis;
+       if (axis_extent_int) {
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index dcfb7812..cd71bb07 100644
+index 4c96f98c..061862a6 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -12,6 +12,7 @@
@@ -731,7 +1840,7 @@ index dcfb7812..cd71bb07 100644
  
  // Legacy backend compatibility aliases for shared readback controls.
  REXCVAR_DEFINE_BOOL(vulkan_readback_resolve, false, "GPU/Vulkan",
-@@ -5311,9 +5313,12 @@ void VulkanCommandProcessor::DeliverOcclusionQueryResults(uint64_t await_submiss
+@@ -5330,9 +5332,12 @@ void VulkanCommandProcessor::DeliverOcclusionQueryResults(uint64_t await_submiss
      uint64_t samples = 0;
      if (get_query_pool_results) {
        // The submission's fence has signaled, so the result is available.
@@ -744,7 +1853,7 @@ index dcfb7812..cd71bb07 100644
      } else {
        samples = results[query.host_index];
      }
-@@ -5514,6 +5519,46 @@ void VulkanCommandProcessor::InitializeTrace() {
+@@ -5533,6 +5538,46 @@ void VulkanCommandProcessor::InitializeTrace() {
    }
  }
  
@@ -791,7 +1900,7 @@ index dcfb7812..cd71bb07 100644
  void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_submission) {
    // Only report once, no need to retry a wait that won't succeed anyway.
    if (device_lost_) {
-@@ -5536,18 +5581,34 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -5555,18 +5600,34 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
    size_t fences_total = submissions_in_flight_fences_.size();
    size_t fences_awaited = 0;
    if (await_submission > submission_completed_) {
@@ -827,7 +1936,7 @@ index dcfb7812..cd71bb07 100644
        if (wait_result == VK_ERROR_DEVICE_LOST) {
          device_lost_ = true;
        }
-@@ -5557,8 +5618,10 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -5576,8 +5637,10 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
    // submission themselves can be executed out of order, but Xenia serializes
    // that for simplicity.
    while (fences_awaited < fences_total) {
@@ -838,7 +1947,7 @@ index dcfb7812..cd71bb07 100644
      if (fence_status != VK_SUCCESS) {
        if (fence_status == VK_ERROR_DEVICE_LOST) {
          device_lost_ = true;
-@@ -5661,7 +5724,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -5680,7 +5743,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
  }
  
  bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
@@ -847,7 +1956,7 @@ index dcfb7812..cd71bb07 100644
  }
  
  bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
-@@ -6021,7 +6084,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -6040,7 +6103,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        {
          ui::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
              vulkan_device->AcquireQueue(vulkan_device->queue_family_graphics_compute(), 0);
@@ -859,7 +1968,7 @@ index dcfb7812..cd71bb07 100644
        if (submit_result != VK_SUCCESS) {
          REXGPU_ERROR("Failed to submit a Vulkan command buffer");
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index fb65e152..dba8bd80 100644
+index 4f52f5a4..f9a70c0d 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
 @@ -66,13 +66,13 @@ namespace rex::graphics::vulkan {
@@ -1328,7 +2437,7 @@ index e6766c87..24855154 100644
    return true;
  }
 diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
-index 549d60bd..24e70275 100644
+index a92c4a5f..8593cfd7 100644
 --- a/src/ui/presenter.cpp
 +++ b/src/ui/presenter.cpp
 @@ -1635,8 +1635,13 @@ void Presenter::WaitForUITickFromUIThread() {
@@ -1348,7 +2457,7 @@ index 549d60bd..24e70275 100644
  }
  
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index a2da5cf7..01c53a27 100644
+index 1d072219..59fd8143 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
 @@ -26,6 +26,7 @@
@@ -1418,7 +2527,7 @@ index a2da5cf7..01c53a27 100644
  
  bool VulkanDevice::OnSubmissionWorker() const {
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index a670cdbe..6eb0993d 100644
+index aaedc57a..6eb0993d 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -11,6 +11,8 @@
