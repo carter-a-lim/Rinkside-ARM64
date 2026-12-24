@@ -16,6 +16,15 @@ use crate::http;
 use crate::join_rel;
 use crate::paths;
 
+/// Whether this build may install the server's releases. The Windows update
+/// channel publishes the x64 port only: on Windows ARM64 its payload would
+/// replace the ARM64 game program and runtime with x64 binaries, so an ARM64
+/// build updates by downloading a newer release zip instead.
+pub const SERVER_UPDATES: bool = !cfg!(all(windows, target_arch = "aarch64"));
+
+/// Shown by a build with no server update channel.
+pub const NO_SERVER_UPDATES: &str = "This is the ARM64 build: download a newer RinkSide ARM64 release zip to update.";
+
 /// The server folder this system's releases are published in.
 pub fn channel() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -183,6 +192,21 @@ pub fn check_mac_release(server: &str, app_dir: &Path) -> Result<UpdateResult, S
 /// Brings the launcher folder (`app_dir`) and the game install (`install`, may
 /// be None) up to the server's release. `progress` is updated in thousandths.
 pub fn run_update(
+    server: &str,
+    app_dir: &Path,
+    install: Option<&Path>,
+    cache_file: PathBuf,
+    progress: &AtomicU32,
+    token: &str,
+) -> Result<UpdateResult, String> {
+    if !SERVER_UPDATES {
+        return Err(NO_SERVER_UPDATES.into());
+    }
+    run_update_channel(server, app_dir, install, cache_file, progress, token)
+}
+
+/// The server channel's update (`run_update` behind the port guard).
+fn run_update_channel(
     server: &str,
     app_dir: &Path,
     install: Option<&Path>,
@@ -359,7 +383,7 @@ fn is_vc_runtime(rel: &str) -> bool {
 /// copy of its own, downloads the release's into the game folder. The number of DLLs
 /// downloaded (0 when none were needed, or the release carries none).
 pub fn ensure_vc_runtime(server: &str, install: &Path, token: &str) -> Result<usize, String> {
-    if cfg!(target_os = "macos") { return Ok(0); }
+    if cfg!(target_os = "macos") || !SERVER_UPDATES { return Ok(0); }
     if system_vc_runtime() || VC_RUNTIME.iter().all(|d| install.join(d).is_file()) {
         return Ok(0);
     }
@@ -452,7 +476,7 @@ mod tests {
     /// Runs an update of a.txt ("hi") against `answers`: the result and the requests' heads.
     fn update(dir: &Path, answers: Vec<(u16, Vec<u8>)>, token: &str) -> (Result<super::UpdateResult, String>, Vec<String>) {
         let (base, server) = serve(answers);
-        let r = super::run_update(&base, dir, None, dir.join("hashes.json"), &AtomicU32::new(0), token);
+        let r = super::run_update_channel(&base, dir, None, dir.join("hashes.json"), &AtomicU32::new(0), token);
         (r, server.join().unwrap())
     }
 
@@ -529,6 +553,20 @@ mod tests {
         let (r, _) = update(&dir, vec![(200, manifest())], "");
         assert_eq!(r.unwrap().changed, 0);
         assert!(!dir.join("a.txt.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arm64_builds_never_pull_the_server_channel() {
+        assert_eq!(super::SERVER_UPDATES, !cfg!(all(windows, target_arch = "aarch64")));
+        if super::SERVER_UPDATES {
+            return;
+        }
+        let dir = test_dir("arm64");
+        // Port 1 isn't listening: any network attempt would fail differently.
+        let r = super::run_update("http://127.0.0.1:1", &dir, None, dir.join("hashes.json"), &AtomicU32::new(0), "");
+        assert_eq!(r.err().as_deref(), Some(super::NO_SERVER_UPDATES));
+        assert!(!dir.join("hashes.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

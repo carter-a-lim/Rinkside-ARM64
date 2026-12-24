@@ -97,7 +97,7 @@ impl Default for Config {
             roster_mod: String::new(),
             mods: Vec::new(),
             sx_path: String::new(),
-            auto_update: true,
+            auto_update: crate::updater::SERVER_UPDATES,
             runner: "auto".into(),
             proton_dir: String::new(),
             theme: "light".into(),
