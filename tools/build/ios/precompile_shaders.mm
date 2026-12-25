@@ -92,6 +92,12 @@ uint64_t MetallibKey(const MetalShader::MetalTranslation& translation) {
       kDxbcLibrarySeed ^ uint64_t(translation.GetShader().GetType()));
 }
 
+// XenosSettings' constructor is protected (the graphics driver derives from
+// it); the translator only reads the settings, so a local subclass is enough.
+struct ToolXenosSettings : rex::gpu::XenosSettings {
+  ToolXenosSettings() : XenosSettings() {}
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -154,7 +160,7 @@ int main(int argc, char** argv) {
     }
 
     // 3. The same translator and converters the macOS backend builds.
-    rex::gpu::XenosSettings xenos_settings;
+    ToolXenosSettings xenos_settings;
     rex::gpu::DXBCShaderTranslator translator(
         xenos_settings, rex::gpu::DXBCOptions{},
         rex::gpu::GraphicsProvider::GPUVendorID::kApple,
