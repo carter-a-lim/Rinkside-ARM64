@@ -514,15 +514,20 @@ Behaviours by feature:
   `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
   `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h), and `pad_layout`
   (`auto`/`xbox`/`switch`/`playstation`/`custom`; empty = default). Settings > Controller >
-  Controller layout picks it; the row's pad picture shows the selected layout's face buttons
-  (Auto: the game's own detection, PlayStation icons on a Sony pad and Xbox art otherwise,
-  `pad_sony` in the view; Xbox A bottom / B right / X left / Y top; Switch A right / B bottom
-  / X top / Y left; PlayStation ✕ ○ □ △; Custom the manual remap's output for each face
-  button) and replaces the old description text. Clicking a button on the picture presses it
-  (face buttons, D-pad, sticks, LB/RB) and the caption under the picture says what it does in
-  the game for the selected layout (e.g. Switch bottom button: `B → Select / Continue`; right:
-  `A → Back / Cancel`). **The layout only picks the icon set; `pad_remap` is its own setting
-  and no layout writes or clears it** (the two are orthogonal). Auto and Custom leave the icons
+  Controller layout picks it; the row's pad picture shows the selected layout's controller art
+  (Auto: the game's own detection, PlayStation art on a Sony pad and Xbox art otherwise,
+  `pad_sony` in the view; Xbox One art with A bottom / B right / X left / Y top; Switch
+  Joy-Con art with A right / B bottom / X top / Y left; DualShock 4 art with ✕ ○ □ △;
+  Custom the Xbox One art with the manual remap's output drawn in each face button) and
+  replaces the old description text. The art is the CC0 OpenGameArt "8th Gen Console Vector
+  Gamepad Collection" by TheHoodieGuy02 (`launcher/app/ui/assets/pad-*.svg`, inlined into
+  `launcher/app/ui/pad-art.js` because the window's CSP allows scripts from `self` but not
+  `fetch`; credit in `tools/release/THIRD-PARTY-NOTICES.txt`). Clicking a button on the
+  picture presses it (face buttons, D-pad, sticks, LB/RB — L/R on the Switch art) and the
+  caption under the picture says what it does in the game for the selected layout (e.g.
+  Switch bottom button: `B → Select / Continue`; right: `A → Back / Cancel`). **The layout
+  only picks the icon set; `pad_remap` is its own setting and no layout writes or clears
+  it** (the two are orthogonal). Auto and Custom leave the icons
   to the game's own Sony detection; Xbox, Switch and PlayStation force the game's icon set
   through `NHL_BUTTON_ICONS` in the game's environment (`launch::game_env`): `xbox`, `switch`
   (the Xbox art with A/B and X/Y swapped, so the prompt shows the Switch label of the physical
