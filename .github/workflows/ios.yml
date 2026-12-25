@@ -267,7 +267,14 @@ jobs:
           python3 tools/release/macos/inputs.py
           bash tools/build/macos/prepare-sdk.sh
       - name: Compile the game for iOS
-        run: RINKSIDE_IOS_PACKAGE=0 bash tools/build/ios/build.sh
+        run: bash tools/build/ios/build.sh
+      - name: Upload the unsigned app bundle
+        if: ${{ !cancelled() && hashFiles('out/ios-arm64/RinkSide.app/Info.plist') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RinkSide-ios-unsigned
+          path: out/ios-arm64/RinkSide.app
+          if-no-files-found: error
       - name: Save the prepared SDK checkout
         if: success() && steps.sdk-src.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
