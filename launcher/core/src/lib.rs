@@ -5,6 +5,7 @@
 pub mod audio_devices;
 pub mod config;
 pub mod game_settings;
+#[cfg(feature = "network")]
 pub mod http;
 pub mod hwid;
 pub mod launch;
@@ -17,9 +18,11 @@ pub mod mods;
 pub mod music;
 pub mod roster_saves;
 pub mod mover;
+#[cfg(feature = "network")]
 pub mod packs;
 pub mod paths;
 pub mod runner;
+#[cfg(feature = "network")]
 pub mod updater;
 
 use sha2::{Digest, Sha256};

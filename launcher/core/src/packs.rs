@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::http::{self, HttpResult};
+use crate::paths::game_data_dir;
 use crate::{join_rel, sha256_hex};
 
 /// How far a sync's downloads are, in bytes of packs; total 0 while there is nothing to download.
@@ -60,11 +61,6 @@ fn download_pack(server: &str, path: &str, size: u64, progress: &Progress, cance
         cancel,
     );
     (got, pack)
-}
-
-/// Where the installed game keeps its data: `<install>/game/_compiled` and `_mods`.
-pub fn game_data_dir(install: &Path) -> PathBuf {
-    install.join("game")
 }
 
 fn mods_dir(install: &Path) -> PathBuf {

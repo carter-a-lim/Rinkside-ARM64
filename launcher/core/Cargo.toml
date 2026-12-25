@@ -10,8 +10,14 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ureq.workspace = true
+ureq = { workspace = true, optional = true }
 dirs.workspace = true
+
+[features]
+default = ["network"]
+# The community server client (http, packs, updater). The ISO builder does not
+# need it; the launcher, setup and the core tests do.
+network = ["dep:ureq"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Kernel", "Win32_Security", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_System_TpmBaseServices", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Security_Cryptography"] }

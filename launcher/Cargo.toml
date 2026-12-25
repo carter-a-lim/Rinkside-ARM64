@@ -12,7 +12,7 @@ rust-version = "1.92"
 license = "MIT"
 
 [workspace.dependencies]
-rinkside-core = { path = "core" }
+rinkside-core = { path = "core", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

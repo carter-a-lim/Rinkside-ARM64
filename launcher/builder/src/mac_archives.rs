@@ -84,8 +84,17 @@ fn unpack(b: &[u8], out: &mut impl Write, budget: &mut usize) -> io::Result<()> 
     }
     Ok(())
 }
-pub fn extract(game: &Path) -> io::Result<()> {
-    stage(3, "Unpacking NHL archives on Apple Silicon");
+pub fn extract(game: &Path, cancel: Option<&dyn Fn() -> bool>) -> io::Result<()> {
+    let cancelled = || cancel.is_some_and(|check| check());
+    let interrupted = || io::Error::new(io::ErrorKind::Interrupted, "cancelled");
+    stage(
+        3,
+        if cfg!(target_os = "ios") {
+            "Unpacking the game's archives"
+        } else {
+            "Unpacking NHL archives on Apple Silicon"
+        },
+    );
     let root = game.join("_compiled");
     fs::create_dir(&root)?;
     let mut archives = Vec::new();
@@ -108,6 +117,9 @@ pub fn extract(game: &Path) -> io::Result<()> {
     })?;
     let mut done = 0u64;
     for path in &archives {
+        if cancelled() {
+            return Err(interrupted());
+        }
         let input = fs::File::open(path)?;
         // The installer just created this file in an empty destination.
         let b = unsafe { memmap2::Mmap::map(&input)? };
@@ -130,6 +142,9 @@ pub fn extract(game: &Path) -> io::Result<()> {
         }
         let mut high = 0;
         for i in 0..files {
+            if cancelled() {
+                return Err(interrupted());
+            }
             let record = part(&b, names + i * width, width)?;
             let folder = name(part(&b, folders + short(record, 0)? * fw, fw)?)?;
             let file = name(&record[2..])?;

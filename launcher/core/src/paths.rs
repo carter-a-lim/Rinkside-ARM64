@@ -115,6 +115,11 @@ pub fn guest_path(path: &Path) -> String {
     format!("Z:{}", absolute.replace('/', "\\"))
 }
 
+/// Where the installed game keeps its data: `<install>/game/_compiled` and `_mods`.
+pub fn game_data_dir(install: &Path) -> PathBuf {
+    install.join("game")
+}
+
 /// Data files belong in Resources, outside the signed MacOS code directory.
 pub fn payload_dir(bin: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {

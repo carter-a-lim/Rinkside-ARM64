@@ -30,6 +30,7 @@
 #if REX_PLATFORM_IOS
 #include <rex/platform.h>
 #include <rex/settings_registry.h>
+#include "shared/app/ios/install_shell.h"
 #include "shared/app/ios/touch_pad.h"
 #endif
 #include "shared/frontend/favorite_schedule.h"
@@ -457,4 +458,22 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
 
 }  // namespace
 
+#if REX_PLATFORM_IOS
+namespace {
+int RunIosTitleApp(NhlLegacyMetalApp& app, const rex::CLIArgList& args) {
+  // The game data lives in the app container: show the install screen first
+  // when it is missing, then set the Mac launcher's environment defaults and
+  // REX_* settings before the engine starts.
+  if (!nhl::ios::RunInstallShellIfNeeded()) {
+    return 0;
+  }
+  if (app.Init(args) && app.LaunchTitle()) {
+    app.Run();
+  }
+  return app.Shutdown();
+}
+}  // namespace
+REX_TITLE_APP_MAIN(NhlLegacyMetalApp, RunIosTitleApp)
+#else
 REX_TITLE_APP(NhlLegacyMetalApp)
+#endif

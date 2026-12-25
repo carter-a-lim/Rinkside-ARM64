@@ -5,15 +5,7 @@
 //! With arguments: the command line below. With none (double-clicked):
 //! prompts for the dump and the install folder, then installs.
 
-mod errors;
-mod install;
-#[cfg(target_os = "macos")]
-mod mac_archives;
-mod manifest;
-mod progress;
-mod source;
-mod xdvdfs;
-
+use nhl_builder::install;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -150,6 +142,7 @@ fn interactive() -> ExitCode {
         verify_only: false,
         runner: default_runner(),
         proton_dir: rinkside_core::config::Config::load().proton_dir,
+        cancel: None,
     };
     println!();
     let code = run(&opts);
@@ -190,6 +183,7 @@ fn main() -> ExitCode {
         verify_only: args.command.as_deref() == Some("verify"),
         runner: args.runner.unwrap_or_else(default_runner),
         proton_dir: rinkside_core::config::Config::load().proton_dir,
+        cancel: None,
     };
     run(&opts)
 }

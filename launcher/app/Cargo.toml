@@ -16,7 +16,7 @@ name = "rinkside"
 path = "src/main.rs"
 
 [dependencies]
-rinkside-core.workspace = true
+rinkside-core = { workspace = true, features = ["network"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { workspace = true, features = ["protocol-asset"] }

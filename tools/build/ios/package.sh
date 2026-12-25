@@ -12,6 +12,10 @@ contents="$stage/RinkSide.app"
 mkdir -p "$contents"
 cp launcher/ios/Info.plist "$contents/"
 cp "$build/nhllegacy" "$contents/nhllegacy"
+# The installer manifest (pins default.xex and names the port exe); the app
+# shell passes this folder to the static library.
+mkdir -p "$contents/payload"
+cp launcher/macos/payload/manifest.toml "$contents/payload/manifest.toml"
 lipo "$build/nhllegacy" -verify_arch arm64
 # Precompiled metallib store (rinkside_shader_precompile): the iOS runtime has
 # no shader converter, so it opens this read-only from the bundle.
