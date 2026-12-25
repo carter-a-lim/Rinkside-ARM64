@@ -31,16 +31,20 @@
 #include "xxhash.h"
 
 #include <rex/logging/log_category.h>
+#include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "rex/graphics/metal/dxbc_to_dxil_converter.h"
 #include "rex/graphics/metal/metal_pipeline_storage.h"
+#include "rex/graphics/metal/metal_settings.h"
 #include "rex/graphics/metal/metal_shader.h"
 #include "rex/graphics/metal/metal_shader_converter.h"
 
 #include "rinkside_metal_warmup.h"
+
+namespace xenos = rex::xenos;
 
 namespace {
 
@@ -131,10 +135,18 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    // 2. The store the iOS app will open read-only.
+    // 2. The store the iOS app will open read-only. It holds the whole warmup
+    //    set, not one session's cache, so lift the per-title admission ceiling.
+    if (auto cap = rex::graphics::metal::GetMetalSettings()
+                       .metal_pipeline_cache_title_cap_mib.Set(1024u);
+        !cap) {
+      std::fprintf(stderr, "precompile: cannot raise the title cap: %s\n",
+                   cap.error().message.c_str());
+      return 1;
+    }
     MetalPipelineStorage storage;
     const MetalPipelineStorageIdentity identity =
-        rex::graphics::metal::ComputeMetalPipelineStorageIdentity(device, 1, 1);
+        rex::graphics::metal::ComputeMetalPipelineStorageIdentity((__bridge void*)device, 1, 1);
     if (!storage.Open(cache_root, title_id, identity)) {
       std::fprintf(stderr, "precompile: cannot open the store under %s\n",
                    cache_root.string().c_str());
@@ -167,7 +179,7 @@ int main(int argc, char** argv) {
     //    Records are walked in order so FindOrAddFetchPattern assigns the same
     //    pattern indices the iOS replay will.
     size_t translated = 0, stored = 0, failed = 0;
-    std::string ucode_disasm;
+    rex::string::StringBuffer ucode_disasm;
     auto translate = [&](MetalShader::MetalTranslation* translation) {
       if (translation->IsTranslated()) {
         return true;
