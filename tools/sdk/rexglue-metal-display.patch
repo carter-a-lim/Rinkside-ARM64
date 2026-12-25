@@ -11,12 +11,12 @@
  #include <string>
 +#include <string_view>
  #include <vector>
-
+ 
  #include "rex/ui/metal/metal_presenter.h"
 @@ -36,6 +38,21 @@
-
+ 
  namespace {
-
+ 
 +// Presentation options are independent of the guest vblank clock.
 +enum class Upscaling { kSystem, kOff, kBilinear, kMetalFX };
 +
@@ -35,17 +35,27 @@
  // The CAMetalLayer drawable format.
  constexpr MTLPixelFormat kDrawablePixelFormat = MTLPixelFormatBGRA8Unorm;
  // The MetalFX scaler's output format, 10bpc like the Vulkan presenter's
-@@ -203,13 +220,34 @@
+@@ -203,13 +220,44 @@
    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
    // We only render into the drawable and present it (no readback/sampling).
    layer.framebufferOnly = YES;
 +  const char* sync = std::getenv("XE_METAL_DISPLAY_SYNC");
++#if REX_PLATFORM_IOS
++  // CAMetalLayer.displaySyncEnabled is unavailable on iOS; Core Animation
++  // paces presentation.
++  (void)sync;
++  REXLOG_INFO("MetalPresenter: display sync on (iOS), upscaling {}",
++              OutputScaling() == Upscaling::kSystem ? "system" :
++              OutputScaling() == Upscaling::kOff ? "off" :
++              OutputScaling() == Upscaling::kBilinear ? "bilinear" : "metalfx");
++#else
 +  layer.displaySyncEnabled = !sync || *sync != '0';
 +  REXLOG_INFO("MetalPresenter: display sync {}, upscaling {}",
 +              layer.displaySyncEnabled ? "on" : "off",
 +              OutputScaling() == Upscaling::kSystem ? "system" :
 +              OutputScaling() == Upscaling::kOff ? "off" :
 +              OutputScaling() == Upscaling::kBilinear ? "bilinear" : "metalfx");
++#endif
    // Without this, nextDrawable blocks the calling thread until a drawable is free. During startup the window is still
    // completing its fullscreen transition, that transition needs the main thread, and the main thread is the caller -
    // so the block is unbreakable and the window never gets a frame. Timing out returns nil instead, and the paint
@@ -69,13 +79,13 @@
 +                drawable.width, drawable.height, new_surface_width, new_surface_height);
 +  }
 +  layer.drawableSize = drawable;
-
+ 
    {
      std::lock_guard<std::mutex> lock(surface_mutex_);
-@@ -219,8 +257,8 @@
+@@ -219,8 +267,8 @@
      surface_connected_at_ = std::chrono::steady_clock::now();
    }
-
+ 
 -  // CAMetalLayer paces presentation to the display refresh; treat vsync as
 -  // implicitly on so the base class doesn't also try to block for it.
 +  // CAMetalLayer owns display pacing even when sync is disabled. Don't
@@ -83,7 +93,7 @@
    is_vsync_implicit_out = true;
    return SurfacePaintConnectResult::kSuccess;
  }
-@@ -644,13 +682,24 @@
+@@ -644,13 +692,24 @@
      GuestOutputPaintFlow flow = GetGuestOutputPaintFlow(
          guest_output_properties, drawable_width, drawable_height,
          kMaxRenderTargetSize, kMaxRenderTargetSize, guest_output_paint_config);
@@ -99,7 +109,7 @@
 +      }
 +    }
      LogGuestOutputPaintFlowIfChanged(flow);
-
+ 
      void* effect_source = (__bridge void*)guest_output_texture;
      // MetalFX spatial scaling: the flow painted for it is a bilinear stretch
      // to the output size. MetalFX upscales to that size instead, and the

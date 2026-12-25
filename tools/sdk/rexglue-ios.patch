@@ -1166,30 +1166,3 @@ index afb6629..b6fdb49 100644
  else ()
    set(SDL_METAL OFF)
    # Linux picks X11 or Wayland at runtime, so the surface has to come from
-diff --git a/src/ui/metal/metal_presenter.mm b/src/ui/metal/metal_presenter.mm
-index 3a3ca45..7fefe12 100644
---- a/src/ui/metal/metal_presenter.mm
-+++ b/src/ui/metal/metal_presenter.mm
-@@ -220,6 +220,14 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
-   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-   // We only render into the drawable and present it (no readback/sampling).
-   layer.framebufferOnly = YES;
-+#if REX_PLATFORM_IOS
-+  // CAMetalLayer.displaySyncEnabled is unavailable on iOS; Core Animation
-+  // paces presentation.
-+  REXLOG_INFO("MetalPresenter: display sync on (iOS), upscaling {}",
-+              OutputScaling() == Upscaling::kSystem ? "system" :
-+              OutputScaling() == Upscaling::kOff ? "off" :
-+              OutputScaling() == Upscaling::kBilinear ? "bilinear" : "metalfx");
-+#else
-   const char* sync = std::getenv("XE_METAL_DISPLAY_SYNC");
-   layer.displaySyncEnabled = !sync || *sync != '0';
-   REXLOG_INFO("MetalPresenter: display sync {}, upscaling {}",
-@@ -227,6 +235,7 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
-               OutputScaling() == Upscaling::kSystem ? "system" :
-               OutputScaling() == Upscaling::kOff ? "off" :
-               OutputScaling() == Upscaling::kBilinear ? "bilinear" : "metalfx");
-+#endif
-   // Without this, nextDrawable blocks the calling thread until a drawable is free. During startup the window is still
-   // completing its fullscreen transition, that transition needs the main thread, and the main thread is the caller -
-   // so the block is unbreakable and the window never gets a frame. Timing out returns nil instead, and the paint
