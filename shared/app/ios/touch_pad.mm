@@ -140,15 +140,17 @@ void TouchPad::ReadGameState(int64_t now_ms) {
   menu_open_ = !live;
 
   // Scheme byte: 0 = Skill Stick (the default); anything else falls back to
-  // the NHL 94 skin and the panel shows the reminder.
-  const uint32_t settings = REX_LOAD_U32(kSettings);
+  // the NHL 94 skin and the panel shows the reminder. The generated guest
+  // loads read through a local `base` (the virtual membase).
+  uint8_t* base = nhl::netplay::membase;
+  const uint32_t settings = base ? REX_LOAD_U32(kSettings) : 0;
   const uint8_t scheme = settings ? REX_LOAD_U8(settings + kScheme) : 0;
   scheme_skill_stick_ = scheme == 0;
   scheme_ = scheme_skill_stick_ ? nhl::touch::Scheme::SkillStick : nhl::touch::Scheme::Nhl94;
 
   // Puck carrier side: carrier on the user's team -> offense, opponent ->
   // defense; loose puck / stoppage keeps the last state (default offense).
-  if (live && nhl::netplay::membase) {
+  if (live && base) {
     uint32_t user_team = 0xFF;
     for (uint32_t i = 0; i < 40; ++i) {
       const uint32_t player = REX_LOAD_U32(kObjects + 4 * i);

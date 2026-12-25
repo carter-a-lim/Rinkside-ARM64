@@ -348,7 +348,7 @@ void DrawOverlay(CGContextRef ctx, const UiState& ui) {
 }
 
 // ---- settings persistence (UserDefaults) ----
-Settings LoadSettings() {
+Settings LoadTouchSettings() {
   Settings s;
   NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
   if ([d objectForKey:@"rinkside.touch.size"]) s.size_percent = int([d integerForKey:@"rinkside.touch.size"]);
@@ -362,7 +362,7 @@ Settings LoadSettings() {
   return s;
 }
 
-void SaveSettings(const Settings& s) {
+void SaveTouchSettings(const Settings& s) {
   NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
   [d setInteger:s.size_percent forKey:@"rinkside.touch.size"];
   [d setInteger:s.opacity_percent forKey:@"rinkside.touch.opacity"];
@@ -722,7 +722,7 @@ void ReleaseOverlay(int64_t now_ms) { g_recognizer.ReleaseAll(now_ms); }
 void TickOverlay(int fps) {
   @autoreleasepool {
     if (!g_settings_loaded) {
-      g_settings = LoadSettings();
+      g_settings = LoadTouchSettings();
       g_recognizer.SetSettings(g_settings);
       g_settings_loaded = true;
     }
@@ -793,7 +793,7 @@ bool TakeOverlayBackgroundPause() {
 
 Settings OverlaySettings() {
   if (!g_settings_loaded) {
-    g_settings = LoadSettings();
+    g_settings = LoadTouchSettings();
     g_recognizer.SetSettings(g_settings);
     g_settings_loaded = true;
   }
@@ -803,7 +803,7 @@ Settings OverlaySettings() {
 void SetOverlaySettings(const Settings& settings) {
   g_settings = settings;
   g_settings_loaded = true;
-  SaveSettings(settings);
+  SaveTouchSettings(settings);
   g_recognizer.SetSettings(settings);
 }
 
