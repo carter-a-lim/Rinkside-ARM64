@@ -45,6 +45,8 @@ list(APPEND RINKSIDE_CORE_SOURCES
     shared/gameplay/anim_object_guard.cpp
     shared/gameplay/animation_blend.cpp
 
+    shared/input/touch_controls.cpp
+
     shared/media/womens_commentary.cpp
 
     shared/performance/perf_mode.cpp

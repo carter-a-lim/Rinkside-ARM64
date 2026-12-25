@@ -57,10 +57,14 @@ add_custom_command(OUTPUT "${replay_source}"
     VERBATIM)
 
 set(CMAKE_OBJCXX_STANDARD 23)
-set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/community.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/community.mm
+    shared/app/ios/social_ios.mm shared/app/ios/touch_overlay.mm shared/app/ios/touch_pad.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/macos/frame_pacing.cpp
-    shared/app/ios/social_stub.cpp
+    shared/app/ios/social_ios.mm
+    shared/app/ios/touch_overlay.mm
+    shared/app/ios/touch_pad.mm
     shared/app/macos/chat_account.mm
     shared/app/macos/match.cpp
     shared/app/macos/league.cpp

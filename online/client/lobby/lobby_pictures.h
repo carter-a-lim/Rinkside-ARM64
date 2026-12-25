@@ -43,6 +43,8 @@ namespace nhl::lobby_pictures {
 struct MenuField {
   std::string text;
   float x, y, scale, alpha;
+  // The field's box in the menus' 1280x720 space, for direct touch (iOS).
+  float bx = 0, by = 0, bw = 0, bh = 0;
 };
 void CaptureMenu(bool enabled);
 std::vector<MenuField> MenuFrame();
