@@ -1,7 +1,7 @@
 RinkSide for Windows on ARM (ARM64)
 ===================================
 
-This is the native Windows ARM64 build of RinkSide 0.33.16 (NHL Legacy port):
+This is the native Windows ARM64 build of RinkSide 0.36.4 (NHL Legacy port):
 the game executable, the runtime DLL and the launcher are all compiled for
 aarch64-pc-windows-msvc. It is built and tested on a Snapdragon X Elite
 laptop with Adreno X1-85 graphics (Vulkan) running Windows 11 ARM64. Other
@@ -26,8 +26,10 @@ Getting started
    an install folder, then click Install. It takes a few minutes.
    Alternatively, copy payload\nhllegacy.exe and payload\rexruntime.dll into
    an existing install folder (over the x64 nhllegacy.exe / rexruntime.dll).
-4. Play tab -> "Play offline" to play on your own. Play online is not
-   available in this ARM64 build (see below).
+4. Play tab -> "Play offline" to play on your own, or "Play online" to play
+   on the RinkSide server (sign in on the Account tab first). Online play
+   needs this newest release: the server only gives a game ticket to the
+   newest version, so an older ARM64 zip cannot play online.
 
 Updates - important
 -------------------
@@ -41,8 +43,8 @@ must not be used.
 
 Known issues in this build
 --------------------------
-- Online play is off, and any mod you turn on also disables online play
-  (the game's own rule).
+- Online play needs the newest release (0.36.4); any mod you turn on also
+  disables online play (the game's own rule).
 - Some cutscenes show broken character models.
 - The referee sometimes does not come in close enough for the centre dot
   on the faceoff.
