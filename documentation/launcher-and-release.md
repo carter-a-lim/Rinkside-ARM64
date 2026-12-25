@@ -522,21 +522,28 @@ Behaviours by feature:
   replaces the old description text. The art is the CC0 OpenGameArt "8th Gen Console Vector
   Gamepad Collection" by TheHoodieGuy02 (`launcher/app/ui/assets/pad-*.svg`, inlined into
   `launcher/app/ui/pad-art.js` because the window's CSP allows scripts from `self` but not
-  `fetch`; credit in `tools/release/THIRD-PARTY-NOTICES.txt`). Clicking a button on the
-  picture presses it (face buttons, D-pad, sticks, LB/RB — L/R on the Switch art) and the
+  `fetch`; credit in `tools/release/THIRD-PARTY-NOTICES.txt`). The two shoulder buttons are
+  labelled on the art (LB/RB on the Xbox art, L/R on Switch, L1/R1 on PlayStation). Clicking
+  a button on the picture presses it (face buttons, D-pad arms, sticks, bumpers, and the small
+  buttons: View/Menu/Guide/Share on Xbox, Minus/Plus/Capture/Home on Switch, Share/Options/PS
+  on PlayStation) — the pressed button turns the accent red, scales up and glows — and the
   caption under the picture says what it does in the game for the selected layout (e.g.
-  Switch bottom button: `B → Select / Continue`; right: `A → Back / Cancel`). While
-  Settings > Controller is on screen the launcher also polls the connected pad through the
-  WebView's Gamepad API (`navigator.getGamepads()` each animation frame) and lights the
-  buttons pressed on the physical pad the same way, like a controller tester; the caption
-  follows the most recently pressed input and falls back to the clicked button. Standard-mapped
-  pads (Xbox, PlayStation, Switch Pro) use Chromium's standard button order; pads Chromium
-  reports with a raw HID layout (`mapping` empty, e.g. PowerA's Switch pads, vendor `20d6`
-  product `a711`) use the generic HID order (buttons 0..3 = X, A, B, Y = left, bottom, right,
-  top; 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS; axes 0/1 = left stick, 2/5 =
-  right stick, 9 = the D-pad hat). LT/RT light the shoulder and read `LT → trigger` (`ZL`/`ZR`
-  on Switch, `L2`/`R2` on PlayStation); Back/Start have no picture key and only show the
-  caption. Sticks light when deflected past 0.5. **The layout
+  Switch bottom button: `B → Select / Continue`; right: `A → Back / Cancel`; D-pad up:
+  `D-pad up → move / navigate`). While Settings > Controller is on screen the launcher also
+  polls the connected pad through the WebView's Gamepad API (`navigator.getGamepads()` each
+  animation frame) and lights the buttons pressed on the physical pad the same way, like a
+  controller tester; the caption follows the most recently pressed input and falls back to
+  the clicked button. Standard-mapped pads (Xbox, PlayStation, Switch Pro) use Chromium's
+  standard button order (Guide on button 16, Share/Capture on 17); pads Chromium reports with
+  a raw HID layout (`mapping` empty, e.g. PowerA's Switch pads, vendor `20d6` product `a711`)
+  use the generic HID order (buttons 0..3 = X, A, B, Y = left, bottom, right, top; 4=LB,
+  5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS, 12=Guide/Home, 13=Share/Capture; axes 0/1 =
+  left stick, 2/5 = right stick, 9 = the D-pad hat). LT/RT light the shoulder and read
+  `LT → trigger` (`ZL`/`ZR` on Switch, `L2`/`R2` on PlayStation). The D-pad lights the arm
+  that is pressed (both arms on a diagonal) and the caption names the direction (`D-pad
+  up-right → move / navigate`). Sticks light when deflected past 0.5, lean their cap in the
+  pushed direction, show white direction arrows and read `Left stick → up-right (0.72)` with
+  the deflection; clicking a stick or pressing L3/R3 reads `Left stick → move / skate`. **The layout
   only picks the icon set; `pad_remap` is its own setting and no layout writes or clears
   it** (the two are orthogonal). Auto and Custom leave the icons
   to the game's own Sony detection; Xbox, Switch and PlayStation force the game's icon set

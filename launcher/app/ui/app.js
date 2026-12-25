@@ -1240,17 +1240,46 @@
     BACK: "Back button", START: "Start button", DPAD_UP: "D-pad up", DPAD_DOWN: "D-pad down", DPAD_LEFT: "D-pad left", DPAD_RIGHT: "D-pad right",
   };
   const PAD_PARTS = {
-    dpad: "D-pad → move / navigate", ls: "Left stick → move / skate", rs: "Right stick → stickhandle / aim",
+    ls: "Left stick → move / skate", rs: "Right stick → stickhandle / aim",
+  };
+  // The D-pad arms and the small buttons on the art. The small buttons follow the layout:
+  // Back/Start are View/Menu on Xbox, Minus/Plus on Switch and Share/Options on PlayStation;
+  // Guide/Home is the Guide button, Home or PS; Share/Capture is Share or Capture.
+  const PAD_DPAD_DIRS = { "dpad-up": "up", "dpad-down": "down", "dpad-left": "left", "dpad-right": "right" };
+  const PAD_SMALL = {
+    xbox: { back: "view", start: "menu", guide: "guide", share: "share" },
+    switch: { back: "minus", start: "plus", guide: "home", share: "capture" },
+    playstation: { back: "share", start: "options", guide: "ps", share: "share" },
+  };
+  const PAD_SMALL_LABELS = {
+    view: "View", menu: "Menu", guide: "Guide", share: "Share",
+    minus: "Minus", plus: "Plus", home: "Home", capture: "Capture",
+    options: "Options", ps: "PS",
+  };
+  const PAD_SMALL_ACTIONS = { back: "Back button", start: "Start button", guide: "Home / Guide", share: "Screenshot / Capture" };
+  const PAD_SMALL_TEXT = {
+    view: "View → Back button", menu: "Menu → Start button", guide: "Guide → Home / Guide",
+    minus: "Minus → Back button", plus: "Plus → Start button", home: "Home → Home / Guide",
+    capture: "Capture → Screenshot / Capture", options: "Options → Start button", ps: "PS → Home / Guide",
+  };
+  const PAD_STICK_NAMES = { ls: "Left stick", rs: "Right stick" };
+  const PAD_STICK_DIRS = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"];
+  const padStickDir = (x, y) => {
+    const deg = Math.atan2(-y, x) * 180 / Math.PI;
+    return PAD_STICK_DIRS[((Math.round(deg / 45) % 8) + 8) % 8];
   };
   // The controller art (pad-art.js): the CC0 OpenGameArt "8th Gen Console Vector Gamepad
   // Collection" — Xbox One, DualShock 4 and Switch Joy-Con, each with data-key groups for
-  // the face buttons, D-pad, sticks and bumpers. Custom uses the Xbox art with the manual
-  // remap's output drawn in the face buttons.
+  // the face buttons, D-pad arms, sticks, bumpers and small buttons, plus stick direction
+  // arrows. Custom uses the Xbox art with the manual remap's output drawn in the face buttons.
   const PAD_ART_SVGS = window.RS_PAD_ART || {};
   const PAD_ART_COLORS = { A: "#00ff00", B: "#ff0000", X: "#6699ff", Y: "#ffff00" };
   const padPartText = (key, art) => {
-    if (key === "lb") return art === "switch" ? "L → change page" : "LB → change page";
-    if (key === "rb") return art === "switch" ? "R → change page" : "RB → change page";
+    if (key === "lb") return art === "switch" ? "L → change page" : art === "playstation" ? "L1 → change page" : "LB → change page";
+    if (key === "rb") return art === "switch" ? "R → change page" : art === "playstation" ? "R1 → change page" : "RB → change page";
+    if (PAD_DPAD_DIRS[key]) return `D-pad ${PAD_DPAD_DIRS[key]} → move / navigate`;
+    if (key === "share") return art === "playstation" ? "Share → Back button" : "Share → Screenshot / Capture";
+    if (PAD_SMALL_TEXT[key]) return PAD_SMALL_TEXT[key];
     return PAD_PARTS[key] || "";
   };
   const padFaceLabels = (art, map) => art === "custom"
@@ -1267,12 +1296,13 @@
   const padHitLabel = (key, st) => {
     const { art, map } = st;
     if (!PAD_FACE_OUT[key]) {
-      if (key === "dpad") return "D-pad: move / navigate";
+      if (PAD_DPAD_DIRS[key]) return `D-pad ${PAD_DPAD_DIRS[key]}: move / navigate`;
       if (key === "ls") return "Left stick: move / skate";
       if (key === "rs") return "Right stick: stickhandle / aim";
-      if (key === "lb") return art === "switch" ? "L: change page" : "LB: change page";
-      if (key === "rb") return art === "switch" ? "R: change page" : "RB: change page";
-      return key;
+      if (key === "lb") return art === "switch" ? "L: change page" : art === "playstation" ? "L1: change page" : "LB: change page";
+      if (key === "rb") return art === "switch" ? "R: change page" : art === "playstation" ? "R1: change page" : "RB: change page";
+      const small = padPartText(key, art);
+      return small ? small.replace(" → ", ": ") : key;
     }
     const b = padFaceLabels(art, map);
     const out = padFaceOut(key, art, map);
@@ -1346,6 +1376,20 @@
     padArtBox.querySelectorAll("[data-key]").forEach((el) => {
       el.classList.toggle("pressed", el.dataset.key === padPressed || live.has(el.dataset.key));
     });
+    const sticks = {};
+    for (const i of padLive) if (i.stick) sticks[i.stick] = i;
+    padArtBox.querySelectorAll("[data-stick]").forEach((el) => {
+      const s = sticks[el.dataset.stick];
+      const cap = el.querySelector(".pad-stick-cap");
+      if (s && s.dir) {
+        el.dataset.dir = s.dir;
+        const max = Number(el.dataset.stickMax) || 24;
+        if (cap) cap.style.transform = `translate(${(s.x * max).toFixed(1)}px, ${(s.y * max).toFixed(1)}px)`;
+      } else {
+        delete el.dataset.dir;
+        if (cap) cap.style.transform = "";
+      }
+    });
     const liveText = padLive.length ? padLive[padLive.length - 1].text : "";
     const text = padMapListen !== null ? "Press a button on your controller…" : (liveText || padCapText(padPressed));
     if (padCap) {
@@ -1375,14 +1419,21 @@
   // Chromium's Gamepad API: standard-mapped pads (Xbox, PlayStation, Switch Pro) use the
   // standard button order; pads it reports with a raw HID layout (mapping "") use the
   // generic HID gamepad order — the PowerA Switch pads: buttons 0..3 are X, A, B, Y
-  // (left, bottom, right, top), 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS;
-  // axes 0/1 = left stick, 2/5 = right stick (Z/Rz), 9 = the D-pad hat.
+  // (left, bottom, right, top), 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS,
+  // 12=Guide/Home, 13=Share/Capture; axes 0/1 = left stick, 2/5 = right stick (Z/Rz),
+  // 9 = the D-pad hat. Standard pads put Guide on 16 and Share/Capture on 17.
   const PAD_LIVE_DEADZONE = 0.5;
-  const PAD_HAT_NAMES = ["DPAD_UP", "DPAD_UP", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_DOWN", "DPAD_DOWN", "DPAD_LEFT", "DPAD_LEFT"];
-  const padHatName = (hat) => {
+  const PAD_HAT_DIRS = [["up"], ["up", "right"], ["right"], ["down", "right"], ["down"], ["down", "left"], ["left"], ["up", "left"]];
+  const padHatDirs = (hat) => {
     if (typeof hat !== "number" || hat < -1.0001 || hat > 1.0001) return null;
     const raw = Math.round(((hat + 1) / 2) * 7);
-    return PAD_HAT_NAMES[Math.max(0, Math.min(7, raw))];
+    return PAD_HAT_DIRS[Math.max(0, Math.min(7, raw))];
+  };
+  const padDpadText = (dirs) => {
+    const order = ["up", "down", "left", "right"];
+    const sorted = order.filter((d) => dirs.includes(d));
+    const label = sorted.length === 2 ? `${sorted[0]}-${sorted[1]}` : sorted[0];
+    return `D-pad ${label} → move / navigate`;
   };
   const padLiveInputs = (gp) => {
     const { art } = padArtState();
@@ -1400,21 +1451,54 @@
     const trig = art === "switch" ? ["ZL", "ZR"] : art === "playstation" ? ["L2", "R2"] : ["LT", "RT"];
     if (btn(6)) out.push({ id: "lt", key: "lb", name: "LT", text: `${trig[0]} → ${PAD_ACTIONS.LT}` });
     if (btn(7)) out.push({ id: "rt", key: "rb", name: "RT", text: `${trig[1]} → ${PAD_ACTIONS.RT}` });
-    if (btn(8)) out.push({ id: "back", key: null, name: "BACK", text: `Back → ${PAD_ACTIONS.BACK}` });
-    if (btn(9)) out.push({ id: "start", key: null, name: "START", text: `Start → ${PAD_ACTIONS.START}` });
+    const small = PAD_SMALL[art] || PAD_SMALL.xbox;
+    const smallInput = (kind, id, name) => {
+      const key = small[kind];
+      out.push({ id, key, name, text: `${PAD_SMALL_LABELS[key]} → ${PAD_SMALL_ACTIONS[kind]}` });
+    };
+    if (btn(8)) smallInput("back", "back", "BACK");
+    if (btn(9)) smallInput("start", "start", "START");
+    if (btn(std ? 16 : 12)) smallInput("guide", "guide", null);
+    if (btn(std ? 17 : 13)) smallInput("share", "share", null);
     const rx = std ? 2 : (typeof gp.axes[5] === "number" ? 2 : 3);
     const ry = std ? 3 : (typeof gp.axes[5] === "number" ? 5 : 4);
-    const lsMove = Math.abs(axis(0)) > PAD_LIVE_DEADZONE || Math.abs(axis(1)) > PAD_LIVE_DEADZONE;
-    const rsMove = Math.abs(axis(rx)) > PAD_LIVE_DEADZONE || Math.abs(axis(ry)) > PAD_LIVE_DEADZONE;
+    const stick = (id) => {
+      const x = axis(id === "ls" ? 0 : rx), y = axis(id === "ls" ? 1 : ry);
+      if (Math.abs(x) <= PAD_LIVE_DEADZONE && Math.abs(y) <= PAD_LIVE_DEADZONE) return null;
+      const dir = padStickDir(x, y);
+      const mag = Math.min(1, Math.hypot(x, y));
+      return { id, key: id, name: null, stick: id, dir, x, y, text: `${PAD_STICK_NAMES[id]} → ${dir} (${mag.toFixed(2)})` };
+    };
     if (btn(10)) out.push({ id: "l3", key: "ls", name: "L3", text: padCapText("ls") });
     if (btn(11)) out.push({ id: "r3", key: "rs", name: "R3", text: padCapText("rs") });
-    if (lsMove) out.push({ id: "ls", key: "ls", name: null, text: padCapText("ls") });
-    if (rsMove) out.push({ id: "rs", key: "rs", name: null, text: padCapText("rs") });
-    const hat = gp.axes[9];
-    const dpadName = std
-      ? (btn(12) ? "DPAD_UP" : btn(13) ? "DPAD_DOWN" : btn(14) ? "DPAD_LEFT" : btn(15) ? "DPAD_RIGHT" : null)
-      : (typeof hat === "number" ? padHatName(hat) : (btn(12) ? "DPAD_UP" : btn(13) ? "DPAD_DOWN" : btn(14) ? "DPAD_LEFT" : btn(15) ? "DPAD_RIGHT" : null));
-    if (dpadName) out.push({ id: "dpad", key: "dpad", name: dpadName, text: padCapText("dpad") });
+    for (const id of ["ls", "rs"]) {
+      const s = stick(id);
+      if (s) out.push(s);
+    }
+    const dirs = [];
+    if (std) {
+      if (btn(12)) dirs.push("up");
+      if (btn(13)) dirs.push("down");
+      if (btn(14)) dirs.push("left");
+      if (btn(15)) dirs.push("right");
+    } else {
+      const hat = gp.axes[9];
+      if (typeof hat === "number") {
+        const hd = padHatDirs(hat);
+        if (hd) dirs.push(...hd);
+      } else {
+        if (btn(12)) dirs.push("up");
+        if (btn(13)) dirs.push("down");
+        if (btn(14)) dirs.push("left");
+        if (btn(15)) dirs.push("right");
+      }
+    }
+    if (dirs.length) {
+      const text = padDpadText(dirs);
+      for (const dir of dirs) {
+        out.push({ id: `dpad-${dir}`, key: `dpad-${dir}`, name: `DPAD_${dir.toUpperCase()}`, text });
+      }
+    }
     return out;
   };
   const padLivePoll = () => {
