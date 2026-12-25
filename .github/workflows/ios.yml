@@ -233,7 +233,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/ios-arm64
-          key: ios-game-build-${{ steps.xcode.outputs.version }}-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
+          key: ios-game-build-${{ steps.xcode.outputs.version }}-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-game-build-${{ steps.xcode.outputs.version }}-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
       - name: Restore compiled objects
         id: ccache
         uses: actions/cache/restore@v4
@@ -241,6 +242,13 @@ jobs:
           path: ${{ runner.temp }}/ccache-store
           key: ios-ccache-${{ github.run_id }}-game
           restore-keys: ios-ccache-
+      - name: Restore the game's compiled objects
+        id: ccache-game
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache-store
+          key: ios-ccache-game-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-ccache-game-
       - name: Prepare toolchain and private inputs
         env:
           MAC_INPUTS_URL: ${{ secrets.MAC_INPUTS_URL }}
@@ -267,26 +275,26 @@ jobs:
           path: ${{ runner.temp }}/rexglue
           key: ${{ steps.sdk-src.outputs.cache-primary-key }}
       - name: Save the generated sources
-        if: success() && steps.codegen.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.codegen.outputs.cache-hit != 'true' && hashFiles('generated/default/sources.cmake') != '' }}
         uses: actions/cache/save@v4
         with:
           path: generated/default
           key: ${{ steps.codegen.outputs.cache-primary-key }}
       - name: Save the host build
-        if: success() && steps.host-build.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.host-build.outputs.cache-hit != 'true' && hashFiles('out/ios-host/build.ninja') != '' }}
         uses: actions/cache/save@v4
         with:
           path: out/ios-host
           key: ${{ steps.host-build.outputs.cache-primary-key }}
       - name: Save the iOS game build
-        if: success() && steps.game-build.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && hashFiles('out/ios-arm64/build.ninja') != '' }}
         uses: actions/cache/save@v4
         with:
           path: out/ios-arm64
           key: ${{ steps.game-build.outputs.cache-primary-key }}
       - name: Save compiled objects
-        if: success()
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/ccache-store
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          key: ${{ steps.ccache-game.outputs.cache-primary-key }}
