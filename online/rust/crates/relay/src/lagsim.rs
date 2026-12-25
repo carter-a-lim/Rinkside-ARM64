@@ -117,6 +117,10 @@ struct Profile {
     every_s: f64,
     burst_chance: f64,
     burst_length: f64,
+    /// A dead link for a time, as Wi-Fi drops (burst counts packets): mean seconds between cuts,
+    /// mean ms of one.
+    cut_every_s: f64,
+    cut_ms: f64,
     hitch_every_s: f64,
     hitch_ms: i32,
     /// None: both directions. Some(true): only packets to the relay; Some(false): only from it.
@@ -145,6 +149,8 @@ fn parse_one(spec: &str) -> Result<Profile, String> {
         every_s: 0.0,
         burst_chance: 0.0,
         burst_length: 0.0,
+        cut_every_s: 0.0,
+        cut_ms: 0.0,
         hitch_every_s: 0.0,
         hitch_ms: 0,
         incoming: None,
@@ -199,6 +205,11 @@ impl Profile {
                 self.burst_chance = chance(d(c)?)?;
                 self.burst_length = d(l)?.max(1.0);
             }
+            "cut" => {
+                let (e, ms) = pair(value)?;
+                self.cut_every_s = d(e)?;
+                self.cut_ms = d(ms)?;
+            }
             "hitch" => {
                 let (e, ms) = pair(value)?;
                 self.hitch_every_s = d(e)?;
@@ -240,6 +251,8 @@ struct State {
     last_due: [Option<Instant>; 2],
     random: [DotNetRandom; 2],
     burst: [bool; 2],
+    /// The current or next cut, from and to (seconds as `t`).
+    cut: [(f64, f64); 2],
     queue: [Option<Sender<(Instant, Deliver)>>; 2],
 }
 
@@ -254,13 +267,24 @@ impl Link {
             Some(s) => [DotNetRandom::new(s), DotNetRandom::new(s.wrapping_add(1))],
             None => [DotNetRandom::unseeded(), DotNetRandom::unseeded()],
         };
-        let state = State { first_seen: None, last_due: [None; 2], random, burst: [false; 2], queue: [None, None] };
+        let state = State { first_seen: None, last_due: [None; 2], random, burst: [false; 2], cut: [(0.0, 0.0); 2], queue: [None, None] };
         Link { profile, state: Mutex::new(state) }
     }
 
     /// One packet while active: None = dropped, else how long to hold it (ms).
     fn next(&self, s: &mut State, dir: usize, t: f64) -> Option<f64> {
         let p = &self.profile;
+        if p.cut_every_s > 0.0 {
+            while t >= s.cut[dir].1 {
+                let mut wait = |mean: f64| -(1.0 - s.random[dir].sample()).max(1e-9).ln() * mean;
+                let (gap, length) = (wait(p.cut_every_s), wait(p.cut_ms / 1000.0));
+                let from = s.cut[dir].1 + gap;
+                s.cut[dir] = (from, from + length);
+            }
+            if t >= s.cut[dir].0 {
+                return None;
+            }
+        }
         if s.burst[dir] {
             if s.random[dir].sample() < 1.0 / p.burst_length {
                 s.burst[dir] = false;

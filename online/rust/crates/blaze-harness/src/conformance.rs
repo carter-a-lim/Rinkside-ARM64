@@ -341,6 +341,31 @@ pub fn run(exe: &Path, out: &Path, db: bool) -> Json {
             report.check("the guest's next search is taken", r.error == 0, error_name(r.error));
             Ok(())
         }));
+        s.spawn(|| report.section("HUT searches", || {
+            // Mode 6: a match whose guest left before the start, and an open lobby, each with a player waiting.
+            let hut = client::search("6", "hutopen");
+            let mut p = (0..5).map(|i| sign(core, &format!("hutopen_{i}"), 1250 + i)).collect::<Result<Vec<_>, _>>()?;
+            for c in &mut p[..2] {
+                c.call("GameManager.startMatchmaking", &hut).map_err(e)?;
+            }
+            let mut setup = |i: usize, wait| p[i].wait_note("GameManager.NotifyGameSetup", wait, |_| true).map(|n| game_id(&n));
+            let left = setup(0, 20 * S).ok_or("no HUT game")?;
+            setup(1, 20 * S).ok_or("no HUT game for the second player")?;
+            let id = p[1].id;
+            leave(&mut p[1], left, id)?;
+            let r = p[2].call("GameManager.createGame", &client::create_game("6", 2).with("GSET", 15u32)
+                .with("ATTR", client::str_map(&[("OSDK_gameMode", "6"), ("OSDK_rosterVersion", "hutopen")]))).map_err(e)?;
+            let lobby = r.body.int("GID").filter(|_| r.error == 0).ok_or(format!("createGame {}", error_name(r.error)))?;
+            p[3].call("GameManager.startMatchmaking", &hut).map_err(e)?;
+            let mut setup = |i: usize, wait| p[i].wait_note("GameManager.NotifyGameSetup", wait, |_| true).map(|n| game_id(&n));
+            let into = setup(3, 12 * S);
+            report.check("a HUT search is not put into a left match or an open lobby", into.is_none(), format!("{into:?}, open {left} and {lobby}"));
+            p[4].call("GameManager.startMatchmaking", &hut).map_err(e)?;
+            let mut setup = |i: usize, wait| p[i].wait_note("GameManager.NotifyGameSetup", wait, |_| true).map(|n| game_id(&n));
+            let (a, b) = (setup(3, 20 * S), setup(4, 20 * S));
+            report.check("two HUT searches get a game of their own", a.is_some() && a == b && ![left, lobby].contains(&a.unwrap()), format!("{a:?} {b:?}"));
+            Ok(())
+        }));
         s.spawn(|| report.section("dropped guest", || {
             let (mut host, mut guest, gid) = matched(core, "dropped", 1200)?;
             let r = host.call("GameManager.updateMeshConnection", &Struct::new().with("GID", gid).with("TARG", client::structs(vec![

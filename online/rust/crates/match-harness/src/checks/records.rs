@@ -644,7 +644,7 @@ fn online_players(c: &Ctx) -> R {
     // The Blaze server's statuses: only with its key, and they win over "In launcher".
     let report = json!({"players": {"alice": "Queue: Ranked", "Bob": "Playing Versus"}});
     eq!(s.call("POST", "/api/server/presence", Some(&report), None, &[("X-Server-Key", "no")])?.0, 403);
-    eq!(presence(&s, report, None)?, json!({"players": 2, "outdated": [], "chat_muted": [], "banned": []}));
+    eq!(presence(&s, report, None)?, json!({"players": 2, "outdated": [], "chat_muted": [], "banned": [], "boards": {}}));
     eq!(s.get("/api/online")?.1["players"][0]["status"], json!("Queue: Ranked"));
     eq!(statuses(&s)?, json!({"Alice": "Queue: Ranked", "Bob": "Playing Versus"}));
     let tb = s.login("Bob", crate::server::PW)?;
@@ -1127,7 +1127,7 @@ fn routes(c: &Ctx) -> R {
     eq!(s.key_post("/api/server/forfeit", json!({}))?.0, 400);
     eq!(s.key_post("/api/server/club-game", json!({}))?.0, 400);
     eq!(s.key_post("/api/server/presence", json!({}))?.0, 400);
-    eq!(s.key_post("/api/server/presence", json!({"players": {}}))?.1, json!({"players": 0, "outdated": [], "chat_muted": [], "banned": []}));
+    eq!(s.key_post("/api/server/presence", json!({"players": {}}))?.1, json!({"players": 0, "outdated": [], "chat_muted": [], "banned": [], "boards": {}}));
     let r = s.raw("POST", "/api/server/results", &[("X-Server-Key", KEY), ("Content-Type", "application/json")], b"{not json")?;
     eq!(r.status, 400, "{}", r.text());
     eq!(s.get("/api/players")?.1["players"].as_array().map(|a| a.len()), Some(3));

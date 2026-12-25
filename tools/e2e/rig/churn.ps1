@@ -13,11 +13,13 @@
 #   chat <n>                           says a line, which everybody else who plays must get
 #   pause <n>                          START right after the next goal (NHL_TEST_GOALS), and leaves the pause open
 #   break <seconds>                    the next intermission must begin within that long
+#   skip <n>                           the players press A through the next intermission; its screen must be gone from
+#                                      spectator <n> once play goes on
 #   live <seconds>                     play must go on within that long for everybody who plays
 #   watch <n>[, <n>...]                those copies press Spectate at once; each must come level with the match
 #   ask <n>                            Spectate with its game closed (kill <n> before); boot <n> and seen <n>
 #                                      then expect the match on its screen by itself
-#   cameras <n>                        goes through every camera with RB, each photographed; the game must use it
+#   cameras <n>                        goes through every camera with RB, each photographed; the game must use it and draw a match
 #   dropin <n> <seat>                  a spectator opens the chooser (BACK), takes that position and must play
 #   menudrop <n> <seat>                as dropin, by the spectator menu's Drop In row
 #   unwatch <n>                        Stop Spectating in the spectator's menu (START); must be back in the menus
@@ -150,14 +152,19 @@ function ChurnCameras([int]$n) {
     foreach ($k in 1..4) {
         $at = LogSize $n
         Send $n @("RB")
-        ChurnUntil "camera change $k on Player$n" 10 { (LogFrom $n $at) -match "\[observer\] camera: (.+?) is id (\d+), asked (\d+)" }
-        $null = (LogFrom $n $at) -match "\[observer\] camera: (.+?) is id (\d+), asked (\d+)"
-        $name, $id, $asked = $Matches[1], $Matches[2], $Matches[3]
-        if ($id -ne $asked) { throw "Player$n asked for the $name camera ($asked) and the game shows $id" }
-        $until = $clock.Elapsed.TotalSeconds + 2
+        # The last one: a replay or cut-in may show between.
+        $is = "(?s).*\[observer\] camera: ([^\r\n]+?) is id (\d+), asked \2\b"
+        ChurnUntil "camera change $k on Player$n (the id it asked for)" 15 { (LogFrom $n $at) -match $is }
+        $null = (LogFrom $n $at) -match $is
+        $name, $id = $Matches[1], $Matches[2]
+        $at = LogSize $n
+        $until = $clock.Elapsed.TotalSeconds + 3.5
         while ($clock.Elapsed.TotalSeconds -lt $until) { ChurnTick; Start-Sleep -Milliseconds 250 }
         WindowShot $n ("camera_{0}_{1}" -f $k, ($name -replace "\W", ""))
-        Say "Player$n's camera: $name (id $id)"
+        # A camera at a player who is not on the ice draws an empty picture (about 80 draws a frame).
+        $draws = @([regex]::Matches((LogFrom $n $at), "draws/frame=(\d+)") | ForEach-Object { [int]$_.Groups[1].Value })
+        if ($draws.Count -and $draws[-1] -lt 300) { throw "Player$n's $name camera shows nothing ($($draws -join ', ') draws a frame)" }
+        Say "Player$n's camera: $name (id $id, $($draws -join ', ') draws a frame)"
     }
 }
 # Opens the spectator menu and presses the row above Stop Spectating, which must be $row.
@@ -263,6 +270,22 @@ function Churn {
                     ChurnUntil "match on Player$n's screen" 120 { (LogFrom $n $asked[$n]) -match "\[observer\] caught up" }
                 }
                 Say ("watching after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "skip" {
+                $n = [int]$rest; $from = LogSize $n; $screens = "coachFeedback|GameScoutingReportScreen|[pP]auseMenu"
+                $top = { $m = [regex]::Matches((LogFrom $n $from), "Screen Stack = (\S+)"); if ($m.Count) { $m[$m.Count - 1].Groups[1].Value } }
+                ChurnUntil "intermission screen on Player$n" 260 { (& $top) -match $screens }
+                WindowShot $n "skip$($i)_up"
+                $players = @(PlayingNow); $at = 0
+                foreach ($p in $players) { $script:churnHold[$p] = $true }
+                ChurnUntil "end of the intermission on Player$n" 60 {
+                    if ($clock.Elapsed.TotalSeconds -ge $at) { foreach ($p in $players) { Send $p @("A") }; Set-Variable at ($clock.Elapsed.TotalSeconds + 1) -Scope 1 }
+                    (LogFrom $n $from) -match "tapping A[\s\S]*SITCOM 10 -> 1 "
+                }
+                foreach ($p in $players) { $script:churnHold[$p] = $false }
+                Say ("the players were back after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+                try { ChurnUntil "intermission screen closed on Player$n" 6 { (& $top) -notmatch $screens } }
+                finally { WindowShot $n "skip$($i)_play" }
             }
             "ask" {
                 $answer = JoinAs "Player$rest" $game -Watch

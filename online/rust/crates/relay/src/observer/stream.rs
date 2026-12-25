@@ -270,7 +270,6 @@ impl ObserverStream {
                 return None;
             }
         };
-        let _ = listener.set_nonblocking(true);
         let mut rnd = [0u8; 16];
         let _ = getrandom::fill(&mut rnd);
         let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
@@ -510,6 +509,13 @@ impl ObserverStream {
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.set_wake();
+        // The accept thread sleeps until someone connects.
+        if let Ok(mut to) = self.listener.local_addr() {
+            if to.ip().is_unspecified() {
+                to.set_ip(if to.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+            }
+            let _ = TcpStream::connect_timeout(&to, Duration::from_millis(200));
+        }
         if let Some(h) = self.fan_out.lock().unwrap().take() {
             let deadline = Instant::now() + Duration::from_secs(3);
             while !h.is_finished() && Instant::now() < deadline {
@@ -527,11 +533,11 @@ impl ObserverStream {
         crate::log!(Level::Info, "Observers: listening on TCP {}", self.listener.local_addr().map(|a| a.to_string()).unwrap_or_default());
         while !self.closing.load(Ordering::SeqCst) {
             match self.listener.accept() {
+                Ok(_) if self.closing.load(Ordering::SeqCst) => return,
                 Ok((tcp, peer)) => {
                     let me = self.clone();
                     thread::spawn(move || me.serve(tcp, peer.ip().to_canonical()));
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }

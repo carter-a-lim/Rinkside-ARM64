@@ -1,7 +1,8 @@
 //! TelemetrySink.cs and TelemetryUploader.cs: NDJSON lines for the match server's
-//! /api/server/telemetry. Off unless the test-only NHL_DEDICATED_TELEMETRY_URL turns it on (a
-//! relay process has nobody else to send them; under Blaze the forwarder did). Never blocks, never
-//! grows past MAX_QUEUED; when the match server can't be reached what was queued is dropped.
+//! /api/server/telemetry. Off unless Blaze's provider asks for them on stdout
+//! (NHL_DEDICATED_TELEMETRY_STDOUT, `Piped`: Blaze posts them with its own, so a relay never holds
+//! the match server's key) or the test-only NHL_DEDICATED_TELEMETRY_URL posts them from here. Never
+//! blocks, never grows past MAX_QUEUED; when the match server can't be reached what was queued is dropped.
 
 use crate::json;
 use crate::log::Level;
@@ -89,6 +90,46 @@ fn drop_queued() {
     let mut q = LINES.lock().unwrap();
     DROPPED.fetch_add(q.len() as i64, Ordering::Relaxed);
     q.clear();
+}
+
+/// The lines for the parent process, handed to `emit` on a thread of their own: a parent that stops
+/// reading stalls this thread, never a round.
+pub struct Piped {
+    thread: thread::JoinHandle<()>,
+    end: std::sync::Arc<AtomicBool>,
+}
+
+impl Piped {
+    pub fn start(emit: fn(&str)) -> Piped {
+        ENABLED.store(true, Ordering::SeqCst);
+        let end = std::sync::Arc::new(AtomicBool::new(false));
+        let e = end.clone();
+        let thread = thread::Builder::new().name("Telemetry".into()).spawn(move || loop {
+            let last = e.load(Ordering::SeqCst);
+            while let Some(line) = { let l = LINES.lock().unwrap().pop_front(); l } {
+                emit(&line);
+            }
+            if last {
+                return;
+            }
+            let mut woken = WAKE.0.lock().unwrap();
+            if !*woken {
+                woken = WAKE.1.wait_timeout(woken, Duration::from_secs(5)).unwrap().0;
+            }
+            *woken = false;
+        }).unwrap();
+        Piped { thread, end }
+    }
+
+    /// Hands over what is queued, then ends; waits at most 200 ms (the node allows 2 s for an exit).
+    pub fn end(self) {
+        self.end.store(true, Ordering::SeqCst);
+        wake_sender();
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        while !self.thread.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 pub struct Uploader {

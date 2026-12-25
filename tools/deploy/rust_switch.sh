@@ -6,7 +6,7 @@
 #   nhl-rust status                     what each service runs now
 #   nhl-rust check                      the Rust Blaze reads each slot's config (--check-config; nothing starts)
 #   nhl-rust on blaze | off blaze       nhl-blaze-deploy of nhl-server-rust.tar.gz | nhl-blaze-deploy --rollback
-#   nhl-rust on|off match|bot           a systemd drop-in running rinkside-match / rinkside-bot with the unit's
+#   nhl-rust on|off match|bot|issues    a systemd drop-in running rinkside-match / rinkside-bot with the unit's
 #                                       own arguments, then a restart (none ends a match); back to Python by
 #                                       itself when the Rust one does not stay up
 #   nhl-rust on|off tunnel --now        the same for nhl-tunnel: its restart drops matches in progress
@@ -22,8 +22,9 @@ unit() {
   case "$1" in
     match) echo nhl-match ;;
     bot) echo nhl-bot ;;
+    issues) echo nhl-issues ;;   # rinkside-bot --issues-only
     tunnel) echo nhl-tunnel ;;
-    *) echo "unknown service: $1 (blaze, match, bot, tunnel)" >&2; exit 2 ;;
+    *) echo "unknown service: $1 (blaze, match, bot, issues, tunnel)" >&2; exit 2 ;;
   esac
 }
 dropin() { echo "$systemd/$(unit "$1").service.d/rust.conf"; }
@@ -44,7 +45,7 @@ cmd="${1:-}"
 svc="${2:-}"
 case "$cmd" in
   status)
-    for s in match bot tunnel; do
+    for s in match bot issues tunnel; do
       if [ -f "$(dropin "$s")" ]; then impl=rust; else impl=python; fi
       echo "$(unit "$s"): $impl, $(systemctl is-active "$(unit "$s")" || true)"
     done
@@ -69,7 +70,7 @@ case "$cmd" in
     f="$(dropin "$svc")"
     tunnel_guard "$svc" "${3:-}"
     case "$svc" in
-      bot) py=discordbot.py; rs=rinkside-bot ;;
+      bot|issues) py=discordbot.py; rs=rinkside-bot ;;
       *) py=matchserver.py; rs=rinkside-match ;;
     esac
     [ -x "$here/$rs" ] || { echo "no $here/$rs: copy it there first"; exit 1; }

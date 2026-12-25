@@ -222,10 +222,12 @@ Environment variables read by `Dedicated` (all test/ops knobs; none required):
 | `NHL_DEDICATED_TICKCLOCK` | `1` uses `TickClock` |
 | `NHL_DEDICATED_LOBBY_GROUP` | C# relay only: bytes of a full lobby fragment; enables `LobbyFragmentGrouper` and sizes `LobbyAssembler`. The Rust relay (`rinkside-relay`, prod) ignores it and always groups by each fragment's size header (below) |
 | `NHL_DEDICATED_LAG` | `LagSim` profiles (test only; also enables `INPUTDUMP` debug lines) |
-| `NHL_DEDICATED_DUPLICATE` | `1` every connection always gets every packet twice (`ReliableConnection`) |
+| `NHL_DEDICATED_DUPLICATE` | Rust relay: unset, every round and sync brings a copy of the packet before it unless that is acknowledged already (below); `1` every packet does; `0` only for a while after a resend |
+| `NHL_DEDICATED_LOSSY_COPIES` | Rust relay: how many of the packets before each one go out again with it, for 30 s after a player asked for a resend (default 4; `1` as other players). A dropout of up to about 4 ticks is then repaired by the first packet after it, not a round trip later: 14 freezes and 2.1 s frozen against 16 and 2.7 s in 40 s of play at 60 ms with a 70 ms dropout every 1.5 s (`loss` check, 2026-12-24). An overdue acknowledgement alone does not count: far, clean players have those |
 | `NHL_DEDICATED_RTT_RESEND` | `1` resend timers follow the measured RTT |
 | `NHL_DEDICATED_TICKLOG`, `_TICKLOG_SAMPLE`, `_TICKLOG_DAYS` | tick log (below) |
 | `NHL_DEDICATED_OBSERVER_KEY`, `_OBSERVER_MAX` | observer stream (below) |
+| `NHL_DEDICATED_TELEMETRY_STDOUT` | `1` (set by Blaze's in-process provider when its telemetry is on; Rust relay): telemetry lines go to stdout as `{"ev":"telemetry","line":"..."}` |
 | `NHL_DEDICATED_TELEMETRY_URL`, `_TELEMETRY_KEY` | test only, managed mode: post telemetry there (see Managed.cs below) |
 
 ### Player.cs and Roster.cs
@@ -306,6 +308,18 @@ sends a Sync sub-packet carrying the echo and local timestamp; `OnSyncReceived` 
 `Retransmits`, `Redundant`, `IncomingAccepted/Old/Ahead`, ...) feed NETSTATS and telemetry.
 Outgoing packets pass `LagSim` when enabled.
 
+Copies of rounds (Rust relay, 2026-12-24): the game takes packets in order, so one lost round froze the picture for a
+round trip and more. Each round now brings a copy of the one before it. Harness check `loss`, 40 s, 2% lost:
+freezes over 80 ms 6 before, 0 with it (60 ms round trip, 434 ms frozen before); 8 before, 0 with it (180 ms, 1,664 ms
+frozen before). A burst that takes the round and its copy still needs a resend: about 9 freezes, 265 ms at worst, no better
+than before. `NHL_DEDICATED_RTT_RESEND=1` made no difference in the same runs and stays off. Cost: about twice the
+packets to players away from the server (rounds are 20-70 bytes in small matches).
+
+Receive buffers: the relay asks for 1 MB and the tunnel for 4 MB (the default is 208 KB; production had dropped 59,058
+datagrams on full buffers by 2026-12-24, `nstat -az UdpRcvbufErrors`). Linux gives at most `net.core.rmem_max`, so the
+server needs a higher limit: production has 7500000 (and `rmem_default` 1048576, which also covers relays that ask for
+nothing) in `/etc/sysctl.d/90-rinkside-net.conf` since 2026-12-24.
+
 `LobbyFragmentGrouper<T>` (`NHL_DEDICATED_LOBBY_GROUP=<bytes>`): the game reassembles lobby messages in
 arrival order with no sender field, so two senders' fragments must not interleave. While one sender's message
 is open (a fragment as long as a full fragment keeps it open), other senders' fragments are held; held ones
@@ -334,6 +348,7 @@ Relay harness check `lobby-messages`.
 trouble on both receive (`Dedicated.ReceiveLoop`) and send (`ReliableConnection.SendRaw`). Spec:
 `<ip>[:port]` then settings, `;` separates profiles; positional `delay,jitter[,loss[,start[,length[,every]]]]`
 and/or named `delay= jitter= loss= start= length= every= burst=<chance>:<mean packets> hitch=<every s>:<ms>
+cut=<mean s between>:<mean ms>` (Rust relay only: a dead link for a time, as Wi-Fi drops; `burst` counts packets instead) `
 seed= dir=up|down|both`. `up` is packets to the relay. Jitter is queue-like (no reordering). First matching
 profile wins; seeded runs are reproducible. A bad spec logs `LAGSIM spec ... not understood` and disables it.
 `LagProfile` is dependency-free so `tools/tests/test_lag_profile.ps1` compiles it alone. Never set in production.
@@ -343,8 +358,10 @@ profile wins; seeded runs are reproducible. A bad spec logs `LAGSIM spec ... not
 - `TelemetrySink` (static): queue of NDJSON lines for the match server's `/api/server/telemetry`
   (`MaxQueued` 20000, `MaxBatchBytes` 256 KiB). `Enabled` is false until a forwarder turns it on, so a relay
   run on its own produces no telemetry; in the Blaze process `online/blazeserver/TelemetryForwarder.cs` enables
-  it and drains it every 10 s. A managed (child process) relay never enables it (inferred from `Managed.cs`:
-  nothing sets `Enabled`). Line format `TelemetrySink.Line`: `{v:1, src, game, ts(ms), kind, ...}`; null fields
+  it and drains it every 10 s. The Rust relay is always a child process: with `NHL_DEDICATED_TELEMETRY_STDOUT=1` it
+  hands its lines to the node code in Blaze on stdout (`sink.rs`, `Piped`, a thread of its own), and Blaze posts them
+  with its own, so a relay never holds the match server's key. Without it (a remote node) they are not made; production
+  recorded no `player` or `ticks` lines from 2026-12-03 until this was added. Line format `TelemetrySink.Line`: `{v:1, src, game, ts(ms), kind, ...}`; null fields
   are omitted. Slots only; never an address or name.
 - `TelemetryUploader`: posts batches (`X-Server-Key` header, `application/x-ndjson`) every 10 s or on
   `TelemetrySink.Wake`; on any failure it drops the queue (counted) so nothing piles up.

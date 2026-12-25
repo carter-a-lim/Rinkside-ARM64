@@ -234,7 +234,7 @@ Path order below follows `_dispatch`. Prefix match rules are noted; first match 
 | GET | `/player/<name>` | none | the website page with that player's link-preview meta tags (`_player_page`); 404 status if unknown |
 | GET | `/og/player/<name>.png` | none | 1200x630 share picture (`PlayerCards.png`); 404 without Pillow; at most 2 drawn at once, 503 when a draw waits over 10 s |
 | GET | `/rosters/latest.json` | none | `{"name","sha256","size"}` of the `--rosters` pack (name read from `NHLRPAK1` header); hashed once per pack (cached by mtime and size) |
-| GET | `/rosters/latest.nhlpack` | none | the roster pack bytes |
+| GET | `/rosters/latest.nhlpack` | none | the roster pack bytes (Rust: read from disk 64 KB at a time while sending, never held in memory) |
 | any | `/api/admin/...` | admin | only when admin dashboard exists; `AdminDashboard.route` (below); `GET ips/<name>` = `Accounts.ip_report` |
 | GET | `/admin` | none (page itself calls admin API) | `web/admin.html` |
 | GET | any non-`/api/` path | none | static file from `web/` (`index.html` for `/`) |
@@ -423,7 +423,8 @@ Standalone Discord bot (also imported by `matchserver.py`). Discord POSTs each s
 Run standalone (service `nhl-bot`): `python3 discordbot.py --match-server http://127.0.0.1:8470 --db matchserver.db --port 8475 --public-url <site> --discord-client-id <id> --discord-bot-token-file <file>`. `RemoteBotData` reads the match server's public API (2.5 s timeout) and opens the DB read-only for `name_for_discord`. `LocalBotData` (in `matchserver.py`) is the in-process variant.
 
 ### Report channels to GitHub issues (`IssueBot`)
-In production it runs as its own service, `nhl-issues` (`discordbot.py --issues-only`: no slash commands, no HTTP port), because `nhl-bot` runs the Rust port `rinkside-bot` (drop-in `nhl-bot.service.d/rust.conf`), which has no issue bot. Logs: `journalctl -u nhl-issues -f`.
+In production it runs as its own service, `nhl-issues` (`--issues-only`: no slash commands, no HTTP port), apart from `nhl-bot`. Logs: `journalctl -u nhl-issues -f`.
+Two implementations with the same flags, state file, issue text and log lines: `discordbot.py` (what the unit runs) and the Rust `rinkside-bot` (`online/rust/crates/matchserver/src/issuebot.rs`), which `nhl-rust on issues` puts in with a drop-in and `nhl-rust off issues` takes out ([rust-switch.md](rust-switch.md)). Either reads on from the other's `issuebot.json`. A change to one goes into the other too, and the rig's `--compare` checks it.
 With `--issue-channels bug=<channel id>,suggestion=<channel id>` (or `mixed=<channel id>` for one channel with both: each message is sorted by the model's `kind`, else by `guess_kind`, a problem word such as crash/stuck/doesn't makes it a bug, a wish word such as add/would be nice a suggestion; production uses `mixed=` on #bugs-and-suggestions) and `--github-token-file` (a token with Issues read/write on `--github-repo`, default `rinkside15/Rinkside`), a thread polls those Discord channels every `--issue-interval` s (60) over the REST API with the bot token (no gateway connection) and files reports as issues labelled `bug` or `enhancement` plus `discord` (made on start). Discord side: the application needs the **Message Content** intent (developer portal, Bot) and View Channel + Read Message History in both channels; without the intent messages come back empty and the bot logs a warning and files nothing.
 
 What a message becomes (`IssueBot.handle`), in order:
@@ -437,11 +438,22 @@ What a message becomes (`IssueBot.handle`), in order:
 
 **OpenAI judging** (`OpenAIJudge`, optional): with `--openai-key-file`, the last two steps are decided by `--openai-model` (default `gpt-5.4-nano`, `reasoning_effort: none`, strict JSON schema `OpenAIJudge.SCHEMA` so `kind` is never left out, max 80 output tokens; a question asking for something the game lacks counts as a suggestion): is it a report, which listed issue is the same problem, and a clean title. It sees only messages that passed the chatter filter and no reply/follow-up rule took, with the `AI_CANDIDATES` 8 best word-matching open issues of that kind (`AI_SNIPPET` 240 chars each) and how many files are attached; about 230 tokens a call. At most `--openai-daily` (200) calls a UTC day, counted in the state file (`ai`: day, calls, tokens); past that, or on any OpenAI error or a made-up issue number, word similarity decides. Its comments say "the same bug (<model>)".
 
-Text is made safe for GitHub (`_gh_safe`: `@name` and `#123` get a zero-width space, so no one is pinged and no issue linked). Edits and deletions in Discord are not followed. Closed issues are never matched, so a report of a fixed bug opens a new issue.
+Text is made safe for GitHub (`_gh_safe`: `@name`, `#123`, `GH-123`, HTML entities and `github.com` addresses get a zero-width space, so no one is pinged and no issue linked). A ticket's version and platform come from the client, so only `[0-9A-Za-z.+-]{1,32}` and `windows`/`linux`/`macos` are shown, else `?` (`_release`). A redirect to another scheme, host or port gets no token, and one from https to http is not followed (`_Redirects`). Edits and deletions in Discord are not followed. Closed issues are never matched, so a report of a fixed bug opens a new issue.
 
 State in `--issue-state` (production `/opt/nhl/match/issuebot.json`): each channel's last message read, message -> issue (newest 4000 kept), words added by comments, per-message retry counts. Saved after every GitHub change, so a restart neither refiles nor forgets. First start (no state) begins at the newest message; `--issue-backfill N` also files each channel's last N (max 100). A GitHub error leaves the channel at that message for the next round (in order); after `TRY_LIMIT` 3 tries the message is skipped. 429s (Discord or GitHub) are waited out. `--issue-dry-run` logs what it would do and writes nothing (handy with `--issue-backfill` to see how real messages would group).
 
-E2E rig: `py online/matchserver/issuebot_rig.py` runs the real `discordbot.py` against stand-in Discord and GitHub APIs (`--discord-api`, `--github-api`): first start, follow-up, reply, similar report, a different crash kept apart, chatter/bot/empty ignored, suggestion vs bug, a GitHub 500 retried, a Discord 429, ping escaping, restart. Writes `out/issuebot-rig/report.md` (every issue and comment, then the checks) and `result.json`. By default its OpenAI calls go to a stand-in that fails (checks the fallback); `--openai-key-file <file> --out out/issuebot-rig-live` runs the same checks with the real model (~9 calls, ~2,100 tokens).
+E2E rig: `py online/matchserver/issuebot_rig.py` runs the real bot against stand-in Discord, GitHub and OpenAI APIs (`--discord-api`, `--github-api`, `--openai-api`), about 30 s, four scenarios side by side (`--only`):
+- `reports`: first start, follow-up, reply, similar report, a different crash kept apart, chatter/bot/empty ignored, suggestion vs bug, a GitHub 500 retried, a Discord 429, ping escaping, restart; OpenAI is down, so word similarity decides.
+- `odd`: a full state file, 130 open issues, equal scores, text in many scripts and separators, 320 seeded random messages, 620 of chatter at once, failing APIs (refused, rate limited, dropped, redirected, empty or broken answers), and text or tickets that try to ping, link or mark up.
+- `judge`: every kind of answer a model can give, then the daily limit.
+- `start`: flags, exit codes, backfill, dry run, the bot beside the slash commands.
+
+It writes `<out>/report.md` (every issue and comment, then the checks) and `result.json`. `--bot <exe>` runs `rinkside-bot` instead of `discordbot.py`, `--then python|<exe>` swaps the bot at the restart, and `--compare <an earlier --out>` needs all it did to be identical (POST bodies, state file, request headers, log lines, exit codes; `compare.txt`). Checking the Rust port:
+
+    py -3.12 online/matchserver/issuebot_rig.py --out out/issuebot-rig/python
+    py -3.12 online/matchserver/issuebot_rig.py --out out/issuebot-rig/rust --compare out/issuebot-rig/python --bot <rinkside-bot exe>
+
+Use Python 3.12 or later for that, as production does: its `sum()` rounds differently from 3.11's, which picks another of two issues with the same words. `--openai-key-file <file> --out out/issuebot-rig-live` runs `reports` with the real model (~9 calls, ~2,100 tokens).
 
 ## web/ files
 Static files served by `Handler._static` (path traversal blocked by checking `WEB_ROOT`). No build step.
@@ -504,8 +516,8 @@ seam contracts and its HTTP differences (keep-alive, HTTP/1.1 answers): the crat
   - the admin dashboard: `AdminList`, the online sampler and every `/api/admin/` route
   - Discord sign-in with the confirm step, the picture refresh, and the bot in-process
   - the share cards (PNG drawn with tiny-skia and ab_glyph, not Pillow) and the player page's og:image tags
-  - `discordbot.py` as the second binary `rinkside-bot`, with its flags: the `nhl-bot` unit only swaps the
-    executable
+  - `discordbot.py` as the second binary `rinkside-bot`, with its flags: the `nhl-bot` and `nhl-issues` units
+    only swap the executable
 - Deviations (the README's "Discord, admin and share cards"): the in-process bot's `/status` works
   (Python's always says "Status unavailable": `LocalBotData` has no `status()`); cards match Python's
   layout, not its bytes; a Discord picture must be a PNG.

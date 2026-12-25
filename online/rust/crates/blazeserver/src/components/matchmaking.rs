@@ -201,7 +201,7 @@ pub async fn run(srv: Arc<Server>) {
     }
 }
 
-/// A search first fills an open lobby of its mode.
+/// A search first fills an open lobby of its mode (club and HUT searches never do, `open_for`).
 fn join_open_games(srv: &Arc<Server>, gm: &mut Gm) {
     let mut reserved: HashMap<u64, usize> = HashMap::new();
     let mut i = 0;
@@ -224,8 +224,10 @@ fn open_for(srv: &Server, gm: &Gm, g: &Game, q: &Queued, reserved: &HashMap<u64,
     if d.game_settings.0 & GameSettings::OpenToMatchmaking.0 == 0 || !lobby(d.game_state) || outdated_member(srv, g).is_some() {
         return false;
     }
-    // A club game is its two clubs' lobbies, never open to a third.
-    if rule(&q.req, "OSDK_gameMode") == "5" || g.member_by_id(q.player.id()).is_some() {
+    // A club game is its two clubs' lobbies, never open to a third. The copies of a HUT game (6) trade their
+    // teams only when a search made it: put into any other, a searcher gets "An error has occurred
+    // transferring your Hockey Ultimate Team info to your opponent" (37 of 37 on production).
+    if matches!(rule(&q.req, "OSDK_gameMode").as_str(), "5" | "6") || g.member_by_id(q.player.id()).is_some() {
         return false;
     }
     // A Versus lobby whose opponent left team select may have nobody at the controller.

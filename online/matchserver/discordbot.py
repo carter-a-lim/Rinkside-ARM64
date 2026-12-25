@@ -30,6 +30,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("discordbot")
 
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """urllib sends every header on to wherever a redirect points: the token stays with the
+    address (scheme, host, port) it was meant for, and https never becomes http."""
+
+    @staticmethod
+    def _origin(url: str) -> tuple:
+        u = urllib.parse.urlsplit(url)
+        return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        was, to = self._origin(req.full_url), self._origin(newurl)
+        if was[0] == "https" and to[0] != "https":
+            return None  # not followed: the 3xx is the answer, an error
+        if new is not None and was != to:
+            new.remove_header("Authorization")
+        return new
+
+
+_open = urllib.request.build_opener(_Redirects).open  # for every request that carries a token
+
 PLACEMENT_GAMES = 5  # the match server's; it sends its own with the leaderboard and profiles
 UNRANKED = "Unranked"
 
@@ -173,7 +195,7 @@ class DiscordBot:
                                      data=json.dumps(body).encode() if body is not None else None, headers={
             "Authorization": f"Bot {self.token}", "Content-Type": "application/json",
             "User-Agent": "DiscordBot (https://zamboni.gg/rinkside, 1)"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _open(req, timeout=10) as r:
             return json.loads(r.read() or b"null")
 
     def setup(self) -> None:
@@ -612,13 +634,28 @@ def similarity(a: dict, b: dict, df: dict, n: int) -> float:
 
 
 def _gh_safe(text: str) -> str:
-    """Discord text as GitHub markdown that pings no one and links no issue."""
+    """Discord text as GitHub markdown that pings no one and links no issue: a zero-width space
+    breaks HTML entities (&#64; is an @), GH-123, github.com addresses (an issue's, pull request's
+    or commit's would show up there), @name and #123. A backslash before - or . doesn't help."""
+    text = re.sub(r"&(?=#|[A-Za-z][A-Za-z0-9]*;)", "&\u200b", text)
+    text = re.sub(r"([Gg][Hh]\\*-)(?=[0-9])", "\\1\u200b", text)
+    text = re.sub(r"([Gg][Ii][Tt][Hh][Uu][Bb])(?=\\*\.[Cc][Oo][Mm])", "\\1\u200b", text)
     text = re.sub(r"@(?=\w)", "@​", text)
     return re.sub(r"#(?=\d)", "#​", text)
 
 
 def _quote(text: str) -> str:
     return "\n".join("> " + line for line in text.splitlines()) or "> (no text)"
+
+
+PLATFORMS = ("windows", "linux", "macos")  # what the launcher sends (rinkside_core::PLATFORM)
+
+
+def _release(version, platform) -> str:
+    """A game ticket's release and platform. The match server keeps whatever a client sent, so
+    anything that isn't a version or a known platform is a ?."""
+    version = version if isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", version) else "?"
+    return f"release {version} on {platform if platform in PLATFORMS else '?'}"
 
 
 class RateLimited(Exception):
@@ -675,7 +712,7 @@ class OpenAIJudge:
         req = urllib.request.Request(self.api + "/chat/completions", data=json.dumps(body).encode(), method="POST",
                                      headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with _open(req, timeout=20) as r:
                 out = json.loads(r.read())
             use["tokens"] += int((out.get("usage") or {}).get("total_tokens") or 0)
             ans = json.loads(out["choices"][0]["message"]["content"])
@@ -764,7 +801,7 @@ class IssueBot:
             **headers, "Content-Type": "application/json", "User-Agent": "DiscordBot (https://zamboni.gg/rinkside, 1)"},
             data=json.dumps(body).encode() if body is not None else None)
         try:
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with _open(req, timeout=15) as r:
                 return json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
             raw = e.read()
@@ -919,7 +956,7 @@ class IssueBot:
         if r.get("version") or r.get("platform"):
             seen = (f", ticket until {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(r['ticket_expires']))}"
                     if r.get("ticket_expires") else "")
-            lines.append(f"- Last game: release {r.get('version') or '?'} on {r.get('platform') or '?'}{seen}")
+            lines.append(f"- Last game: {_release(r.get('version'), r.get('platform'))}{seen}")
         if r.get("logs"):
             lines.append("- Their uploaded logs (match server `reports/`): " + ", ".join(f"`{x}`" for x in r["logs"]))
         else:

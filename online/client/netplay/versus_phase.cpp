@@ -1,4 +1,4 @@
-// Versus/HUT on the relay: own inputs sent in step with the relay's tick (on by default,
+// Versus/HUT and team matches on the relay: own inputs sent in step with the relay's tick (on by default,
 // NHL_VERSUS_PHASE=0 off; documentation/online/client-online.md).
 //
 // The relay uses one input per player on each 33.33 ms tick. The game sends one every 34 ms, so
@@ -60,7 +60,7 @@ constexpr int kWindow = 4;                 // rounds the backlog test looks at
 constexpr int kFloorWindows = 8;           // windows the floor test looks at (1 s)
 
 struct State {
-  bool started = false, searching = true;
+  bool started = false, searching = true, team = false;
   double due = 0, lead = 0;
   double edge[64] = {};      // by own-send ring entry
   double last_shift = -1e9;  // misses close together are one event
@@ -159,6 +159,8 @@ bool On() {
 
 bool Active() { return On() && g.started; }
 
+bool Team() { return g.started && g.team; }
+
 double NowMs() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -181,6 +183,11 @@ void OnSend(uint32_t entry, bool paced) {
   g.due += kPeriod;
 }
 
+void OnTeamSend(uint32_t entry, bool paced) {
+  g.team = true;
+  OnSend(entry, paced);
+}
+
 void OnRound(uint32_t consumed, int entry) {
   const double now = NowMs();
   ++g.rounds;
@@ -200,9 +207,9 @@ void OnRound(uint32_t consumed, int entry) {
     Miss(now);
   }
   if (g.rounds % 900 == 0) {
-    REXLOG_INFO("[versus-phase] {}{} rounds: input used {:.1f} ms after its send (best {:.1f}), {} missed ticks, "
+    REXLOG_INFO("[versus-phase] {}{}{} rounds: input used {:.1f} ms after its send (best {:.1f}), {} missed ticks, "
                 "{} sends left out, lead {:.1f} ms{}, searches {}",
-                On() ? "" : "off: ", g.rounds, g.age_n ? g.age_sum / g.age_n : 0.0, g.reference, g.misses, g.skips, g.lead,
+                On() ? "" : "off: ", g.team ? "team, " : "", g.rounds, g.age_n ? g.age_sum / g.age_n : 0.0, g.reference, g.misses, g.skips, g.lead,
                 g.searching ? " (searching)" : "", g.searches);
     g.age_sum = 0;
     g.age_n = 0;

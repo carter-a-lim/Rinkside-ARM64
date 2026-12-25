@@ -331,6 +331,9 @@ impl UdpTunnel {
     /// Binds the UDP port (at startup, as Python). `pool`: lookups on threads (--role tunnel).
     pub fn bind(host: &str, port: u16, presence: Arc<Presence>, pool: bool) -> std::io::Result<Arc<UdpTunnel>> {
         let sock = UdpSocket::bind((host, port))?;
+        // Every tunneled game shares this socket: room for what arrives while the process waits
+        // for the CPU (the default is 208 KB; Linux gives at most net.core.rmem_max).
+        let _ = socket2::SockRef::from(&sock).set_recv_buffer_size(4 << 20);
         let port = sock.local_addr()?.port();
         let (later, later_rx) = if pool {
             let (tx, rx) = channel();

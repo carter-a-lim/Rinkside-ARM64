@@ -1,12 +1,13 @@
 //! What the handler serves from disk or writes to it: the website (`_static`, ETag/304), the
 //! player page with its link-preview tags (`_player_page`), the roster pack (`_rosters`,
 //! `_rosters_info`) and the uploaded game logs and sync traces (`_report`, `_desync_trace`).
-//! Files are kept in memory and read again when their mtime or size changes.
+//! Files are kept in memory and read again when their mtime or size changes; the roster pack
+//! (over 40 MB) is not: it goes out from disk.
 
 use crate::cards::{PlayerCards, CARD_RANKS};
 use crate::error::{Error, Result};
 use crate::handler::App;
-use crate::http::Resp;
+use crate::http::{Body, Resp};
 use crate::py;
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -19,15 +20,19 @@ pub const MAX_REPORT: u64 = 4 * 1024 * 1024;
 const MAX_REPORTS: usize = 200;
 const MAX_DESYNC_TRACES: usize = 1000;
 
+/// (mtime in ns, size) of a file.
+fn stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos(), meta.len()))
+}
+
 #[derive(Default)]
 pub struct FileCache(Mutex<HashMap<PathBuf, (u128, u64, Bytes)>>);
 
 impl FileCache {
     /// (mtime in ns, size, bytes) of a file.
     fn get(&self, path: &Path) -> Option<(u128, u64, Bytes)> {
-        let meta = std::fs::metadata(path).ok()?;
-        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-        let size = meta.len();
+        let (mtime, size) = stamp(path)?;
         if let Some(hit) = self.0.lock().unwrap().get(path) {
             if hit.0 == mtime && hit.1 == size {
                 return Some(hit.clone());
@@ -190,13 +195,14 @@ pub fn player_page(app: &App, name: &str, host: Option<&str>) -> Result<Resp> {
 /// `_rosters_info`: the pack's identity, so launchers update only when it changed.
 pub fn rosters_info(app: &App) -> Result<Option<Resp>> {
     let Some(path) = &app.rosters else { return Ok(None) };
-    let Some((mtime, size, raw)) = app.files.get(path) else { return Ok(None) };
+    let Some((mtime, size)) = stamp(path) else { return Ok(None) };
     let mut cached = app.rosters_info.lock().unwrap();
     if let Some((m, s, body)) = cached.as_ref() {
         if *m == mtime && *s == size {
             return Ok(Some(Resp::json_raw(200, body.clone())));
         }
     }
+    let Ok(raw) = std::fs::read(path) else { return Ok(None) };
     let mut name = json!("rosters");
     if raw.len() >= 12 && &raw[..8] == b"NHLRPAK1" {
         let header_len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
@@ -218,8 +224,13 @@ pub fn rosters_info(app: &App) -> Result<Option<Resp>> {
 }
 
 pub fn rosters(app: &App) -> Option<Resp> {
-    let (_, _, raw) = app.files.get(app.rosters.as_ref()?)?;
-    Some(Resp::new(200, "application/octet-stream", raw))
+    let file = std::fs::File::open(app.rosters.as_ref()?).ok()?;
+    let size = file.metadata().ok().filter(|m| m.is_file())?.len();
+    Some(Resp {
+        status: 200,
+        headers: vec![("Content-Type", "application/octet-stream".into()), ("Content-Length", size.to_string())],
+        body: Body::File(file, size),
+    })
 }
 
 /// Keeps the newest `keep` files of `ext` in `folder` (by name, as Python's sorted glob).

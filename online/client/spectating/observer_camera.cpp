@@ -4,8 +4,11 @@
 //   broadcast      requested id 2 with the TV override: the factory builds
 //                  Camera_GameplayBroadcastTV, the class of TrueBroadcast (0xB)
 //   follow puck    requested id 1 (Action)
-//   follow player  requested id 6 (Be A Pro) aimed at camera state +0x490
+//   follow player  requested id 6 (Be A Pro) aimed at camera state +0x490, a player on the ice
 //   classic        requested id 3, the game's own Classic
+// In Team Play and Be A Pro modes the game builds its Be A Pro camera, on this copy's own player, for ids
+// 2, 3, 4 and 8 (sub_834672F8 asks the director's vfn 0x19C). A spectator has no player: classic was a
+// black picture (a player's report, 2026-12-24, a 3 on 3). A spectator's answer is no.
 // The requested id (NHLCameras +0x1BC) is the one camera input the sim reads, only to test
 // it against 5 and 0xB (sub_834C6C90). Every preset keeps it out of {5, 0xB}, so the
 // observer's sim makes the cut-ins a non-broadcast player's does. A change is applied the way
@@ -72,6 +75,7 @@ constexpr uint32_t kTeamCameras = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 6 | 1
 constexpr uint32_t kSetMain = 0x1FD;       // NHLCameras byte: vfn 0x28 sets the main camera
 constexpr uint32_t kTvOverride = 0x430;    // camera state byte
 constexpr uint32_t kTarget = 0x490;        // camera state: the followed player
+constexpr uint32_t kFocus = 0x314;         // camera state: the player the play is at (-1, 40: none)
 constexpr int kPlayers = 40;
 
 enum Preset { kBroadcast, kPuck, kPlayer, kClassic, kPresets };
@@ -110,6 +114,18 @@ bool MenuTakes(nhl::midjoin::PickInput) { return false; }
 void ToggleMenu() { nhl::spectator_menu::Toggle(); }
 bool MenuTakes(nhl::midjoin::PickInput input) { return nhl::spectator_menu::Press(input); }
 #endif
+
+// The players on the ice, one bit each (team * 20 + roster index): the team objects' on-ice slots (+424).
+uint64_t PlayersOn(uint8_t* base) {
+  uint64_t on = 0;
+  for (uint32_t team = 0; team < 2; ++team)
+    if (const uint32_t t = REX_LOAD_U32(0x83C1D26C + 4 * team))
+      for (uint32_t k = 0; k < 7; ++k)
+        if (const uint32_t p = REX_LOAD_U32(t + 424 + 4 * k)) on |= 1ull << (team * 20 + REX_LOAD_U8(p + 57) % 20);
+  return on;
+}
+
+std::atomic<uint64_t> g_players_on{0};  // PlayersOn at the last refresh, for the input thread
 
 // Polls the real pad 0 and the keyboard (this window in front) and acts on presses.
 void InputThread() {
@@ -276,12 +292,26 @@ void SetCameraPreset(int preset) {
 
 void NextFollowPlayer(int dir) {
   if (g_preset.load() != kPlayer) return;
-  const int t = ((std::max(g_target.load(), 0) + (dir < 0 ? -1 : 1)) % kPlayers + kPlayers) % kPlayers;
+  const uint64_t on = g_players_on.load();
+  int t = std::max(g_target.load(), 0);
+  for (int i = 0; i < kPlayers; ++i) {
+    t = (t + (dir < 0 ? kPlayers - 1 : 1)) % kPlayers;
+    if (on >> t & 1) break;
+  }
   g_target.store(t);
   REXLOG_INFO("[observer] camera: following player {}", t);
 }
 
 }  // namespace nhl::observer
+
+// The director's vfn 0x19C, asked as a camera is made and at every refresh: is this copy in a mode whose
+// cameras follow its own player (Team Play, Be A Pro)?
+REX_EXTERN(__imp__sub_83455770);
+extern "C" REX_FUNC(sub_83455770) {
+  const uint32_t lr = uint32_t(ctx.lr);
+  __imp__sub_83455770(ctx, base);
+  if ((lr == 0x834673C4 || lr == 0x83466CA0) && nhl::observer::On() && !nhl::midjoin::Playing()) ctx.r3.u64 = 0;
+}
 
 // Camera state refresh (render thread each frame, and the sim thread from vfn 0xC4/0x34).
 // Hooked in shared/gameplay/camera_director_lock.cpp, which runs this inside its lock.
@@ -322,11 +352,14 @@ void ObserverCameraRefresh(PPCContext& ctx, uint8_t* base) {
   }
   if (p == kBroadcast) REX_STORE_U8(state + kTvOverride, 1);
   if (p == kPlayer) {
+    const uint64_t on = PlayersOn(base);
+    g_players_on.store(on);
     int t = g_target.load(std::memory_order_relaxed);
-    if (t < 0) {
-      const int32_t game = int32_t(REX_LOAD_U32(state + kTarget));
-      t = game >= 0 && game < kPlayers ? game : 0;
-      g_target.store(t);
+    // Nobody yet, or he left the ice (a line change, a penalty): the one the play is at, else the first.
+    if (on && (t < 0 || !(on >> t & 1))) {
+      const uint32_t focus = REX_LOAD_U32(state + kFocus);
+      t = focus < uint32_t(kPlayers) && (on >> focus & 1) ? int(focus) : std::countr_zero(on);
+      if (g_target.exchange(t) != t) REXLOG_INFO("[observer] camera: following player {}, on the ice", t);
     }
     REX_STORE_U32(state + kTarget, uint32_t(t));
   }

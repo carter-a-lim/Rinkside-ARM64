@@ -387,6 +387,10 @@ pub fn start_local(srv: &Arc<Server>) -> Result<(), String> {
     if !srv.cfg.observer_key.is_empty() {
         env.insert("NHL_DEDICATED_OBSERVER_KEY", srv.cfg.observer_key.clone());
     }
+    // Each player's connection and the relay's own timing, posted with Blaze's telemetry.
+    if crate::state::telemetry::configured(&srv.cfg) {
+        env.insert("NHL_DEDICATED_TELEMETRY_STDOUT", "1".into());
+    }
     let cfg = rinkside_node::config::Config::load(&json!({
         "public_host": public, "port_range_start": p.port_range_start, "port_range_end": p.port_range_end,
         "control": {"bind": "127.0.0.1", "port": p.zprotocol_port, "allow": allow},
@@ -419,6 +423,7 @@ pub fn start_local(srv: &Arc<Server>) -> Result<(), String> {
             let uuid = f["uuid"].as_str().unwrap_or("");
             match f["t"].as_str() {
                 Some("play_started") => play_started(&srv, uuid),
+                Some("telemetry") => srv.telemetry.line(f["line"].as_str().unwrap_or("").to_string()),
                 Some("observer_hello") => observer_hello(&srv, uuid, f["name"].as_str().unwrap_or(""), f["ip"].as_str().unwrap_or("")),
                 Some("lineup" | "seat_request" | "joined" | "observer_loaded") => mid_match_event(&srv, uuid, &f),
                 Some("instance_ended") if f["abnormal"] == true => {

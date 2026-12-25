@@ -7,7 +7,7 @@
 #   nhl-server-rust.tar.gz  a Blaze slot package for nhl-blaze-deploy (blaze_deploy.sh), laid out as the
 #                           C# one: nhl-server/blazeserver-<rid>/blazeserver (rinkside-blaze), the
 #                           rinkside-relay it starts for relayed games, and hut/ (its card tables and yml)
-#   rinkside-match.tar.gz   rinkside-match (nhl-match, nhl-tunnel) and rinkside-bot (nhl-bot), with
+#   rinkside-match.tar.gz   rinkside-match (nhl-match, nhl-tunnel) and rinkside-bot (nhl-bot, nhl-issues), with
 #                           nhlng-roster-meta.xml (custom rosters)
 # Packed here, on Linux, so rinkside-relay keeps its exec bit (blaze_deploy.sh sets only blazeserver's).
 set -euo pipefail

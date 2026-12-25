@@ -285,6 +285,11 @@ controller was matched with one opponent after another. `RefuseSearchAfterSplit`
 once if it comes within 30 s (`GAMEMANAGER_ERR_MATCHMAKING_NO_JOINABLE_GAMES`: the game shows "No opponents found..." with
 Browse / Create Game Session / Cancel and stays there); the search after that is taken. `IsOpenFor` fills no lobby with a
 marked player in it. Tests: `tools/tests/test_versus_afk.ps1` (stand-in players), `tools/e2e/versus_afk_queue.ps1` (game copies).
+**HUT searches never fill an open game** (`matchmaking.rs` `open_for`, mode 6): a match whose opponent left, or a lobby
+opened for a friend, cannot take a searcher's team, and the searcher gets "An error has occurred transferring your Hockey
+Ultimate Team info to your opponent" (production, 2026-12-14 to 24: 37 of 37 failed, one idle host turning away every HUT
+search). Two HUT searches are paired with each other; a friend still gets in with `joinGame`. Test: the Blaze harness's
+"HUT searches".
 A search whose game cannot be made or joined (`SendToMatchMakingGame`, `JoinOpenGame` throwing) is told
 `SESSION_TERMINATED` (`SearchFailed`) unless its player got into the game; a rule named twice, unnamed or without a
 value is skipped when the game's attributes are built (`ToStringDictionary`).

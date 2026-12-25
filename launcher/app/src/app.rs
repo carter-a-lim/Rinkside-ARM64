@@ -119,7 +119,8 @@ fn pack_downloads(rosters: Option<&packs::Progress>, pictures: Option<&packs::Pr
         (None, Some(p)) => ("photos and logos", p.done(), p.total()),
         (None, None) => return String::new(),
     };
-    format!("Downloading {what}... {}% ({} of {})", done * 100 / total, bytes_text(done), bytes_text(total))
+    // The percentage stays last: app.js takes it from the end, for windows too small for the rest.
+    format!("Downloading {what} ({} of {})... {}%", bytes_text(done), bytes_text(total), done * 100 / total)
 }
 
 /// "512 MB" or "1.2 GB".

@@ -190,7 +190,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Ban, hardware ban, chat / voice mute | online/moderation.md | `Moderation` (`online/matchserver/matchserver.py`, Rust `moderation.rs`), Blaze `Presence.cs` / `MessagingComponent.cs`, `Tunnel.voice_muted` |
 | Hardware ID the launcher sends | online/moderation.md | `launcher/core/src/hwid.rs` (`X-RinkSide-Hwid`), example `hwid` |
 | Discord sign-in and bot | servers/matchserver.md | `DiscordAuth`, `discordbot.py` |
-| Discord bugs/suggestions channels -> GitHub issues | servers/matchserver.md | `IssueBot` in `discordbot.py`, `issuebot_rig.py` |
+| Discord bugs/suggestions channels -> GitHub issues | servers/matchserver.md | `IssueBot` in `discordbot.py`, `issuebot.rs` (`rinkside-bot --issues-only`), `issuebot_rig.py` |
 | Update-ready gate and restart countdown | servers/matchserver.md | `ReleaseGate`, `RestartWarning`; route `GET /api/release` |
 | Where the update notice is drawn | renderer.md | `online/client/ui/nhl_chat_overlay.cpp` `DrawUpdateNotice` (text from `nhl::chat::UpdateNotice`) |
 | Split api/tunnel deployment | servers/matchserver.md | `online/matchserver/tunnelsplit.py` |

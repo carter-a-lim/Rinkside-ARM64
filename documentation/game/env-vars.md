@@ -240,6 +240,9 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | `NHL_OBSERVER_STREAM` | `<ip:port>` of the relay's observer TCP port | `online/client/spectating/observer_session.cpp`, `observer_feed.cpp` |
 | `NHL_VERSUS_REPEAT` | `0` turns the Versus relay repeat off (on by default; read once, this copy's setting) | `online/client/spectating/observer_versus.cpp`, `versus_repeat.cpp` |
 | `NHL_VERSUS_PACE` | `0` turns the Versus/HUT relay send clock fix off (on by default; this copy's setting only, not Sim) | `online/client/netplay/versus_pace.cpp` |
+| `NHL_TEAM_FULL_RATE` | `0`: matches of 9-12 players send inputs every 66 ms again instead of 30 times a second (on by default; this copy's setting only, not Sim) | `online/client/netplay/team_rate.cpp` |
+| `NHL_TEAM_PHASE` | `0`: team matches send inputs every 32 ms again instead of in step with the relay's tick (on by default; this copy's setting only, not Sim) | `online/client/netplay/team_rate.cpp` |
+| `NHL_TEAM_SLOW_TEST` | Set (rig only): a team match of any size chooses the 66 ms input timer of more than 8 players; with `NHL_TEAM_FULL_RATE=0` it then sends 15 inputs a second | `online/client/netplay/team_rate.cpp` |
 | `NHL_DIRECT` | `0`: no direct path to the other player (no direct socket; Blaze then keeps the game server); `force`: game traffic goes direct whenever the direct pings answer, faster or not (rigs on one PC) | `online/client/network/direct_path.cpp` |
 | `NHL_VERSUS_PHASE` | `0`: Versus/HUT inputs go out every 34 ms again instead of in step with the relay's tick (on by default; this copy's setting only, not Sim) | `online/client/netplay/versus_phase.cpp` |
 | `NHL_DIRECT_LAG` | Rigs: `<ms>[,<jitter ms>]` added to every packet the direct socket receives | `online/client/network/direct_path.cpp` |
