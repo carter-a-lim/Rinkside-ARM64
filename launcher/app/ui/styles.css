@@ -465,7 +465,10 @@ h3 { font-size: 20px; font-weight: 800; letter-spacing: -.02em; line-height: 1.2
 .pad-range input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 3px 8px rgba(0, 0, 0, .18), 0 0 0 4px var(--hover); }
 .pad-remaps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
 .pad-remap { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; border-bottom: 1px solid var(--rule); font-size: 14px; font-weight: 600; }
-.pad-remap .select-btn { width: 180px; }
+.pad-remap-ctl { display: flex; align-items: center; gap: 8px; }
+.pad-remap .select-btn { width: 150px; }
+.pad-map { flex: none; min-width: 58px; }
+.pad-map.on { color: var(--red); box-shadow: inset 0 0 0 1.5px var(--red); }
 /* Controller layout: the pad picture beside the dropdown shows the selected
    layout's controller (Xbox One, DualShock 4 or Switch Joy-Con art from the CC0
    OpenGameArt "8th Gen Console Vector Gamepad Collection"). Clicking a button

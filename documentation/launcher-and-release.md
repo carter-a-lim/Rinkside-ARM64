@@ -525,15 +525,29 @@ Behaviours by feature:
   `fetch`; credit in `tools/release/THIRD-PARTY-NOTICES.txt`). Clicking a button on the
   picture presses it (face buttons, D-pad, sticks, LB/RB — L/R on the Switch art) and the
   caption under the picture says what it does in the game for the selected layout (e.g.
-  Switch bottom button: `B → Select / Continue`; right: `A → Back / Cancel`). **The layout
+  Switch bottom button: `B → Select / Continue`; right: `A → Back / Cancel`). While
+  Settings > Controller is on screen the launcher also polls the connected pad through the
+  WebView's Gamepad API (`navigator.getGamepads()` each animation frame) and lights the
+  buttons pressed on the physical pad the same way, like a controller tester; the caption
+  follows the most recently pressed input and falls back to the clicked button. Standard-mapped
+  pads (Xbox, PlayStation, Switch Pro) use Chromium's standard button order; pads Chromium
+  reports with a raw HID layout (`mapping` empty, e.g. PowerA's Switch pads, vendor `20d6`
+  product `a711`) use the generic HID order (buttons 0..3 = X, A, B, Y = left, bottom, right,
+  top; 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS; axes 0/1 = left stick, 2/5 =
+  right stick, 9 = the D-pad hat). LT/RT light the shoulder and read `LT → trigger` (`ZL`/`ZR`
+  on Switch, `L2`/`R2` on PlayStation); Back/Start have no picture key and only show the
+  caption. Sticks light when deflected past 0.5. **The layout
   only picks the icon set; `pad_remap` is its own setting and no layout writes or clears
   it** (the two are orthogonal). Auto and Custom leave the icons
   to the game's own Sony detection; Xbox, Switch and PlayStation force the game's icon set
   through `NHL_BUTTON_ICONS` in the game's environment (`launch::game_env`): `xbox`, `switch`
   (the Xbox art with A/B and X/Y swapped, so the prompt shows the Switch label of the physical
-  button; the input stays positional, no remap) or `playstation`. Custom is the advanced
-  remap: picking it opens the advanced panel; a manual remap with `pad_layout` unset shows as
-  Custom. `pad_remap` applies to player 1's controller only (pad 0, shared/input/pad_tuning.h).
+  button; the input stays positional, no remap) or `playstation`. Custom shows the button
+  mapping under the Controller layout row (the preset, Reset and the 16 remap rows; the
+  advanced panel stays closed); a manual remap with `pad_layout` unset shows as Custom. Each
+  remap row has a Map button: click it and press a button on the connected pad to set that
+  row's output to the pressed button's logical name (Escape or clicking elsewhere cancels).
+  `pad_remap` applies to player 1's controller only (pad 0, shared/input/pad_tuning.h).
   Settings > Controller > Advanced controller settings (Open expands the panel in place) saves
   each change at once through `set_controller {values: {key: value, ...}}` (a preset is one
   save; out-of-range values are skipped) and answers with the refreshed view. The view carries
