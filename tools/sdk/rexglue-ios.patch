@@ -314,7 +314,7 @@ index ffb9eb3..f1e10de 100644
    }
 +#endif
 diff --git a/include/rex/platform.h b/include/rex/platform.h
-index e86a6af..aaa2433 100644
+index e86a6af..9316ec4 100644
 --- a/include/rex/platform.h
 +++ b/include/rex/platform.h
 @@ -31,6 +31,13 @@
@@ -341,7 +341,21 @@ index e86a6af..aaa2433 100644
  #ifndef REX_PLATFORM_WIN32
  #define REX_PLATFORM_WIN32 0
  #endif
-@@ -347,6 +357,7 @@ namespace rex::platform {
+@@ -323,7 +333,13 @@
+  * @endcode
+  */
+ #if defined(REX_BUILDING_KERNEL)
++#if REX_PLATFORM_IOS
++// The iOS app links the SDK modules as static archives, so a title's own
++// definition of an __imp__ symbol must win over the SDK's forward or stub.
++#define REX_DETAIL_ENTRY_EXPORT __attribute__((weak, visibility("default")))
++#else
+ #define REX_DETAIL_ENTRY_EXPORT REX_KERNEL_API
++#endif
+ #else
+ #define REX_DETAIL_ENTRY_EXPORT
+ #endif
+@@ -347,6 +363,7 @@ namespace rex::platform {
  inline constexpr bool kWindows = REX_PLATFORM_WIN32;
  inline constexpr bool kLinux = REX_PLATFORM_LINUX;
  inline constexpr bool kMac = REX_PLATFORM_MAC;
