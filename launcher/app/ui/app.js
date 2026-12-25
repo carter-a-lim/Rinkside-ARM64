@@ -1321,9 +1321,15 @@
     return svg;
   }
   // Clicking a button on the pad picture presses it and says what it does in the game.
+  // While Settings > Controller is on screen the connected pad is polled too (the
+  // WebView's Gamepad API) and its pressed buttons light up the picture the same way.
   let padPressed = null;
+  let padLive = [];
+  let padLiveSig = "";
+  let padMapListen = null;
   const padArtBox = $("#padLayoutArt");
   const padCap = $("#padLayoutCap");
+  const padSec = $("#controllerSec");
   const padCapText = (key) => {
     if (!key) return "";
     const { art, map } = padArtState();
@@ -1336,8 +1342,12 @@
   };
   const paintPadPressed = () => {
     if (!padArtBox) return;
-    padArtBox.querySelectorAll("[data-key]").forEach((el) => el.classList.toggle("pressed", el.dataset.key === padPressed));
-    const text = padCapText(padPressed);
+    const live = new Set(padLive.map((i) => i.key).filter(Boolean));
+    padArtBox.querySelectorAll("[data-key]").forEach((el) => {
+      el.classList.toggle("pressed", el.dataset.key === padPressed || live.has(el.dataset.key));
+    });
+    const liveText = padLive.length ? padLive[padLive.length - 1].text : "";
+    const text = padMapListen !== null ? "Press a button on your controller…" : (liveText || padCapText(padPressed));
     if (padCap) {
       setText(padCap, text || "Click a button");
       padCap.classList.toggle("on", !!text);
@@ -1361,6 +1371,87 @@
       pressPad(hit.dataset.key);
     });
   }
+  // --- Live controller input on the pad picture ---
+  // Chromium's Gamepad API: standard-mapped pads (Xbox, PlayStation, Switch Pro) use the
+  // standard button order; pads it reports with a raw HID layout (mapping "") use the
+  // generic HID gamepad order — the PowerA Switch pads: buttons 0..3 are X, A, B, Y
+  // (left, bottom, right, top), 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS;
+  // axes 0/1 = left stick, 2/5 = right stick (Z/Rz), 9 = the D-pad hat.
+  const PAD_LIVE_DEADZONE = 0.5;
+  const PAD_HAT_NAMES = ["DPAD_UP", "DPAD_UP", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_DOWN", "DPAD_DOWN", "DPAD_LEFT", "DPAD_LEFT"];
+  const padHatName = (hat) => {
+    if (typeof hat !== "number" || hat < -1.0001 || hat > 1.0001) return null;
+    const raw = Math.round(((hat + 1) / 2) * 7);
+    return PAD_HAT_NAMES[Math.max(0, Math.min(7, raw))];
+  };
+  const padLiveInputs = (gp) => {
+    const { art } = padArtState();
+    const std = gp.mapping === "standard";
+    const btn = (i) => !!(gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5));
+    const axis = (i) => (typeof gp.axes[i] === "number" ? gp.axes[i] : 0);
+    const out = [];
+    const face = std ? { bottom: 0, right: 1, left: 2, top: 3 } : { left: 0, bottom: 1, right: 2, top: 3 };
+    const faceName = { bottom: "A", right: "B", left: "X", top: "Y" };
+    for (const key of ["bottom", "right", "left", "top"]) {
+      if (btn(face[key])) out.push({ id: key, key, name: faceName[key], text: padCapText(key) });
+    }
+    if (btn(4)) out.push({ id: "lb", key: "lb", name: "LB", text: padCapText("lb") });
+    if (btn(5)) out.push({ id: "rb", key: "rb", name: "RB", text: padCapText("rb") });
+    const trig = art === "switch" ? ["ZL", "ZR"] : art === "playstation" ? ["L2", "R2"] : ["LT", "RT"];
+    if (btn(6)) out.push({ id: "lt", key: "lb", name: "LT", text: `${trig[0]} → ${PAD_ACTIONS.LT}` });
+    if (btn(7)) out.push({ id: "rt", key: "rb", name: "RT", text: `${trig[1]} → ${PAD_ACTIONS.RT}` });
+    if (btn(8)) out.push({ id: "back", key: null, name: "BACK", text: `Back → ${PAD_ACTIONS.BACK}` });
+    if (btn(9)) out.push({ id: "start", key: null, name: "START", text: `Start → ${PAD_ACTIONS.START}` });
+    const rx = std ? 2 : (typeof gp.axes[5] === "number" ? 2 : 3);
+    const ry = std ? 3 : (typeof gp.axes[5] === "number" ? 5 : 4);
+    const lsMove = Math.abs(axis(0)) > PAD_LIVE_DEADZONE || Math.abs(axis(1)) > PAD_LIVE_DEADZONE;
+    const rsMove = Math.abs(axis(rx)) > PAD_LIVE_DEADZONE || Math.abs(axis(ry)) > PAD_LIVE_DEADZONE;
+    if (btn(10)) out.push({ id: "l3", key: "ls", name: "L3", text: padCapText("ls") });
+    if (btn(11)) out.push({ id: "r3", key: "rs", name: "R3", text: padCapText("rs") });
+    if (lsMove) out.push({ id: "ls", key: "ls", name: null, text: padCapText("ls") });
+    if (rsMove) out.push({ id: "rs", key: "rs", name: null, text: padCapText("rs") });
+    const hat = gp.axes[9];
+    const dpadName = std
+      ? (btn(12) ? "DPAD_UP" : btn(13) ? "DPAD_DOWN" : btn(14) ? "DPAD_LEFT" : btn(15) ? "DPAD_RIGHT" : null)
+      : (typeof hat === "number" ? padHatName(hat) : (btn(12) ? "DPAD_UP" : btn(13) ? "DPAD_DOWN" : btn(14) ? "DPAD_LEFT" : btn(15) ? "DPAD_RIGHT" : null));
+    if (dpadName) out.push({ id: "dpad", key: "dpad", name: dpadName, text: padCapText("dpad") });
+    return out;
+  };
+  const padLivePoll = () => {
+    requestAnimationFrame(padLivePoll);
+    const on = S && padSec && !padSec.hidden && !(padSec.closest(".page") && padSec.closest(".page").hidden) && !document.hidden;
+    let next = [];
+    if (on && navigator.getGamepads) {
+      const pads = [...navigator.getGamepads()].filter((g) => g && g.connected);
+      let active = null;
+      for (const gp of pads) {
+        const inputs = padLiveInputs(gp);
+        if (inputs.length) { active = inputs; break; }
+      }
+      if (active) {
+        const prev = new Map(padLive.map((i, n) => [i.id, n]));
+        for (const i of active) if (prev.has(i.id)) next.push(padLive[prev.get(i.id)]);
+        for (const i of active) if (!prev.has(i.id)) next.push(i);
+      }
+    }
+    if (padMapListen !== null) {
+      const prevIds = new Set(padLive.map((i) => i.id));
+      const hit = next.find((i) => !prevIds.has(i.id) && i.name);
+      if (hit) {
+        const map = padMap();
+        map[padMapListen] = hit.name;
+        padSet({ pad_remap: remapText(map) });
+        setPadMapListen(null);
+      }
+    }
+    const sig = next.map((i) => `${i.id}:${i.key}:${i.name}:${i.text}`).join("|");
+    if (sig !== padLiveSig) {
+      padLiveSig = sig;
+      padLive = next;
+      paintPadPressed();
+    }
+  };
+  requestAnimationFrame(padLivePoll);
   const remapOf = (pairs) => {
     const map = PAD_KEYS.slice();
     for (const [a, b] of pairs) {
@@ -1375,6 +1466,24 @@
     return PAD_KEYS.map((k, i) => (PAD_KEYS.includes(list[i]) ? list[i] : k));
   };
   const padSet = (values) => call("set_controller", { values });
+  // Click-to-map: click Map on a remap row, then press a button on the pad; the next new
+  // physical button sets that row's output (the live input's logical name, PAD_KEYS).
+  const setPadMapListen = (i) => {
+    padMapListen = i;
+    $$("#padRemaps .pad-map").forEach((b) => {
+      const on = Number(b.dataset.row) === i;
+      b.classList.toggle("on", on);
+      setText(b, on ? "Press…" : "Map");
+    });
+    paintPadPressed();
+  };
+  const togglePadMap = (i) => setPadMapListen(padMapListen === i ? null : i);
+  document.addEventListener("click", (e) => {
+    if (padMapListen !== null && !e.target.closest(".pad-map")) setPadMapListen(null);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && padMapListen !== null) setPadMapListen(null);
+  });
   const stickValues = (preset) => {
     const values = {};
     ["ls", "rs"].forEach((side, s) => STICK_FIELDS.forEach((f, n) => { values[`pad_${side}_${f}`] = preset[s + 1][n]; }));
@@ -1391,9 +1500,13 @@
     layout: Select($("#padLayout"), (i) => {
       if (i >= PAD_LAYOUTS.length) return;
       const key = PAD_LAYOUTS[i][0];
-      padSet({ pad_layout: key });
-      // Custom is the advanced remap: open the panel so the remap rows are in view.
-      if (key === "custom") openControllerPanel();
+      padSet({ pad_layout: key }).then(() => {
+        // Custom shows the button mapping right under the layout row.
+        if (key === "custom") {
+          const el = $("#padCustomMap");
+          if (el && !el.hidden) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      });
     }),
     stickPreset: Select($("#padStickPreset"), (i) => { if (i < STICK_PRESETS.length) padSet(stickValues(STICK_PRESETS[i])); }),
     lsCurve: Select($("#padLsCurve"), (i) => padSet({ pad_ls_curve: i })),
@@ -1428,9 +1541,10 @@
   const padRemaps = PAD_NAMES.map((name, i) => {
     const row = document.createElement("div");
     row.className = "pad-remap";
-    row.innerHTML = `<span>${esc(name)}</span><div></div>`;
+    row.innerHTML = `<span>${esc(name)}</span><div class="pad-remap-ctl"><div></div><button type="button" class="btn line small pad-map" data-row="${i}" aria-label="Map ${esc(name)}: press a button on your controller">Map</button></div>`;
     $("#padRemaps").appendChild(row);
-    return Select(row.lastElementChild, (j) => {
+    row.querySelector(".pad-map").addEventListener("click", () => togglePadMap(i));
+    return Select(row.querySelector(".pad-remap-ctl > div"), (j) => {
       const map = padMap();
       map[i] = PAD_KEYS[j];
       padSet({ pad_remap: remapText(map) });
@@ -1450,6 +1564,9 @@
     const map = st.map;
     const layout = PAD_LAYOUTS.findIndex(([k]) => k === st.stored);
     pad.layout.set(PAD_LAYOUTS.map(([, n]) => n), layout < 0 ? 0 : layout);
+    // The button mapping sits under the layout row, shown for the Custom layout.
+    show($("#padCustomMap"), st.stored === "custom");
+    if (st.stored !== "custom" && padMapListen !== null) setPadMapListen(null);
     const art = $("#padLayoutArt");
     const artKey = st.stored === "custom" ? `custom:${map.slice(0, 4).join(",")}` : st.stored === "auto" ? `auto:${st.art}` : st.stored;
     if (art && art.dataset.key !== artKey) {

@@ -445,9 +445,15 @@
                 <div id="padLayout"></div>
               </div>
             </div>
-            <div class="row"><div class="txt"><b>Advanced controller settings</b><small>Stick response, button remapping and rumble.</small></div><button type="button" class="btn line small" id="controllerOpen"><span id="controllerOpenText">Open</span></button></div>
+            <div id="padCustomMap" hidden>
+              <h3 class="pad-heading">Button mapping</h3>
+              <p class="muted">Custom layout: what each button on the controller does in the game. Click Map and press a button on your controller, or pick it from the list. Applied the next time the game starts; player 1's controller only.</p>
+              <div class="row compact"><div class="txt"><b>Preset</b></div><div class="ctl"><div id="padRemapPreset"></div><button type="button" class="btn line small" id="padRemapReset">Reset</button></div></div>
+              <div class="pad-remaps" id="padRemaps"></div>
+            </div>
+            <div class="row"><div class="txt"><b>Advanced controller settings</b><small>Stick response, rumble and extra controllers.</small></div><button type="button" class="btn line small" id="controllerOpen"><span id="controllerOpenText">Open</span></button></div>
             <div id="controllerPanel" hidden>
-              <p class="muted">Applied the next time the game starts. Button remapping applies to player 1's controller. The defaults change nothing.</p>
+              <p class="muted">Applied the next time the game starts. The defaults change nothing.</p>
               <h3 class="pad-heading">Stick presets</h3>
               <div class="row compact"><div class="txt"><b>Preset</b></div><div id="padStickPreset"></div></div>
               <h3 class="pad-heading">Left stick (skating)</h3>
@@ -460,9 +466,6 @@
               <div class="row compact"><div class="txt"><b>Anti-deadzone</b></div><div class="pad-range"><input type="range" id="padRsAnti" min="0" max="35" step="1"><output id="padRsAntiOut"></output></div></div>
               <div class="row compact"><div class="txt"><b>Outer deadzone</b><small>Reaches full deflection earlier.</small></div><div class="pad-range"><input type="range" id="padRsOuter" min="70" max="100" step="1"><output id="padRsOuterOut"></output></div></div>
               <div class="row compact"><div class="txt"><b>Response curve</b></div><div id="padRsCurve"></div></div>
-              <h3 class="pad-heading">Button remapping</h3>
-              <div class="row compact"><div class="txt"><b>Preset</b></div><div class="ctl"><div id="padRemapPreset"></div><button type="button" class="btn line small" id="padRemapReset">Reset</button></div></div>
-              <div class="pad-remaps" id="padRemaps"></div>
               <h3 class="pad-heading">Rumble</h3>
               <div class="row compact"><div class="txt"><b>Rumble strength</b><small>0 = off.</small></div><div class="pad-range"><input type="range" id="padRumble" min="0" max="100" step="1"><output id="padRumbleOut"></output></div></div>
               <div class="row"><div class="txt"><b>Ignore extra controllers</b><small>Only the first controller reaches the game. Fixes a second, ghost player when Steam Input, DS4Windows or BetterJoy also shows the pad.</small></div><button type="button" class="switch" id="padMute" aria-label="Ignore extra controllers"></button></div>
