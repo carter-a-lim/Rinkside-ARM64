@@ -513,18 +513,27 @@ Behaviours by feature:
   Controller: `pad_ls_sens`/`pad_rs_sens` (x100), `pad_ls_antidz`/`pad_rs_antidz`,
   `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
   `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h), and `pad_layout`
-  (`xbox`/`switch`/`playstation`; empty = default). Settings > Controller > Controller
-  layout picks it: Switch writes `pad_remap` = `B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT`
-  (A/B and X/Y swapped, the same as the Invert face buttons remap preset; the prompts stay
-  Xbox letters); PlayStation writes `pad_remap` empty and forces `NHL_BUTTON_ICONS=playstation`
-  in the game's environment (`launch::game_env`); Xbox writes `pad_remap` empty and leaves the
-  icons to the game's own Sony detection (an explicit `xbox` forces `NHL_BUTTON_ICONS=xbox`).
-  The layout preset sets `pad_remap`; the remap rows edit the same key, so a manual remap after
-  a layout is kept (the remap preset shows Custom) and picking a layout again resets it.
+  (`auto`/`xbox`/`switch`/`playstation`/`custom`; empty = default). Settings > Controller >
+  Controller layout picks it; the row's pad picture shows the selected layout's face buttons
+  (Auto: the game's own detection, PlayStation icons on a Sony pad and Xbox art otherwise,
+  `pad_sony` in the view; Xbox A bottom / B right / X left / Y top; Switch A right / B bottom
+  / X top / Y left; PlayStation ✕ ○ □ △; Custom the manual remap's output for each face
+  button) and replaces the old description text. Clicking a button on the picture presses it
+  (face buttons, D-pad, sticks, LB/RB) and the caption under the picture says what it does in
+  the game for the selected layout (e.g. Switch bottom button: `B → Select / Continue`; right:
+  `A → Back / Cancel`). **The layout only picks the icon set; `pad_remap` is its own setting
+  and no layout writes or clears it** (the two are orthogonal). Auto and Custom leave the icons
+  to the game's own Sony detection; Xbox, Switch and PlayStation force the game's icon set
+  through `NHL_BUTTON_ICONS` in the game's environment (`launch::game_env`): `xbox`, `switch`
+  (the Xbox art with A/B and X/Y swapped, so the prompt shows the Switch label of the physical
+  button; the input stays positional, no remap) or `playstation`. Custom is the advanced
+  remap: picking it opens the advanced panel; a manual remap with `pad_layout` unset shows as
+  Custom. `pad_remap` applies to player 1's controller only (pad 0, shared/input/pad_tuning.h).
   Settings > Controller > Advanced controller settings (Open expands the panel in place) saves
   each change at once through `set_controller {values: {key: value, ...}}` (a preset is one
   save; out-of-range values are skipped) and answers with the refreshed view. The view carries
-  `pad_values` (every integer key, defaults when unset), `pad_remap`, `pad_layout`, `pad_mute_p2`.
+  `pad_values` (every integer key, defaults when unset), `pad_remap`, `pad_layout`, `pad_sony`,
+  `pad_mute_p2`.
   Sliders save on release. E2E: `node tools/e2e/launcher_controller_test.mjs <rinkside.exe> <run dir>`
   (WebView2 over DevTools, throwaway install, screenshots in both themes; also wheels a
   remap dropdown to its last option with real mouse input). Launcher dropdowns close when the

@@ -47,8 +47,8 @@ pub fn game_env(cfg: &Config) -> BTreeMap<String, String> {
     // layer never had one. A trainer has no place in an online game anyway.
     env.insert("DISABLE_CH_LAYER".into(), "1".into());
     // Controller layout (Settings > Controller): PlayStation forces the PlayStation button
-    // icons; Switch keeps the Xbox letters (its A/B and X/Y swap is in pad_remap, which the
-    // game reads from nhl_enhancements.ini). Unset leaves the game to detect a Sony pad.
+    // icons, Switch the Switch labels (the Xbox art with A/B and X/Y swapped), Xbox the Xbox
+    // art. Custom (and unset) leaves the icons to the game's own detection.
     let layout = if cfg.install_dir.is_empty() {
         String::new()
     } else {
@@ -65,7 +65,8 @@ pub fn game_env(cfg: &Config) -> BTreeMap<String, String> {
 fn layout_env(layout: &str) -> Option<(&'static str, &'static str)> {
     match layout {
         "playstation" => Some(("NHL_BUTTON_ICONS", "playstation")),
-        "switch" | "xbox" => Some(("NHL_BUTTON_ICONS", "xbox")),
+        "switch" => Some(("NHL_BUTTON_ICONS", "switch")),
+        "xbox" => Some(("NHL_BUTTON_ICONS", "xbox")),
         _ => None,
     }
 }
@@ -200,12 +201,18 @@ mod env_tests {
         assert!(!game_env(&cfg).contains_key("NHL_BUTTON_ICONS"));
         std::fs::write(&ini, "pad_layout=playstation\n").unwrap();
         assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "playstation");
-        // Switch keeps the Xbox letters; the A/B and X/Y swap is in pad_remap.
+        // Switch: the Switch labels (the Xbox art with A/B and X/Y swapped); the input
+        // stays positional, so no pad_remap is involved.
         std::fs::write(&ini, "pad_layout=switch\n").unwrap();
-        assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "xbox");
+        assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "switch");
         // An explicit Xbox forces the Xbox icons even on a Sony pad.
         std::fs::write(&ini, "pad_layout=xbox\n").unwrap();
         assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "xbox");
+        // Auto and Custom (the manual remap) leave the icons to the game's own detection.
+        for layout in ["auto", "custom"] {
+            std::fs::write(&ini, format!("pad_layout={layout}\n")).unwrap();
+            assert!(!game_env(&cfg).contains_key("NHL_BUTTON_ICONS"), "{layout}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
