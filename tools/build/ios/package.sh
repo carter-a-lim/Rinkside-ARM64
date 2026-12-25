@@ -13,6 +13,12 @@ mkdir -p "$contents"
 cp launcher/ios/Info.plist "$contents/"
 cp "$build/nhllegacy" "$contents/nhllegacy"
 lipo "$build/nhllegacy" -verify_arch arm64
+# Precompiled metallib store (rinkside_shader_precompile): the iOS runtime has
+# no shader converter, so it opens this read-only from the bundle.
+test -f out/metal-store/metal/454109EC/identity.manifest ||
+    { echo "Missing the precompiled shader store (out/metal-store)" >&2; exit 1; }
+mkdir -p "$contents/metal"
+cp -R out/metal-store/metal/. "$contents/metal/"
 # Optional local test build with a warm referee animation cache.
 if [[ -n "${NHL_OFFICIALS_STRIDES:-}" ]]; then
     mkdir -p "$contents/officials"
