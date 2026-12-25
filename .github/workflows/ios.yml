@@ -5,6 +5,10 @@
 #      SDL_RunApp entry point and the UIKit/Metal native window. The Metal
 #      backend (rexgpu-xenos-metal) needs Apple's Metal Shader Converter
 #      header, so it is skipped here and compiled by the game job.
+# dxilconv builds DirectXShaderCompiler's dxilconv target for macOS arm64
+#      from the fork that carries the macOS port (old UuidStrHash COM shim,
+#      matching the SDK's vendored DXC headers) and caches the dylib. The
+#      private zip carries the same dylib for the game job.
 # game compiles the game target for iOS when the private inputs are present:
 #      repository variable MAC_INPUTS_SHA256 and secret MAC_INPUTS_URL (the
 #      same private zip the Mac release uses: default.xex, the Metal Shader
@@ -115,6 +119,84 @@ jobs:
         with:
           path: ${{ runner.temp }}/ccache-store
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  dxilconv:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ""
+      CMAKE_CXX_COMPILER_LAUNCHER: ""
+      CMAKE_OBJC_COMPILER_LAUNCHER: ""
+      CMAKE_OBJCXX_COMPILER_LAUNCHER: ""
+      CFLAGS: ""
+      CXXFLAGS: ""
+      OBJCXXFLAGS: ""
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore libdxilconv.dylib
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/dxilconv/lib/libdxilconv.dylib
+          key: ios-dxilconv-664855f893862e9b01ec25891ce1eed3eca1cde5-6064ae312901a77e8700e84a2341470d050fcbca
+      - name: Build libdxilconv.dylib
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          command -v ninja || brew install ninja
+          dxc="$RUNNER_TEMP/dxc"
+          headers="$RUNNER_TEMP/directx-headers"
+          git init -q "$dxc"
+          git -C "$dxc" remote add origin https://github.com/bourbonicfisky/DirectXShaderCompiler.git
+          git -C "$dxc" fetch -q --depth 1 origin 664855f893862e9b01ec25891ce1eed3eca1cde5
+          git -C "$dxc" checkout -q FETCH_HEAD
+          git clone -q --depth 1 --branch v1.721.2 https://github.com/microsoft/DirectX-Headers.git "$headers"
+          cmake -S "$dxc" -B out/dxilconv -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DD3D12_INCLUDE_DIR="$headers/include/directx" \
+            -DDXGI_INCLUDE_DIR="$headers/include/directx" \
+            -DWSL_INCLUDE_DIR="$headers/include/wsl" \
+            -DLLVM_TARGETS_TO_BUILD=None \
+            -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD= \
+            -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-darwin \
+            -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON -DLLVM_INCLUDE_TOOLS=OFF \
+            -DLLVM_BUILD_TOOLS=OFF -DLLVM_ENABLE_THREADS=ON -DLLVM_ENABLE_PIC=ON \
+            -DLLVM_BUILD_32_BITS=OFF -DBUILD_SHARED_LIBS=OFF \
+            -DLLVM_OPTIMIZED_TABLEGEN=ON -DLLVM_USE_INTEL_JITEVENTS=OFF \
+            -DLLVM_ENABLE_ZLIB=ON -DLLVM_ENABLE_TERMINFO=OFF \
+            -DLLVM_ENABLE_LIBXML2=OFF -DCLANG_BUILD_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF \
+            -DHLSL_INCLUDE_TESTS=OFF -DENABLE_SPIRV_CODEGEN=OFF \
+            -DXE_DXILCONV_NO_SPIRV=ON -DSPIRV_BUILD_TESTS=OFF \
+            -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF \
+            -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_ENABLE_EH=ON -DLLVM_ENABLE_RTTI=ON \
+            -DLLVM_REQUIRES_EH=ON -DLLVM_REQUIRES_RTTI=ON \
+            -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+            -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -DCMAKE_CXX_EXTENSIONS=OFF -DCMAKE_C_FLAGS= \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++ -Wno-unknown-warning-option -Wno-deprecated-declarations -Wno-deprecated -Wno-deprecated-literal-operator -Wno-invalid-specialization -Wno-nontrivial-memcall" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build out/dxilconv --target dxilconv --parallel "$(sysctl -n hw.ncpu)"
+          test -f out/dxilconv/lib/libdxilconv.dylib
+          lipo out/dxilconv/lib/libdxilconv.dylib -verify_arch arm64
+          nm -gU out/dxilconv/lib/libdxilconv.dylib | grep -q '_DxcCreateInstance$'
+      - name: Save libdxilconv.dylib
+        if: success() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/dxilconv/lib/libdxilconv.dylib
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Upload libdxilconv.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdxilconv
+          path: out/dxilconv/lib/libdxilconv.dylib
 
   game:
     needs: sdk
