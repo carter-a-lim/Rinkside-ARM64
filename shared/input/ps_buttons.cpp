@@ -1,4 +1,4 @@
-// PlayStation button icons (see ps_buttons.h).
+// Controller button icons (see ps_buttons.h).
 //
 // The menus draw every button prompt from one set of icon movies, named the PlayStation way
 // (fe/ion/external/cafe/artassets/icons: x, c, s, t, l1, r2, str, ...), which import the
@@ -6,7 +6,10 @@
 // start, select, hud, l3, las_*, ras_*, dpad_*, controllers). The Xbox 360 game only ships
 // Xbox pictures there, so with a PlayStation controller each one is served redrawn as it is
 // opened (shared/frontend/branding_assets.cpp ControllerButton, RinkSide's own art from
-// tools/content/ps_button_art.py).
+// tools/content/ps_button_art.py). With a Switch pad (NHL_BUTTON_ICONS=switch) the four face
+// buttons are served as the swapped Xbox pictures (a<->b, x<->y): the pad's bottom button is
+// labelled B and its right button A, and the input stays positional (bottom = the game's A),
+// so the prompt shows the label of the button the player presses.
 //
 // The controller is found the way Windows lists it: a HID game controller (Raw Input,
 // usage page 1, gamepad or joystick) made by Sony (vendor 054C), wired or Bluetooth: DualShock 3
@@ -57,15 +60,18 @@ const char *SonyModel(DWORD product) {
   }
 }
 
-int Forced() {  // 1 PlayStation, 0 Xbox, -1 as the controller says
-  static const int forced = [] {
+enum class ForcedSet { Auto, Xbox, PlayStation, Switch };
+
+ForcedSet Forced() {
+  static const ForcedSet forced = [] {
     const char *v = std::getenv("NHL_BUTTON_ICONS");
-    if (!v || !*v) return -1;
+    if (!v || !*v) return ForcedSet::Auto;
     std::string s(v);
     for (auto &c : s) c = char(std::tolower(uint8_t(c)));
-    if (s == "playstation" || s == "ps") return 1;
-    if (s == "xbox") return 0;
-    return -1;
+    if (s == "playstation" || s == "ps") return ForcedSet::PlayStation;
+    if (s == "xbox") return ForcedSet::Xbox;
+    if (s == "switch") return ForcedSet::Switch;
+    return ForcedSet::Auto;
   }();
   return forced;
 }
@@ -79,10 +85,20 @@ bool StartsWithCi(std::string_view s, std::string_view prefix) {
   return true;
 }
 
+// The Switch label of an Xbox face button: the pad's bottom button is B, right A, left Y, top X.
+const char *SwappedFace(std::string_view stem) {
+  if (stem == "a") return "b";
+  if (stem == "b") return "a";
+  if (stem == "x") return "y";
+  if (stem == "y") return "x";
+  return nullptr;
+}
+
 }  // namespace
 
 bool PlayStationPad() {
-  if (const int f = Forced(); f >= 0) return f == 1;
+  const ForcedSet forced = Forced();
+  if (forced != ForcedSet::Auto) return forced == ForcedSet::PlayStation;
   // A screen opens dozens of icon files at once: list the devices at most once a second.
   static std::atomic<ULONGLONG> checked_at{0};
   static std::atomic<bool> last{false};
@@ -116,6 +132,18 @@ bool PlayStationPad() {
   return ps;
 }
 
+Icons ActiveIcons() {
+  switch (Forced()) {
+    case ForcedSet::PlayStation: return Icons::PlayStation;
+    case ForcedSet::Xbox: return Icons::Xbox;
+    case ForcedSet::Switch: return Icons::Switch;
+    default: break;
+  }
+  return PlayStationPad() ? Icons::PlayStation : Icons::Xbox;
+}
+
+bool SwitchPad() { return ActiveIcons() == Icons::Switch; }
+
 std::shared_ptr<const std::vector<uint8_t>> Serve(std::string_view path, const std::filesystem::path &host) {
   if (!StartsWithCi(path, kArt) || path.size() <= kArt.size() + 4) return nullptr;
   std::string stem(path.substr(kArt.size()));
@@ -123,24 +151,48 @@ std::shared_ptr<const std::vector<uint8_t>> Serve(std::string_view path, const s
   if (stem.size() < 5 || stem.compare(stem.size() - 4, 4, ".big") != 0 || stem.find('\\') != std::string::npos)
     return nullptr;
   stem.resize(stem.size() - 4);
-  const bool sony = PlayStationPad();
-  if (!sony && (stem.size() != 1 || std::string_view("abxy").find(stem[0]) == std::string_view::npos))
-    return nullptr;
+  const Icons icons = ActiveIcons();
+  const bool sony = icons == Icons::PlayStation;
+  const bool face = stem.size() == 1 && std::string_view("abxy").find(stem[0]) != std::string_view::npos;
+  if (!sony && !face) return nullptr;
   if (nhl::mods::Provides(path)) return nullptr;
-  const auto key = (sony ? "ps/" : "xbox/") + stem;
+  // Switch: the face-button prompts show the pad's own labels, the swapped Xbox pictures.
+  const char *swapped = icons == Icons::Switch ? SwappedFace(stem) : nullptr;
+  const std::string art = swapped ? swapped : stem;
+  const auto key = (sony ? "ps/" : icons == Icons::Switch ? "switch/" : "xbox/") + stem;
   // Each icon is redrawn once and kept (a few KB each); one that stays is remembered as such.
   static std::mutex mu;
   static std::unordered_map<std::string, std::shared_ptr<const std::vector<uint8_t>>> made;
   std::lock_guard<std::mutex> guard(mu);
   if (auto it = made.find(key); it != made.end()) return it->second;
+  if (icons == Icons::Switch) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+      REXLOG_INFO("[ps-buttons] Switch button icons: A/B and X/Y swapped (bottom B, right A, left Y, top X)");
+  }
+  // The icon's own archive carries its placement in the prompt movie (a.big's icon sits at
+  // (86,155), b.big's at (191,171)): keep the stem's archive and redraw its texture with the
+  // swapped letter, or the icon lands where the other button's prompt is and disappears.
   std::ifstream in(host, std::ios::binary);
   const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  auto out = raw.empty() ? nullptr : nhl::branding::ControllerButton(raw, stem, sony);
+  std::shared_ptr<const std::vector<uint8_t>> out;
+  if (!raw.empty()) {
+    // The native menu redraws the Xbox face art; Switch redraws the swapped letter.
+    out = nhl::branding::ControllerButton(raw, art, sony);
+    if (!out && swapped) {
+      std::ifstream other(host.parent_path() / (art + ".big"), std::ios::binary);
+      const std::vector<uint8_t> swapped_raw((std::istreambuf_iterator<char>(other)),
+                                              std::istreambuf_iterator<char>());
+      if (!swapped_raw.empty()) out = std::make_shared<std::vector<uint8_t>>(swapped_raw);
+    }
+  }
   if (out) {
-    REXLOG_INFO("[ps-buttons] {}: {} icon", stem, sony ? "PlayStation" : "Xbox");
+    if (sony) REXLOG_INFO("[ps-buttons] {}: PlayStation icon", stem);
+    else if (swapped) REXLOG_INFO("[ps-buttons] {}: Switch icon ({} art)", stem, art);
+    else REXLOG_INFO("[ps-buttons] {}: Xbox icon", stem);
     // Test: NHL_PS_BUTTONS_DUMP=<dir> also writes each redrawn icon file there
     // (tools/e2e/ps_button_icons.ps1 makes a contact sheet of them).
-    if (const char *dump = std::getenv("NHL_PS_BUTTONS_DUMP"); sony && dump && *dump) {
+    if (const char *dump = std::getenv("NHL_PS_BUTTONS_DUMP"); (sony || swapped) && dump && *dump) {
       std::error_code ec;
       std::filesystem::create_directories(dump, ec);
       std::ofstream(std::filesystem::path(dump) / (stem + ".big"), std::ios::binary)

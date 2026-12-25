@@ -1063,7 +1063,8 @@ void NhlEnhancementsDialog::DrawHeader(const std::vector<int>& pages, bool invit
     const float y = top + U(3);
     dl->AddRectFilled({x0,y},{x0+U(6),y+U(38)}, FrontCanvas::red);
     dl->AddText(g_front_display,U(45),{x0+U(20),y-U(6)},rinkside::U32(p.ink),"SETTINGS");
-    const char* hint = ps_buttons::PlayStationPad() ? "L1   /   R1      Change page" : "LB   /   RB      Change page";
+    const char* hint = ps_buttons::PlayStationPad() ? "L1   /   R1      Change page"
+                      : ps_buttons::SwitchPad() ? "L   /   R      Change page" : "LB   /   RB      Change page";
     const float hintW = ImGui::CalcTextSize(hint).x;
     dl->AddText({x0+avail-hintW,y+U(9)},rinkside::U32(p.ink2),hint);
     const float ty = y+U(53), width = avail/count;
@@ -2773,7 +2774,8 @@ void NhlEnhancementsDialog::DrawFooter() {
     if (rinkside::Button("Cancel", rinkside::Kind::Ghost)) confirm_exit_ = false;
   }
   // How to close it, at the right.
-  const char* hint = full_settings_ ? (ps_buttons::PlayStationPad() ? "Circle    Back" : "B    Back") : "F1 or Guide closes the menu";
+  const char* hint = full_settings_ ? (ps_buttons::PlayStationPad() ? "Circle    Back"
+                                      : ps_buttons::SwitchPad() ? "A    Back" : "B    Back") : "F1 or Guide closes the menu";
   ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.82f);
   const float hw = ImGui::CalcTextSize(hint).x;
   ImGui::SameLine(x0 + avail - hw);

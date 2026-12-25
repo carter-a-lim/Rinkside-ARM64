@@ -48,15 +48,17 @@ const PAD_BUTTONS: [&str; 16] = [
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT",
     "DPAD_RIGHT",
 ];
-/// The Switch layout's pad_remap: input A's value goes to B, B to A, X to Y, Y to X
-/// (a Switch pad's A is where an Xbox pad's B is, and so on).
-const PAD_REMAP_SWITCH: &str = "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
-
-/// The pad_remap a controller layout writes: Switch swaps A/B and X/Y (the same as
-/// the "Invert face buttons" remap preset); Xbox and PlayStation leave every input
-/// as itself.
-fn layout_remap(layout: &str) -> &'static str {
-    if layout == "switch" { PAD_REMAP_SWITCH } else { "" }
+/// The Controller layout the view shows: the stored one, or Auto when unset and no
+/// manual remap is set, Custom when unset and pad_remap is set.
+fn layout_view(stored: &str, remap: &str) -> &'static str {
+    match stored {
+        "auto" => "auto",
+        "xbox" => "xbox",
+        "switch" => "switch",
+        "playstation" => "playstation",
+        "custom" => "custom",
+        _ => if remap.is_empty() { "auto" } else { "custom" },
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -2989,13 +2991,11 @@ impl App {
             })
             .collect();
         let remap = gs.str("pad_remap", "");
-        // The stored layout ("" = the default, which leaves the icons to the game's
-        // own detection); the view shows the default as Xbox.
-        let layout = match gs.str("pad_layout", "").as_str() {
-            "switch" => "switch",
-            "playstation" => "playstation",
-            _ => "xbox",
-        };
+        // The stored layout: Auto (the game's own detection), Xbox, Switch, PlayStation,
+        // or Custom (the manual pad_remap). Empty is the default: Auto, unless a manual
+        // remap is set.
+        let layout = layout_view(&gs.str("pad_layout", ""), &remap);
+        let sony = rinkside_core::pad::sony_pad_connected();
         // Defaults as the game's (nhl_settings.h, the SDK's vsync cvar, nhllegacy_app.h).
         let hud = (
             gs.bool("vsync", true),
@@ -3008,7 +3008,7 @@ impl App {
             gs.bool("goal_cards", true),
         );
         let key = format!(
-            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{}/{}/{hud:?}",
+            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{sony}/{}/{}/{hud:?}",
             gs.int("supersampling", 1),
             gs.bool("render_1080p", false),
             gs.int("anisotropic", 5),
@@ -3074,6 +3074,7 @@ impl App {
         v.pad_values = pad;
         v.pad_remap = remap;
         v.pad_layout = layout.to_string();
+        v.pad_sony = sony;
         v.pad_mute_p2 = gs.bool("pad_mute_p2", false);
         v.menu_kbm = gs.bool("menu_kbm", true);
         self.settings_key = key;
@@ -3081,7 +3082,8 @@ impl App {
 
     /// Controller settings: `values` maps `pad_*` keys to their new values, so a preset
     /// is one save. A value out of range or of the wrong kind is skipped. `pad_layout`
-    /// also writes the layout's `pad_remap` (Switch swaps A/B and X/Y).
+    /// picks the icon set (Auto, Xbox, Switch, PlayStation, or Custom for the manual
+    /// remap); it never touches `pad_remap`, which is its own setting.
     fn set_controller(&mut self, values: &Value) {
         let Some(values) = values.as_object() else { return };
         let s = self.game_settings();
@@ -3106,12 +3108,12 @@ impl App {
             } else if key == "pad_layout" {
                 if let Some(layout) = value.as_str() {
                     let layout = match layout {
-                        "" => "",
-                        "xbox" | "switch" | "playstation" => layout,
+                        "" | "auto" | "xbox" | "switch" | "playstation" | "custom" => layout,
                         _ => continue,
                     };
+                    // The layout only picks the icon set; pad_remap is its own setting
+                    // (the advanced remap rows), so neither touches the other.
                     s.set_str("pad_layout", layout);
-                    s.set_str("pad_remap", layout_remap(layout));
                 }
             }
         }
@@ -3597,19 +3599,16 @@ mod tests {
     }
 
     #[test]
-    fn switch_layout_swaps_a_b_and_x_y() {
-        let out: Vec<&str> = PAD_REMAP_SWITCH.split(',').collect();
-        assert_eq!(out.len(), PAD_BUTTONS.len());
-        assert!(out.iter().all(|n| PAD_BUTTONS.contains(n)), "{out:?}");
-        let at = |name: &str| out[PAD_BUTTONS.iter().position(|&b| b == name).unwrap()];
-        assert_eq!((at("A"), at("B"), at("X"), at("Y")), ("B", "A", "Y", "X"));
-        for name in ["LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"] {
-            assert_eq!(at(name), name);
-        }
-        // The preset sets pad_remap; Xbox and PlayStation leave every input as itself.
-        assert_eq!(layout_remap("switch"), PAD_REMAP_SWITCH);
-        assert_eq!(layout_remap("xbox"), "");
-        assert_eq!(layout_remap("playstation"), "");
-        assert_eq!(layout_remap(""), "");
+    fn controller_layout_view_shows_auto_or_custom_for_the_default() {
+        assert_eq!(layout_view("", ""), "auto");
+        assert_eq!(layout_view("", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "custom");
+        assert_eq!(layout_view("auto", ""), "auto");
+        assert_eq!(layout_view("auto", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "auto");
+        assert_eq!(layout_view("xbox", ""), "xbox");
+        assert_eq!(layout_view("switch", ""), "switch");
+        assert_eq!(layout_view("playstation", ""), "playstation");
+        assert_eq!(layout_view("custom", ""), "custom");
+        assert_eq!(layout_view("custom", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "custom");
+        assert_eq!(layout_view("bogus", ""), "auto");
     }
 }

@@ -1210,10 +1210,140 @@
     ["Swap stick clicks", [["L3", "R3"]]],
     ["Invert face buttons", [["A", "B"], ["X", "Y"]]],
   ];
-  // Controller layouts (the game's pad_layout): Xbox (default), Switch (A/B and X/Y
-  // swapped in pad_remap; the prompts stay Xbox letters) and PlayStation (PlayStation
-  // button icons, NHL_BUTTON_ICONS=playstation).
-  const PAD_LAYOUTS = [["xbox", "Xbox"], ["switch", "Switch"], ["playstation", "PlayStation"]];
+  // Controller layouts (the game's pad_layout): Auto (default: the game's own detection,
+  // PlayStation icons on a Sony pad and Xbox art otherwise), Xbox, Switch (the Switch
+  // labels: the Xbox art with A/B and X/Y swapped; the input stays positional),
+  // PlayStation (PlayStation button icons) and Custom (the manual pad_remap from
+  // Advanced controller settings). The layout only picks the icon set; pad_remap is its
+  // own setting and no layout touches it.
+  const PAD_LAYOUTS = [["auto", "Auto"], ["xbox", "Xbox"], ["switch", "Switch"], ["playstation", "PlayStation"], ["custom", "Custom"]];
+  // The pad picture in Settings > Controller: the face buttons in the selected
+  // layout's own labels. Xbox: A bottom, B right, X left, Y top. Switch: A right,
+  // B bottom, X top, Y left. PlayStation: ✕ bottom, ○ right, □ left, △ top. Custom:
+  // the manual remap's output for each face button (bottom A, right B, left X, top Y).
+  const PAD_ART = {
+    xbox: { top: "Y", left: "X", right: "B", bottom: "A" },
+    switch: { top: "X", left: "Y", right: "A", bottom: "B" },
+    playstation: { top: "tri", left: "sq", right: "cir", bottom: "cross" },
+  };
+  const PAD_ART_WORDS = {
+    tri: "triangle", sq: "square", cir: "circle", cross: "cross",
+    BACK: "Back", START: "Start", DPAD_UP: "D-pad up", DPAD_DOWN: "D-pad down", DPAD_LEFT: "D-pad left", DPAD_RIGHT: "D-pad right",
+  };
+  const PAD_ART_SHORT = { BACK: "BK", START: "ST", DPAD_UP: "DU", DPAD_DOWN: "DD", DPAD_LEFT: "DL", DPAD_RIGHT: "DR" };
+  // What each button does in the game. The face buttons are the game's A/B/X/Y actions
+  // (A select/continue, B back/cancel); the other parts are the same in every layout.
+  const PAD_FACE_OUT = { bottom: "A", right: "B", left: "X", top: "Y" };
+  const PAD_ACTIONS = {
+    A: "Select / Continue", B: "Back / Cancel", X: "the game's X", Y: "the game's Y",
+    LB: "change page", RB: "change page", LT: "trigger", RT: "trigger", L3: "stick click", R3: "stick click",
+    BACK: "Back button", START: "Start button", DPAD_UP: "D-pad up", DPAD_DOWN: "D-pad down", DPAD_LEFT: "D-pad left", DPAD_RIGHT: "D-pad right",
+  };
+  const PAD_PARTS = {
+    dpad: "D-pad → move / navigate", ls: "Left stick → move / skate", rs: "Right stick → stickhandle / aim",
+    lb: "LB → change page", rb: "RB → change page",
+  };
+  // What the picture shows right now: the stored layout, the art it resolves to (Auto is
+  // PlayStation on a Sony pad, Xbox otherwise) and the manual remap.
+  const padArtState = () => {
+    const stored = PAD_LAYOUTS.some(([k]) => k === S.pad_layout) ? S.pad_layout : "auto";
+    const art = stored === "auto" ? (S.pad_sony ? "playstation" : "xbox") : stored;
+    return { stored, art, map: padMap() };
+  };
+  function padArtSvg(st) {
+    const { stored, art, map } = st;
+    const b = art === "custom"
+      ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
+      : PAD_ART[art];
+    const word = (v) => PAD_ART_WORDS[v] || v;
+    const mark = (v) => {
+      if (v === "tri") return '<path class="pad-mark" d="M0 -4.4 L4.6 3.6 H-4.6 Z"/>';
+      if (v === "sq") return '<rect class="pad-mark" x="-3.7" y="-3.7" width="7.4" height="7.4"/>';
+      if (v === "cir") return '<circle class="pad-mark" r="3.9"/>';
+      if (v === "cross") return '<path class="pad-mark" d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5"/>';
+      const text = PAD_ART_SHORT[v] || v;
+      const size = text.length > 1 ? 8.5 : 11.5;
+      return `<text class="pad-mark" x="0" y="0.6" text-anchor="middle" dominant-baseline="central" style="font-size:${size}px">${esc(text)}</text>`;
+    };
+    const face = (x, y, pos) => {
+      const v = b[pos];
+      const out = art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[pos])] : PAD_FACE_OUT[pos];
+      const what = `${word(v)}: ${PAD_ACTIONS[out] || out}`;
+      return `<g class="pad-face" data-key="${pos}" transform="translate(${x} ${y})"><circle class="pad-btn" r="8.2"/>${mark(v)}<circle class="pad-hit" r="10" role="button" tabindex="0" aria-label="${esc(what)}"/></g>`;
+    };
+    const name = stored === "auto"
+      ? `Auto (${art === "playstation" ? "PlayStation pad" : "Xbox art"})`
+      : PAD_LAYOUTS.find(([k]) => k === stored)[1];
+    const label = `${name} pad face buttons: ${word(b.top)} top, ${word(b.right)} right, ${word(b.bottom)} bottom, ${word(b.left)} left`;
+    return `<svg class="pad-art" viewBox="0 0 160 104" role="group" aria-label="${esc(label)}">
+      <rect class="pad-bumper" data-key="lb" x="42" y="14" width="26" height="14" rx="4"/>
+      <rect class="pad-bumper" data-key="rb" x="92" y="14" width="26" height="14" rx="4"/>
+      <path class="pad-body" d="M80 26C70 26 58 24 48 24 34 24 22 32 17 46 12 60 11 78 17 88 21 95 31 97 38 91 45 85 50 76 56 70 62 65 70 64 80 64 90 64 98 65 104 70 110 76 115 85 122 91 129 97 139 95 143 88 149 78 148 60 143 46 138 32 126 24 112 24 102 24 90 26 80 26Z"/>
+      <g class="pad-stick-g" data-key="ls">
+        <circle class="pad-stick" cx="46" cy="36" r="7"/>
+        <circle class="pad-dot" cx="46" cy="36" r="2.4"/>
+        <circle class="pad-hit" cx="46" cy="36" r="8.5" role="button" tabindex="0" aria-label="Left stick: move / skate"/>
+      </g>
+      <path class="pad-dpad" data-key="dpad" d="M43 51h6v6h6v6h-6v6h-6v-6h-6v-6h6z"/>
+      <g class="pad-stick-g" data-key="rs">
+        <circle class="pad-stick" cx="88" cy="56" r="7"/>
+        <circle class="pad-dot" cx="88" cy="56" r="2.4"/>
+        <circle class="pad-hit" cx="88" cy="56" r="8.5" role="button" tabindex="0" aria-label="Right stick: stickhandle / aim"/>
+      </g>
+      <rect class="pad-pill" x="64" y="38" width="9" height="4.5" rx="2.2"/>
+      <rect class="pad-pill" x="87" y="38" width="9" height="4.5" rx="2.2"/>
+      <rect class="pad-hit" data-key="lb" x="42" y="13" width="26" height="11" rx="4" role="button" tabindex="0" aria-label="LB: change page"/>
+      <rect class="pad-hit" data-key="rb" x="92" y="13" width="26" height="11" rx="4" role="button" tabindex="0" aria-label="RB: change page"/>
+      <rect class="pad-hit" data-key="dpad" x="36" y="50" width="20" height="20" role="button" tabindex="0" aria-label="D-pad: move / navigate"/>
+      ${face(116, 34, "top")}
+      ${face(103, 47, "left")}
+      ${face(129, 47, "right")}
+      ${face(116, 60, "bottom")}
+    </svg>`;
+  }
+  // Clicking a button on the pad picture presses it and says what it does in the game.
+  let padPressed = null;
+  const padArtBox = $("#padLayoutArt");
+  const padCap = $("#padLayoutCap");
+  const padCapText = (key) => {
+    if (!key) return "";
+    if (PAD_PARTS[key]) return PAD_PARTS[key];
+    const { art, map } = padArtState();
+    const b = art === "custom"
+      ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
+      : PAD_ART[art];
+    const out = art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[key])] : PAD_FACE_OUT[key];
+    const label = PAD_ART_WORDS[b[key]] || b[key];
+    const action = PAD_ACTIONS[out] || out;
+    return `${label.charAt(0).toUpperCase()}${label.slice(1)} → ${action}`;
+  };
+  const paintPadPressed = () => {
+    if (!padArtBox) return;
+    padArtBox.querySelectorAll("[data-key]").forEach((el) => el.classList.toggle("pressed", el.dataset.key === padPressed));
+    const text = padCapText(padPressed);
+    if (padCap) {
+      setText(padCap, text || "Click a button");
+      padCap.classList.toggle("on", !!text);
+    }
+  };
+  const pressPad = (key) => {
+    padPressed = padPressed === key ? null : key;
+    paintPadPressed();
+  };
+  if (padArtBox) {
+    padArtBox.addEventListener("click", (e) => {
+      const hit = e.target.closest("[data-key]");
+      if (hit) pressPad(hit.dataset.key);
+      else if (e.target.closest("svg") && padPressed) { padPressed = null; paintPadPressed(); }
+    });
+    padArtBox.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const hit = e.target.closest("[data-key]");
+      if (!hit) return;
+      e.preventDefault();
+      pressPad(hit.dataset.key);
+    });
+  }
   const remapOf = (pairs) => {
     const map = PAD_KEYS.slice();
     for (const [a, b] of pairs) {
@@ -1233,9 +1363,20 @@
     ["ls", "rs"].forEach((side, s) => STICK_FIELDS.forEach((f, n) => { values[`pad_${side}_${f}`] = preset[s + 1][n]; }));
     return values;
   };
+  const openControllerPanel = () => {
+    const panel = $("#controllerPanel");
+    if (panel.hidden) {
+      panel.hidden = false;
+      setText($("#controllerOpenText"), "Close");
+    }
+  };
   const pad = {
     layout: Select($("#padLayout"), (i) => {
-      if (i < PAD_LAYOUTS.length) padSet({ pad_layout: PAD_LAYOUTS[i][0] });
+      if (i >= PAD_LAYOUTS.length) return;
+      const key = PAD_LAYOUTS[i][0];
+      padSet({ pad_layout: key });
+      // Custom is the advanced remap: open the panel so the remap rows are in view.
+      if (key === "custom") openControllerPanel();
     }),
     stickPreset: Select($("#padStickPreset"), (i) => { if (i < STICK_PRESETS.length) padSet(stickValues(STICK_PRESETS[i])); }),
     lsCurve: Select($("#padLsCurve"), (i) => padSet({ pad_ls_curve: i })),
@@ -1288,8 +1429,19 @@
     padSet({ ...stickValues(STICK_PRESETS[0]), pad_layout: "", pad_remap: "", pad_rumble: 100, pad_mute_p2: false }));
   function paintController() {
     const values = S.pad_values || {};
-    const layout = PAD_LAYOUTS.findIndex(([k]) => k === (S.pad_layout || "xbox"));
+    const st = padArtState();
+    const map = st.map;
+    const layout = PAD_LAYOUTS.findIndex(([k]) => k === st.stored);
     pad.layout.set(PAD_LAYOUTS.map(([, n]) => n), layout < 0 ? 0 : layout);
+    const art = $("#padLayoutArt");
+    const artKey = st.stored === "custom" ? `custom:${map.slice(0, 4).join(",")}` : st.stored === "auto" ? `auto:${st.art}` : st.stored;
+    if (art && art.dataset.key !== artKey) {
+      art.dataset.key = artKey;
+      art.dataset.layout = st.stored;
+      art.innerHTML = padArtSvg(st);
+      padPressed = null;
+      paintPadPressed();
+    }
     const stick = (side) => STICK_FIELDS.map((f) => values[`pad_${side}_${f}`]);
     const ls = stick("ls"), rs = stick("rs");
     const preset = STICK_PRESETS.findIndex((p) => p[1].every((v, n) => v === ls[n]) && p[2].every((v, n) => v === rs[n]));
@@ -1303,7 +1455,6 @@
       setVal(input, String(values[key]));
       paintSlider(input, fmt);
     }
-    const map = padMap();
     const remap = REMAP_PRESETS.findIndex((p) => remapOf(p[1]).every((k, i) => k === map[i]));
     const remapNames = REMAP_PRESETS.map((p) => p[0]);
     if (remap < 0) remapNames.push("Custom");

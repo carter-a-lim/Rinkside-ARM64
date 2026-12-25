@@ -15,6 +15,7 @@ pub mod launcher_log;
 pub mod macos;
 pub mod mods;
 pub mod music;
+pub mod pad;
 pub mod roster_saves;
 pub mod mover;
 pub mod packs;
