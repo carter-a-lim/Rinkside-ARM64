@@ -216,20 +216,21 @@ index 3d25ae2..c9f76b6 100644
 +
  #endif  // REX_PLATFORM_LINUX || REX_PLATFORM_MAC
 diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-index d7d77df..2edda45 100644
+index d7d77df..186b3e9 100644
 --- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
 +++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-@@ -11,6 +11,9 @@
- #include "rex/graphics/metal/metal_draw_resolution_scale.h"
+@@ -27,6 +27,10 @@
+ #include <utility>
+ #include <vector>
  
- #import <Metal/Metal.h>
 +#if REX_PLATFORM_IOS
 +#import <Foundation/Foundation.h>
 +#endif
- 
- #if __has_include("rinkside_metal_warmup.h")
- #include "rinkside_metal_warmup.h"
-@@ -153,6 +156,37 @@ void MetalPipelineCache::InitializeDurableStorage(
++
+ #include "xxhash.h"
+ #include "rex/cvar.h"
+ #include <rex/logging/log_category.h>
+@@ -153,6 +157,37 @@ void MetalPipelineCache::InitializeDurableStorage(
    REXLOG_INFO("MetalDurability: cvars metallib={} archive={} cache_root='{}' title {:08X}",
                ::rex::graphics::metal::GetMetalSettings().metal_pipeline_metallib_cache.Get(), ::rex::graphics::metal::GetMetalSettings().metal_pipeline_binary_archive.Get(),
                cache_root.string(), title_id);
