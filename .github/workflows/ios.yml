@@ -216,7 +216,10 @@ jobs:
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios
           cargo +stable build --locked --release -p nhl-legacy-builder --lib --target aarch64-apple-ios
           lipo target/aarch64-apple-ios/release/libnhl_builder.a -verify_arch arm64
-          nm -gU target/aarch64-apple-ios/release/libnhl_builder.a | grep -q '_nhl_builder_install$'
+          # Apple nm (Xcode 26) cannot parse the LLVM 23 bitcode in Rust 1.101 thin-LTO objects;
+          # the archive symbol table still carries the C ABI names as plain text.
+          grep -aq '_nhl_builder_install' target/aarch64-apple-ios/release/libnhl_builder.a
+          grep -aq '_nhl_builder_last_error' target/aarch64-apple-ios/release/libnhl_builder.a
       - name: Upload the static library
         uses: actions/upload-artifact@v4
         with:
