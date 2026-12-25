@@ -49,6 +49,13 @@ const step = (name, ok, detail = "") => {
 const readIni = () => Object.fromEntries(fs.readFileSync(ini, "utf8").split(/\r?\n/).filter(Boolean)
   .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
 const padKeys = (kv) => Object.keys(kv).filter((k) => k.startsWith("pad_")).sort();
+// The remaps around the Switch pad: the verified PowerA Core (Plus) Wired profile
+// (20D6:A711 on the direct SDL path: raw A/B/X/Y -> B/Y/A/X), the swap (the Invert face
+// buttons preset), flipping the bumpers and triggers (USER), and the identity (DOUBLE).
+const POWERA = "B,Y,A,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+const SWAP = "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+const USER = "A,B,X,Y,LT,RT,LB,RB,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+const DOUBLE = "A,B,X,Y,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
 
 let ws, seq = 0;
 const pending = new Map();
@@ -76,7 +83,8 @@ const pick = (hostSel, text) => js(`
   const opt = [...document.querySelectorAll(".menu button[data-i]")].find((b) => b.textContent.trim() === ${JSON.stringify(text)});
   if (!opt) throw new Error("no option " + ${JSON.stringify(text)});
   opt.click();
-  await new Promise((r) => setTimeout(r, 400));`);
+  // The state round trip can take a while on a slow machine: let it land.
+  await new Promise((r) => setTimeout(r, 900));`);
 const label = (hostSel) => js(`return document.querySelector(${JSON.stringify(hostSel)} + " .select-btn span").textContent;`);
 
 try {
@@ -113,10 +121,12 @@ try {
     const r = row.getBoundingClientRect(), t = txt.getBoundingClientRect(), b = title.getBoundingClientRect();
     const a = art ? art.getBoundingClientRect() : null;
     return { rowH: Math.round(r.height), hasSubtext: !!txt.querySelector("small"),
+      subtext: txt.querySelector("small") ? txt.querySelector("small").textContent : "",
       titleToDivider: Math.round(r.bottom - b.bottom),
       artRightOfText: !!a && a.left >= t.right && a.right <= r.right && a.width >= 140 };`);
-  step("Controller layout row: the picture replaces the subtext and sits beside the title with room to spare",
-    gap.rowH >= 110 && !gap.hasSubtext && gap.titleToDivider >= 24 && gap.artRightOfText, JSON.stringify(gap));
+  step("Controller layout row: the picture sits beside the title and the subtext says what the layout changes",
+    gap.rowH >= 110 && gap.hasSubtext && gap.subtext === "Changes the in-game button prompts." &&
+    gap.titleToDivider >= 24 && gap.artRightOfText, JSON.stringify(gap));
 
   await js(`document.querySelector("#controllerOpen").click();`);
   await sleep(400);
@@ -137,10 +147,10 @@ try {
   for (let i = 0; i < 20 && !(await js(`return !!document.querySelector("#padLayoutArt svg");`)); i++) await sleep(100);
   // The pad picture: the selected layout's controller art (Xbox, PlayStation or Switch)
   // with its data-key buttons, and for Custom the remap's output labels.
-  const PAD_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,lb,left,ls,rb,right,rs,top";
-  const XBOX_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,guide,lb,left,ls,menu,rb,right,rs,share,top,view";
-  const PS_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,lb,left,ls,options,ps,rb,right,rs,share,top";
-  const SWITCH_KEYS = "bottom,capture,dpad-down,dpad-left,dpad-right,dpad-up,home,lb,left,ls,minus,plus,rb,right,rs,top";
+  const PAD_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,lb,left,ls,lt,rb,right,rs,rt,top";
+  const XBOX_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,lb,left,ls,lt,menu,rb,right,rs,rt,top,view";
+  const PS_KEYS = "bottom,dpad-down,dpad-left,dpad-right,dpad-up,lb,left,ls,lt,options,ps,rb,right,rs,rt,share,top";
+  const SWITCH_KEYS = "bottom,capture,dpad-down,dpad-left,dpad-right,dpad-up,home,lb,left,ls,lt,minus,plus,rb,right,rs,rt,top";
   const art = () => js(`
     const box = document.querySelector("#padLayoutArt"), s = box && box.querySelector("svg");
     return s ? { layout: box.dataset.layout, art: box.dataset.art, label: s.getAttribute("aria-label"),
@@ -149,21 +159,27 @@ try {
       text: [...s.querySelectorAll("text:not(.pad-label)")].map((t) => t.textContent).join(""),
       marks: s.querySelectorAll(".pad-mark").length } : null;`);
   const autoArt = await art();
-  step("Auto picture: the game's own detection (Xbox art unless a Sony pad is connected)",
-    !!autoArt && autoArt.layout === "auto" && autoArt.keys === (autoArt.art === "xbox" ? XBOX_KEYS : PS_KEYS) &&
-    ((autoArt.art === "xbox" && /^Auto \(Xbox art\)/.test(autoArt.label) && /A bottom/.test(autoArt.label) && /B right/.test(autoArt.label) && autoArt.labels === "LB,RB") ||
-     (autoArt.art === "playstation" && /^Auto \(PlayStation pad\)/.test(autoArt.label) && /cross bottom/.test(autoArt.label) && autoArt.labels === "L1,R1")), JSON.stringify(autoArt));
+  step("Auto picture: the connected pad's layout (PlayStation on a Sony pad, Switch on a Switch pad, Xbox otherwise)",
+    !!autoArt && autoArt.layout === "auto" && autoArt.keys === (autoArt.art === "xbox" ? XBOX_KEYS : autoArt.art === "switch" ? SWITCH_KEYS : PS_KEYS) &&
+    ((autoArt.art === "xbox" && /^Auto \(Xbox art\)/.test(autoArt.label) && /A bottom/.test(autoArt.label) && /B right/.test(autoArt.label) && autoArt.labels === "") ||
+     (autoArt.art === "switch" && /^Auto \(Switch pad\)/.test(autoArt.label) && /A right/.test(autoArt.label) && /B bottom/.test(autoArt.label) && autoArt.labels === "") ||
+     (autoArt.art === "playstation" && /^Auto \(PlayStation pad\)/.test(autoArt.label) && /cross bottom/.test(autoArt.label) && autoArt.labels === "")), JSON.stringify(autoArt));
   await pick("#padLayout", "Switch");
   kv = readIni();
-  step("Switch layout -> pad_layout=switch, no pad_remap (the input stays positional)",
-    kv.pad_layout === "switch" && (kv.pad_remap ?? "") === "", JSON.stringify(kv));
-  step("Switch layout leaves the remap at Default and A -> A",
-    (await label("#padRemapPreset")) === "Default" &&
-    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "A");
+  const switchRemap = kv.pad_remap ?? "";
+  const switchProfile = switchRemap === POWERA;
+  step("Switch layout -> pad_layout=switch, pad_remap the verified PowerA profile B,Y,A,X (none for other pads or XOutput's virtual pad)",
+    kv.pad_layout === "switch" && (switchRemap === POWERA || switchRemap === ""), JSON.stringify(kv));
+  step("Switch layout shows the remap: Custom with A -> B for the PowerA profile (or Default with A -> A)",
+    switchProfile
+      ? (await label("#padRemapPreset")) === "Custom" &&
+        (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "B"
+      : (await label("#padRemapPreset")) === "Default" &&
+        (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "A");
   const switchArt = await art();
-  step("Switch picture: A right, B bottom, X top, Y left, L/R bumper labels, small buttons",
+  step("Switch picture: A right, B bottom, X top, Y left, no labels, small buttons",
     !!switchArt && switchArt.layout === "switch" && switchArt.art === "switch" && switchArt.keys === SWITCH_KEYS &&
-    switchArt.labels === "L,R" &&
+    switchArt.labels === "" &&
     /A right/.test(switchArt.label) && /B bottom/.test(switchArt.label) &&
     /X top/.test(switchArt.label) && /Y left/.test(switchArt.label), JSON.stringify(switchArt));
   await js(`document.querySelector("#controllerSec").scrollIntoView({ block: "start" });`);
@@ -188,17 +204,17 @@ try {
         .map((a) => a.getAttribute("class").replace("pad-dir pad-dir-", "")).sort().join(",") } : null;`);
   await clickAt('#padLayoutArt g[data-key="bottom"] .pad-hit');
   const pressBottom = await pressed();
-  step("Switch: clicking the bottom button presses it and reads B -> Select / Continue",
+  step("Switch: clicking the bottom button (the Switch's B) presses it and reads B -> Select / Continue (position-linked)",
     pressBottom.keys.join() === "bottom" && pressBottom.cap === "B → Select / Continue" && pressBottom.on, JSON.stringify(pressBottom));
-  step("clicking lights the button itself (the dark fill turns the accent red)",
-    (await fillOf('#padLayoutArt g[data-key="bottom"] circle')) === "rgb(200, 16, 46)",
+  step("clicking lights the button itself (the dark fill turns white)",
+    (await fillOf('#padLayoutArt g[data-key="bottom"] circle')) === "rgb(255, 255, 255)",
     await fillOf('#padLayoutArt g[data-key="bottom"] circle'));
   await js(`document.querySelector("#controllerSec").scrollIntoView({ block: "start" });`);
   await sleep(300);
   await shot("1b-layout-switch-pressed");
   await clickAt('#padLayoutArt g[data-key="right"] .pad-hit');
   const pressRight = await pressed();
-  step("Switch: clicking the right button moves the press and reads A -> Back / Cancel",
+  step("Switch: clicking the right button (the Switch's A) moves the press and reads A -> Back / Cancel",
     pressRight.keys.join() === "right" && pressRight.cap === "A → Back / Cancel", JSON.stringify(pressRight));
   await clickAt('#padLayoutArt g[data-key="right"] .pad-hit');
   const pressOff = await pressed();
@@ -220,7 +236,8 @@ try {
     pressSwitchLb.keys.join() === "lb" && pressSwitchLb.cap === "L → change page", JSON.stringify(pressSwitchLb));
   await clickAt('#padLayoutArt [data-key="lb"] .pad-hit');
   for (const [key, cap] of [["minus", "Minus → Back button"], ["plus", "Plus → Start button"],
-    ["capture", "Capture → Screenshot / Capture"], ["home", "Home → Home / Guide"]]) {
+    ["capture", "Capture → Screenshot / Capture"], ["home", "Home → Home / Guide"],
+    ["lt", "ZL → trigger"], ["rt", "ZR → trigger"]]) {
     await clickAt(`#padLayoutArt [data-key="${key}"] .pad-hit`);
     const p = await pressed();
     step(`Switch: clicking ${key} lights it and reads ${cap}`,
@@ -229,12 +246,12 @@ try {
   }
   await pick("#padLayout", "PlayStation");
   kv = readIni();
-  step("PlayStation layout -> pad_layout=playstation, pad_remap untouched",
-    kv.pad_layout === "playstation" && (kv.pad_remap ?? "") === "", JSON.stringify(kv));
+  step("PlayStation layout -> pad_layout=playstation, the Switch pad's remap stays",
+    kv.pad_layout === "playstation" && kv.pad_remap === switchRemap, JSON.stringify(kv));
   const psArt = await art();
-  step("PlayStation picture: triangle top, circle right, cross bottom, square left, L1/R1 labels, small buttons",
+  step("PlayStation picture: triangle top, circle right, cross bottom, square left, no labels, small buttons",
     !!psArt && psArt.layout === "playstation" && psArt.art === "playstation" && psArt.keys === PS_KEYS &&
-    psArt.labels === "L1,R1" &&
+    psArt.labels === "" &&
     /triangle top/.test(psArt.label) && /circle right/.test(psArt.label) &&
     /cross bottom/.test(psArt.label) && /square left/.test(psArt.label), JSON.stringify(psArt));
   await clickAt('#padLayoutArt g[data-key="bottom"] .pad-hit');
@@ -247,7 +264,8 @@ try {
   step("PlayStation: the left bumper reads L1 -> change page",
     pressPsLb.keys.join() === "lb" && pressPsLb.cap === "L1 → change page", JSON.stringify(pressPsLb));
   await clickAt('#padLayoutArt [data-key="lb"] .pad-hit');
-  for (const [key, cap] of [["share", "Share → Back button"], ["options", "Options → Start button"], ["ps", "PS → Home / Guide"]]) {
+  for (const [key, cap] of [["share", "Share → Back button"], ["options", "Options → Start button"], ["ps", "PS → Home / Guide"],
+    ["lt", "L2 → trigger"], ["rt", "R2 → trigger"]]) {
     await clickAt(`#padLayoutArt [data-key="${key}"] .pad-hit`);
     const p = await pressed();
     step(`PlayStation: clicking ${key} lights it and reads ${cap}`,
@@ -263,12 +281,12 @@ try {
   await shot("1c-layout-playstation");
   await pick("#padLayout", "Xbox");
   kv = readIni();
-  step("Xbox layout -> pad_layout=xbox, pad_remap untouched",
-    kv.pad_layout === "xbox" && (kv.pad_remap ?? "") === "", JSON.stringify(kv));
+  step("Xbox layout -> pad_layout=xbox, the Switch pad's remap stays",
+    kv.pad_layout === "xbox" && kv.pad_remap === switchRemap, JSON.stringify(kv));
   const xboxAgain = await art();
-  step("Xbox picture returns with LB/RB labels and the small buttons",
+  step("Xbox picture returns with the small buttons and no labels",
     !!xboxAgain && xboxAgain.layout === "xbox" && xboxAgain.art === "xbox" && xboxAgain.keys === XBOX_KEYS &&
-    xboxAgain.labels === "LB,RB", JSON.stringify(xboxAgain));
+    xboxAgain.labels === "", JSON.stringify(xboxAgain));
   await clickAt('#padLayoutArt g[data-key="bottom"] .pad-hit');
   const pressXbox = await pressed();
   step("Xbox: bottom button reads A -> Select / Continue",
@@ -280,7 +298,7 @@ try {
     pressXboxLb.keys.join() === "lb" && pressXboxLb.cap === "LB → change page", JSON.stringify(pressXboxLb));
   await clickAt('#padLayoutArt [data-key="lb"] .pad-hit');
   for (const [key, cap] of [["view", "View → Back button"], ["menu", "Menu → Start button"],
-    ["guide", "Guide → Home / Guide"], ["share", "Share → Screenshot / Capture"]]) {
+    ["lt", "LT → trigger"], ["rt", "RT → trigger"]]) {
     await clickAt(`#padLayoutArt [data-key="${key}"] .pad-hit`);
     const p = await pressed();
     step(`Xbox: clicking ${key} lights it and reads ${cap}`,
@@ -309,6 +327,23 @@ try {
   kv = readIni();
   step("Custom layout -> pad_layout=custom, pad_remap kept empty, button mapping shows under the layout row",
     kv.pad_layout === "custom" && (kv.pad_remap ?? "") === "" && !(await js(`return document.querySelector("#padCustomMap").hidden;`)), JSON.stringify(kv));
+  // A single set_controller call that picks Custom and sends a remap keeps the remap: it
+  // is the player's own, not the launcher's Switch swap.
+  await js(`await window.__TAURI__.core.invoke("call", { action: "set_controller", args: { values: { pad_layout: "custom", pad_remap: ${JSON.stringify(SWAP)} } } });`);
+  kv = readIni();
+  step("one call: Custom + a remap keeps the player's remap", kv.pad_layout === "custom" && kv.pad_remap === SWAP, JSON.stringify(kv));
+  await js(`location.reload();`);
+  for (let i = 0; i < 40 && !(await js(`return !!document.querySelector("#padLayoutArt svg");`)); i++) await sleep(250);
+  await sleep(300);
+  // The reload closed the advanced panel the rest of the run expects open.
+  await js(`if (document.querySelector("#controllerPanel").hidden) document.querySelector("#controllerOpen").click(); await new Promise((r) => setTimeout(r, 300));`);
+  const customOneCall = await art();
+  step("one call: the Custom picture shows the remap's labels (B bottom, A right, Y left, X top)",
+    !!customOneCall && customOneCall.art === "custom" && customOneCall.text === "XYAB" && /B bottom/.test(customOneCall.label), JSON.stringify(customOneCall));
+  await js(`document.querySelector("#padRemapReset").click(); await new Promise((x) => setTimeout(x, 400));`);
+  kv = readIni();
+  step("Reset remap after the one-call Custom -> pad_remap empty, layout stays Custom",
+    kv.pad_layout === "custom" && kv.pad_remap === "", JSON.stringify(kv));
   await pick("#padRemapPreset", "Flipped bumpers and triggers");
   kv = readIni();
   step("remap preset -> pad_remap with LB/LT and RB/RT swapped, layout stays Custom",
@@ -370,12 +405,13 @@ try {
   await js(`padDefaults.scrollIntoView({ block: "center" }); padDefaults.click(); await new Promise((x) => setTimeout(x, 400));`);
   kv = readIni();
   const defaults = { pad_ls_sens: "100", pad_ls_antidz: "0", pad_ls_outer: "100", pad_ls_curve: "0", pad_rs_sens: "100",
-    pad_rs_antidz: "0", pad_rs_outer: "100", pad_rs_curve: "0", pad_layout: "", pad_remap: "", pad_rumble: "100", pad_mute_p2: "0" };
-  step("Restore defaults writes every key at its default", Object.entries(defaults).every(([k, v]) => kv[k] === v), JSON.stringify(kv));
+    pad_rs_antidz: "0", pad_rs_outer: "100", pad_rs_curve: "0", pad_layout: switchProfile ? "auto" : "", pad_remap: switchRemap, pad_rumble: "100", pad_mute_p2: "0" };
+  step("Restore defaults writes every key at its default (the verified PowerA profile is written back)", Object.entries(defaults).every(([k, v]) => kv[k] === v), JSON.stringify(kv));
   await sleep(2500);
-  step("read back: Default preset, Default remap, A row reads A, layout Auto",
-    (await label("#padStickPreset")) === "Default (no change)" && (await label("#padRemapPreset")) === "Default" &&
-    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "A" &&
+  step("read back: Default preset, the Switch pad's remap, layout Auto",
+    (await label("#padStickPreset")) === "Default (no change)" &&
+    (await label("#padRemapPreset")) === (switchProfile ? "Custom" : "Default") &&
+    (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === (switchProfile ? "B" : "A") &&
     (await label("#padLayout")) === "Auto");
 
   // Custom = the button mapping under the Controller layout row: picking it shows the
@@ -390,7 +426,7 @@ try {
   const customArt = await art();
   step("Custom picture with no remap: A bottom, B right, X left, Y top",
     !!customArt && customArt.layout === "custom" && customArt.art === "custom" && customArt.text === "YXBA" &&
-    customArt.keys === XBOX_KEYS && customArt.labels === "LB,RB" &&
+    customArt.keys === XBOX_KEYS && customArt.labels === "" &&
     /A bottom/.test(customArt.label) && /B right/.test(customArt.label), JSON.stringify(customArt));
   await pick("#padRemapPreset", "Invert face buttons");
   kv = readIni();
@@ -409,12 +445,24 @@ try {
   await shot("1d-layout-custom");
   await pick("#padLayout", "Switch");
   kv = readIni();
-  step("Switch after Custom keeps the manual remap (layout and remap are orthogonal)",
-    kv.pad_layout === "switch" && kv.pad_remap === "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT", JSON.stringify(kv));
+  step("Switch after Custom keeps the player's own remap (the swap is already the mapping)",
+    kv.pad_layout === "switch" && kv.pad_remap === SWAP, JSON.stringify(kv));
   const switchWithRemap = await art();
   step("Switch picture stays the Switch labels with a remap set",
     !!switchWithRemap && switchWithRemap.layout === "switch" && switchWithRemap.art === "switch", JSON.stringify(switchWithRemap));
   step("Switch layout hides the Custom button mapping", await js(`return document.querySelector("#padCustomMap").hidden;`));
+  // A remap of the player's own on the Switch layout is followed as written: the game
+  // reads the Switch pad positionally, so the bottom button does what map[0] says.
+  await pick("#padLayout", "Custom");
+  await pick("#padRemapPreset", "Flipped bumpers and triggers");
+  await pick("#padLayout", "Switch");
+  kv = readIni();
+  step("Switch layout with a remap of the player's own keeps it", kv.pad_layout === "switch" && kv.pad_remap === USER, JSON.stringify(kv));
+  await clickAt('#padLayoutArt g[data-key="bottom"] .pad-hit');
+  const pressSwitchUser = await pressed();
+  step("Switch layout with a remap of the player's own: bottom button reads B -> Select / Continue (map[0])",
+    pressSwitchUser.keys.join() === "bottom" && pressSwitchUser.cap === "B → Select / Continue", JSON.stringify(pressSwitchUser));
+  await clickAt('#padLayoutArt g[data-key="bottom"] .pad-hit');
   await pick("#padLayout", "Custom");
   step("Custom again shows the button mapping", !(await js(`return document.querySelector("#padCustomMap").hidden;`)));
   await js(`document.querySelector("#padRemapReset").click(); await new Promise((x) => setTimeout(x, 400));`);
@@ -423,8 +471,8 @@ try {
     kv.pad_layout === "custom" && kv.pad_remap === "" && (await label("#padLayout")) === "Custom", JSON.stringify(kv));
   await pick("#padLayout", "Auto");
   kv = readIni();
-  step("Auto after Custom -> pad_layout=auto, remap empty",
-    kv.pad_layout === "auto" && kv.pad_remap === "", JSON.stringify(kv));
+  step("Auto after Custom -> pad_layout=auto, the Switch pad's remap",
+    kv.pad_layout === "auto" && kv.pad_remap === switchRemap, JSON.stringify(kv));
 
   // --- Live controller input on the pad picture ---
   // The launcher polls navigator.getGamepads() while Settings > Controller is on screen.
@@ -439,14 +487,21 @@ try {
   const padBtn = (i, on) => js(`const b = window.__pad.buttons[${i}]; b.pressed = ${on}; b.value = ${on} ? 1 : 0; await new Promise((r) => setTimeout(r, 250));`);
   const padAxis = (i, v) => js(`window.__pad.axes[${i}] = ${v}; await new Promise((r) => setTimeout(r, 250));`);
   await fakePad("Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 02ea)", "standard", 18, [0, 0, 0, 0]);
+  // The live light goes through the game's translation: with the PowerA profile's remap in
+  // pad_remap the standard pad's A input does the game's B (right), X does A (bottom).
   await padBtn(0, true);
+  const liveStdA = await pressed();
+  step("live pad (standard mapping), PowerA remap: button 0 (A input) lights right and reads B -> Back / Cancel",
+    liveStdA.keys.join() === "right" && liveStdA.cap === "B → Back / Cancel" && liveStdA.on, JSON.stringify(liveStdA));
+  await padBtn(0, false);
+  await padBtn(2, true);
   const liveStd = await pressed();
-  step("live pad (standard mapping): bottom button lights the picture and reads A -> Select / Continue",
+  step("live pad (standard mapping), PowerA remap: button 2 (X input) lights bottom and reads A -> Select / Continue",
     liveStd.keys.join() === "bottom" && liveStd.cap === "A → Select / Continue" && liveStd.on, JSON.stringify(liveStd));
   await js(`document.querySelector("#controllerSec").scrollIntoView({ block: "start" });`);
   await sleep(300);
   await shot("6-live-standard-bottom");
-  await padBtn(0, false);
+  await padBtn(2, false);
   const liveOff = await pressed();
   step("releasing the pad button clears the light and the caption",
     liveOff.keys.length === 0 && liveOff.cap === "Click a button" && !liveOff.on, JSON.stringify(liveOff));
@@ -460,6 +515,14 @@ try {
   await js(`document.querySelector("#controllerSec").scrollIntoView({ block: "start" });`);
   await sleep(300);
   await shot("6-live-standard-stick-right");
+  await padAxis(1, -0.9);
+  const liveStdLsDiag = await pressed();
+  const liveStdLsDiagStick = await stickState("ls");
+  step("live pad (standard mapping): moving the held stick updates the direction to up-right (1.00)",
+    liveStdLsDiag.keys.join() === "ls" && liveStdLsDiag.cap === "Left stick → up-right (1.00)" &&
+    liveStdLsDiagStick.dir === "up right" && liveStdLsDiagStick.arrows === "right,up",
+    JSON.stringify(liveStdLsDiag) + " / " + JSON.stringify(liveStdLsDiagStick));
+  await padAxis(1, 0);
   await padAxis(0, 0);
   const liveStdLsOff = await stickState("ls");
   step("releasing the stick clears its direction and cap offset",
@@ -474,18 +537,32 @@ try {
     liveStdDpadDiag.keys.join() === "dpad-up,dpad-right" && liveStdDpadDiag.cap === "D-pad up-right → move / navigate", JSON.stringify(liveStdDpadDiag));
   await padBtn(12, false);
   await padBtn(15, false);
-  for (const [i, key, cap] of [[8, "view", "View → Back button"], [9, "menu", "Menu → Start button"],
-    [16, "guide", "Guide → Home / Guide"], [17, "share", "Share → Screenshot / Capture"]]) {
+  for (const [i, key, cap] of [[8, "view", "View → Back button"], [9, "menu", "Menu → Start button"]]) {
     await padBtn(i, true);
     const p = await pressed();
     step(`live pad (standard mapping): button ${i} lights ${key} and reads ${cap}`,
       p.keys.join() === key && p.cap === cap && p.on, JSON.stringify(p));
     await padBtn(i, false);
   }
+  for (const [i, key, cap] of [[6, "lt", "LT → trigger"], [7, "rt", "RT → trigger"]]) {
+    await padBtn(i, true);
+    const p = await pressed();
+    step(`live pad (standard mapping): trigger button ${i} lights ${key} and reads ${cap}`,
+      p.keys.join() === key && p.cap === cap && p.on, JSON.stringify(p));
+    await padBtn(i, false);
+  }
+  for (const [i, cap] of [[16, "Guide → Home / Guide"], [17, "Share → Screenshot / Capture"]]) {
+    await padBtn(i, true);
+    const p = await pressed();
+    step(`live pad (standard mapping) on the Xbox art: button ${i} has no picture button, the caption reads ${cap}`,
+      p.keys.length === 0 && p.cap === cap && p.on, JSON.stringify(p));
+    await padBtn(i, false);
+  }
 
   // Carter's PowerA Switch pad: Chromium reports it with mapping "" and the raw HID order
-  // (buttons 0..3 = X, A, B, Y = left, bottom, right, top; 6/7 = LT/RT; 8/9 = Back/Start;
-  // 12/13 = Guide/Share; axes 2/5 = right stick, 9 = the D-pad hat, 15 = centered).
+  // (buttons 0..3 = X, A, B, Y = left, bottom, right, top, read positionally; 6/7 = LT/RT;
+  // 8/9 = Back/Start; 12/13 = Guide/Share; axes 2/5 = right stick, 9 = the D-pad hat,
+  // 15 = centered).
   await fakePad("Core (Plus) Wired Controller (Vendor: 20d6 Product: a711)", "", 14, [0.004, 0.004, 0.004, 0, 0, 0.004, 0, 0, 0, 3.286]);
   const rawCases = [
     [1, "bottom", "A → Select / Continue", "raw button 1 (bottom)"],
@@ -493,17 +570,23 @@ try {
     [2, "right", "B → Back / Cancel", "raw button 2 (right)"],
     [3, "top", "Y → the game's Y", "raw button 3 (top)"],
     [4, "lb", "LB → change page", "raw button 4 (LB)"],
-    [6, "lb", "LT → trigger", "raw button 6 (LT)"],
+    [6, "lt", "LT → trigger", "raw button 6 (LT)"],
+    [7, "rt", "RT → trigger", "raw button 7 (RT)"],
     [8, "view", "View → Back button", "raw button 8 (Back)"],
     [9, "menu", "Menu → Start button", "raw button 9 (Start)"],
-    [12, "guide", "Guide → Home / Guide", "raw button 12 (Guide)"],
-    [13, "share", "Share → Screenshot / Capture", "raw button 13 (Share)"],
   ];
   for (const [i, key, cap, name] of rawCases) {
     await padBtn(i, true);
     const p = await pressed();
     step(`PowerA raw layout: ${name} lights ${key} and reads ${cap}`,
       p.keys.join() === key && p.cap === cap && p.on, JSON.stringify(p));
+    await padBtn(i, false);
+  }
+  for (const [i, cap, name] of [[12, "Guide → Home / Guide", "raw button 12 (Guide)"], [13, "Share → Screenshot / Capture", "raw button 13 (Share)"]]) {
+    await padBtn(i, true);
+    const p = await pressed();
+    step(`PowerA raw layout on the Xbox art: ${name} has no picture button, the caption reads ${cap}`,
+      p.keys.length === 0 && p.cap === cap && p.on, JSON.stringify(p));
     await padBtn(i, false);
   }
   await padAxis(0, 0.9);
@@ -566,16 +649,17 @@ try {
   await pick("#padLayout", "Switch");
   await padBtn(1, true);
   const rawSwitchBottom = await pressed();
-  step("PowerA raw layout on the Switch layout: bottom button reads B -> Select / Continue",
+  step("PowerA raw layout on the Switch layout: bottom button reads B -> Select / Continue (position-linked)",
     rawSwitchBottom.keys.join() === "bottom" && rawSwitchBottom.cap === "B → Select / Continue", JSON.stringify(rawSwitchBottom));
   await padBtn(1, false);
   await padBtn(6, true);
   const rawSwitchLt = await pressed();
   step("PowerA raw layout on the Switch layout: LT reads ZL -> trigger",
-    rawSwitchLt.keys.join() === "lb" && rawSwitchLt.cap === "ZL → trigger", JSON.stringify(rawSwitchLt));
+    rawSwitchLt.keys.join() === "lt" && rawSwitchLt.cap === "ZL → trigger", JSON.stringify(rawSwitchLt));
   await padBtn(6, false);
   for (const [i, key, cap] of [[8, "minus", "Minus → Back button"], [9, "plus", "Plus → Start button"],
-    [12, "home", "Home → Home / Guide"], [13, "capture", "Capture → Screenshot / Capture"]]) {
+    [12, "home", "Home → Home / Guide"], [13, "capture", "Capture → Screenshot / Capture"],
+    [6, "lt", "ZL → trigger"], [7, "rt", "ZR → trigger"]]) {
     await padBtn(i, true);
     const p = await pressed();
     step(`PowerA raw layout on the Switch layout: raw button ${i} lights ${key} and reads ${cap}`,
@@ -584,7 +668,8 @@ try {
   }
   await pick("#padLayout", "PlayStation");
   for (const [i, key, cap] of [[8, "share", "Share → Back button"], [9, "options", "Options → Start button"],
-    [12, "ps", "PS → Home / Guide"], [13, "share", "Share → Screenshot / Capture"]]) {
+    [12, "ps", "PS → Home / Guide"], [13, "share", "Share → Back button"],
+    [6, "lt", "L2 → trigger"], [7, "rt", "R2 → trigger"]]) {
     await padBtn(i, true);
     const p = await pressed();
     step(`PowerA raw layout on the PlayStation layout: raw button ${i} lights ${key} and reads ${cap}`,
@@ -606,6 +691,23 @@ try {
   await pick("#padLayout", "Custom");
   await js(`document.querySelector("#padCustomMap").scrollIntoView({ block: "start" });`);
   await sleep(300);
+  // The Custom art's buttons are the game's positions: the Switch pad's own (A right,
+  // B bottom, X top, Y left) when the game reads it, or the virtual Xbox pad's when
+  // XOutput re-encodes it (A = the Switch's Y, B = B, X = A, Y = X).
+  await padBtn(2, true);
+  const customRawA = await pressed();
+  step("Custom art, no remap: the raw pad's right button is the game's A input and lights the A action (bottom), A -> Select / Continue",
+    customRawA.keys.join() === "bottom" && customRawA.cap === "A → Select / Continue", JSON.stringify(customRawA));
+  await padBtn(2, false);
+  await pick("#padRemapPreset", "Invert face buttons");
+  await padBtn(2, true);
+  const customRawSwapA = await pressed();
+  step("Custom art, swap remap: the raw pad's right button (its A input, remapped to B) lights the Custom art's A-input button (bottom) and reads B -> Back / Cancel",
+    customRawSwapA.keys.join() === "bottom" && customRawSwapA.cap === "B → Back / Cancel", JSON.stringify(customRawSwapA));
+  await padBtn(2, false);
+  await js(`document.querySelector("#padRemapReset").click(); await new Promise((x) => setTimeout(x, 400));`);
+  kv = readIni();
+  step("Reset remap on Custom -> pad_remap empty", kv.pad_layout === "custom" && kv.pad_remap === "", JSON.stringify(kv));
   await js(`document.querySelector('#padRemaps .pad-map[data-row="0"]').click(); await new Promise((r) => setTimeout(r, 250));`);
   const listening = await js(`return { cap: document.querySelector("#padLayoutCap").textContent,
     btn: document.querySelector('#padRemaps .pad-map[data-row="0"]').textContent,
@@ -613,12 +715,12 @@ try {
   step("click-to-map: Map on the A row waits for a pad button",
     listening.cap === "Press a button on your controller…" && listening.btn === "Press…" && listening.on, JSON.stringify(listening));
   await shot("7-click-to-map");
-  await padBtn(2, true); // raw button 2 = right = logical B
+  await padBtn(1, true); // raw button 1 = physical B = the game's X input
   await sleep(250);
-  await padBtn(2, false);
+  await padBtn(1, false);
   kv = readIni();
-  step("click-to-map: pressing the pad's right button sets A -> B",
-    kv.pad_remap.startsWith("B,") && (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "B" &&
+  step("click-to-map: pressing the pad's bottom button (its X input) sets A -> X",
+    kv.pad_remap.startsWith("X,") && (await js(`return document.querySelectorAll(".pad-remap .select-btn span")[0].textContent;`)) === "X" &&
     (await js(`return document.querySelector('#padRemaps .pad-map[data-row="0"]').textContent;`)) === "Map", JSON.stringify(kv));
   await js(`document.querySelector('#padRemaps .pad-map[data-row="4"]').click(); await new Promise((r) => setTimeout(r, 250));`);
   await padBtn(6, true); // raw button 6 = LT

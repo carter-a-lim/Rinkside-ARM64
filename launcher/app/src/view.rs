@@ -267,6 +267,12 @@ pub struct View {
     /// A Sony pad is connected: the Auto layout's picture shows the PlayStation icons
     /// the game will auto-detect.
     pub pad_sony: bool,
+    /// A Switch-style pad is connected: the Auto layout's picture shows the Switch art
+    /// and maps the face buttons by label.
+    pub pad_switch: bool,
+    /// A raw HID pad's browser buttons 0..3 as game inputs (before pad_remap), so the
+    /// live picture lights what the game will do.
+    pub pad_raw: Vec<String>,
     /// Keyboard and mouse in the game's menus (the game's `menu_kbm`, shared/input/menu_kbm.h).
     pub menu_kbm: bool,
 

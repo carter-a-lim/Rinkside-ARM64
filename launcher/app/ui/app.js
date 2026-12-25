@@ -1210,12 +1210,13 @@
     ["Swap stick clicks", [["L3", "R3"]]],
     ["Invert face buttons", [["A", "B"], ["X", "Y"]]],
   ];
-  // Controller layouts (the game's pad_layout): Auto (default: the game's own detection,
-  // PlayStation icons on a Sony pad and Xbox art otherwise), Xbox, Switch (the Switch
-  // labels: the Xbox art with A/B and X/Y swapped; the input stays positional),
-  // PlayStation (PlayStation button icons) and Custom (the manual pad_remap from
-  // Advanced controller settings). The layout only picks the icon set; pad_remap is its
-  // own setting and no layout touches it.
+  // Controller layouts (the game's pad_layout): Auto (default: the connected pad's
+  // layout: PlayStation on a Sony pad, Switch on a Switch pad, Xbox otherwise), Xbox,
+  // Switch (label over position, the way Steam maps a Switch pad: the Switch's A is the
+  // game's A, B is B, X is X, Y is Y — the game's own Xbox icons with the A/B and X/Y
+  // swap in pad_remap), PlayStation (PlayStation button icons) and Custom (the manual
+  // pad_remap from Advanced controller settings). The Switch layout (and Auto with a
+  // Switch pad) writes the swap to pad_remap when the player has no remap of their own.
   const PAD_LAYOUTS = [["auto", "Auto"], ["xbox", "Xbox"], ["switch", "Switch"], ["playstation", "PlayStation"], ["custom", "Custom"]];
   // The pad picture in Settings > Controller: the face buttons in the selected
   // layout's own labels. Xbox: A bottom, B right, X left, Y top. Switch: A right,
@@ -1234,6 +1235,9 @@
   // What each button does in the game. The face buttons are the game's A/B/X/Y actions
   // (A select/continue, B back/cancel); the other parts are the same in every layout.
   const PAD_FACE_OUT = { bottom: "A", right: "B", left: "X", top: "Y" };
+  // Raw HID pads (mapping ""): the PowerA Switch pad's buttons 0..3 are the Switch's Y,
+  // B, A, X. The art's label for each game action: Xbox and Switch use A/B/X/Y,
+  // PlayStation cross/circle/square/triangle.
   const PAD_ACTIONS = {
     A: "Select / Continue", B: "Back / Cancel", X: "the game's X", Y: "the game's Y",
     LB: "change page", RB: "change page", LT: "trigger", RT: "trigger", L3: "stick click", R3: "stick click",
@@ -1244,21 +1248,23 @@
   };
   // The D-pad arms and the small buttons on the art. The small buttons follow the layout:
   // Back/Start are View/Menu on Xbox, Minus/Plus on Switch and Share/Options on PlayStation;
-  // Guide/Home is the Guide button, Home or PS; Share/Capture is Share or Capture.
+  // Guide/Home is the Home button on Switch and PS on PlayStation; Share/Capture is Capture
+  // on Switch and Share on PlayStation. The Xbox One art has no Guide or Share button, so
+  // those two only show the caption there.
   const PAD_DPAD_DIRS = { "dpad-up": "up", "dpad-down": "down", "dpad-left": "left", "dpad-right": "right" };
   const PAD_SMALL = {
-    xbox: { back: "view", start: "menu", guide: "guide", share: "share" },
+    xbox: { back: "view", start: "menu", guide: null, share: null },
     switch: { back: "minus", start: "plus", guide: "home", share: "capture" },
     playstation: { back: "share", start: "options", guide: "ps", share: "share" },
   };
-  const PAD_SMALL_LABELS = {
-    view: "View", menu: "Menu", guide: "Guide", share: "Share",
-    minus: "Minus", plus: "Plus", home: "Home", capture: "Capture",
-    options: "Options", ps: "PS",
+  const PAD_SMALL_NAMES = {
+    xbox: { back: "View", start: "Menu", guide: "Guide", share: "Share" },
+    switch: { back: "Minus", start: "Plus", guide: "Home", share: "Capture" },
+    playstation: { back: "Share", start: "Options", guide: "PS", share: "Share" },
   };
   const PAD_SMALL_ACTIONS = { back: "Back button", start: "Start button", guide: "Home / Guide", share: "Screenshot / Capture" };
   const PAD_SMALL_TEXT = {
-    view: "View → Back button", menu: "Menu → Start button", guide: "Guide → Home / Guide",
+    view: "View → Back button", menu: "Menu → Start button",
     minus: "Minus → Back button", plus: "Plus → Start button", home: "Home → Home / Guide",
     capture: "Capture → Screenshot / Capture", options: "Options → Start button", ps: "PS → Home / Guide",
   };
@@ -1274,9 +1280,12 @@
   // arrows. Custom uses the Xbox art with the manual remap's output drawn in the face buttons.
   const PAD_ART_SVGS = window.RS_PAD_ART || {};
   const PAD_ART_COLORS = { A: "#00ff00", B: "#ff0000", X: "#6699ff", Y: "#ffff00" };
+  const padTrigNames = (art) => art === "switch" ? ["ZL", "ZR"] : art === "playstation" ? ["L2", "R2"] : ["LT", "RT"];
   const padPartText = (key, art) => {
     if (key === "lb") return art === "switch" ? "L → change page" : art === "playstation" ? "L1 → change page" : "LB → change page";
     if (key === "rb") return art === "switch" ? "R → change page" : art === "playstation" ? "R1 → change page" : "RB → change page";
+    if (key === "lt") return `${padTrigNames(art)[0]} → trigger`;
+    if (key === "rt") return `${padTrigNames(art)[1]} → trigger`;
     if (PAD_DPAD_DIRS[key]) return `D-pad ${PAD_DPAD_DIRS[key]} → move / navigate`;
     if (key === "share") return art === "playstation" ? "Share → Back button" : "Share → Screenshot / Capture";
     if (PAD_SMALL_TEXT[key]) return PAD_SMALL_TEXT[key];
@@ -1285,12 +1294,17 @@
   const padFaceLabels = (art, map) => art === "custom"
     ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
     : PAD_ART[art];
-  const padFaceOut = (pos, art, map) => art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[pos])] : PAD_FACE_OUT[pos];
+  // What each face button does in the game: the game's own A/B/X/Y actions, except
+  // Custom (the manual remap's output). The Switch art is position-linked too: the game
+  // reads a Switch pad positionally and the Switch icon set shows the Switch labels
+  // (bottom B is the game's A: Select / Continue, right A is B: Back / Cancel).
+  const padFaceOut = (pos, art, map) => art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[pos])]
+    : PAD_FACE_OUT[pos];
   // What the picture shows right now: the stored layout, the art it resolves to (Auto is
-  // PlayStation on a Sony pad, Xbox otherwise) and the manual remap.
+  // PlayStation on a Sony pad, Switch on a Switch pad, Xbox otherwise) and the manual remap.
   const padArtState = () => {
     const stored = PAD_LAYOUTS.some(([k]) => k === S.pad_layout) ? S.pad_layout : "auto";
-    const art = stored === "auto" ? (S.pad_sony ? "playstation" : "xbox") : stored;
+    const art = stored === "auto" ? (S.pad_sony ? "playstation" : S.pad_switch ? "switch" : "xbox") : stored;
     return { stored, art, map: padMap() };
   };
   const padHitLabel = (key, st) => {
@@ -1301,6 +1315,8 @@
       if (key === "rs") return "Right stick: stickhandle / aim";
       if (key === "lb") return art === "switch" ? "L: change page" : art === "playstation" ? "L1: change page" : "LB: change page";
       if (key === "rb") return art === "switch" ? "R: change page" : art === "playstation" ? "R1: change page" : "RB: change page";
+      if (key === "lt") return `${padTrigNames(art)[0]}: trigger`;
+      if (key === "rt") return `${padTrigNames(art)[1]}: trigger`;
       const small = padPartText(key, art);
       return small ? small.replace(" → ", ": ") : key;
     }
@@ -1319,7 +1335,7 @@
     const b = padFaceLabels(art, map);
     const word = (v) => PAD_ART_WORDS[v] || v;
     const name = stored === "auto"
-      ? `Auto (${art === "playstation" ? "PlayStation pad" : "Xbox art"})`
+      ? `Auto (${art === "playstation" ? "PlayStation pad" : art === "switch" ? "Switch pad" : "Xbox art"})`
       : PAD_LAYOUTS.find(([k]) => k === stored)[1];
     const label = `${name} pad face buttons: ${word(b.top)} top, ${word(b.right)} right, ${word(b.bottom)} bottom, ${word(b.left)} left`;
     svg.setAttribute("role", "group");
@@ -1382,7 +1398,7 @@
       const s = sticks[el.dataset.stick];
       const cap = el.querySelector(".pad-stick-cap");
       if (s && s.dir) {
-        el.dataset.dir = s.dir;
+        el.dataset.dir = s.dir.split("-").join(" ");
         const max = Number(el.dataset.stickMax) || 24;
         if (cap) cap.style.transform = `translate(${(s.x * max).toFixed(1)}px, ${(s.y * max).toFixed(1)}px)`;
       } else {
@@ -1441,20 +1457,35 @@
     const btn = (i) => !!(gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5));
     const axis = (i) => (typeof gp.axes[i] === "number" ? gp.axes[i] : 0);
     const out = [];
-    const face = std ? { bottom: 0, right: 1, left: 2, top: 3 } : { left: 0, bottom: 1, right: 2, top: 3 };
-    const faceName = { bottom: "A", right: "B", left: "X", top: "Y" };
-    for (const key of ["bottom", "right", "left", "top"]) {
-      if (btn(face[key])) out.push({ id: key, key, name: faceName[key], text: padCapText(key) });
+    // The face buttons go through the same translation as the game: the browser's button
+    // (standard order A, B, X, Y; or the raw HID order the launcher reports for the pad),
+    // then pad_remap (the game's own input -> output list), then the art's button for the
+    // action that comes out (A bottom, B right, X left, Y top in every layout).
+    const PAD_ACTION_POS = { A: "bottom", B: "right", X: "left", Y: "top" };
+    const faceInputs = std ? ["A", "B", "X", "Y"]
+      : (Array.isArray(S.pad_raw) && S.pad_raw.length === 4 ? S.pad_raw : ["X", "A", "B", "Y"]);
+    const remapList = (S.pad_remap || "").split(",");
+    for (let i = 0; i < 4; i++) {
+      if (!btn(i)) continue;
+      const input = faceInputs[i];
+      const at = PAD_KEYS.indexOf(input);
+      const action = at >= 0 && remapList[at] ? remapList[at] : input;
+      // The Custom art is indexed by the game's inputs (its bottom button is what the A
+      // input does); the other arts are indexed by the actions.
+      const key = (art === "custom" ? PAD_ACTION_POS[input] : PAD_ACTION_POS[action]) || "bottom";
+      out.push({ id: key, key, name: input, text: padCapText(key) });
     }
     if (btn(4)) out.push({ id: "lb", key: "lb", name: "LB", text: padCapText("lb") });
     if (btn(5)) out.push({ id: "rb", key: "rb", name: "RB", text: padCapText("rb") });
-    const trig = art === "switch" ? ["ZL", "ZR"] : art === "playstation" ? ["L2", "R2"] : ["LT", "RT"];
-    if (btn(6)) out.push({ id: "lt", key: "lb", name: "LT", text: `${trig[0]} → ${PAD_ACTIONS.LT}` });
-    if (btn(7)) out.push({ id: "rt", key: "rb", name: "RT", text: `${trig[1]} → ${PAD_ACTIONS.RT}` });
+    const trig = padTrigNames(art);
+    if (btn(6)) out.push({ id: "lt", key: "lt", name: "LT", text: `${trig[0]} → ${PAD_ACTIONS.LT}` });
+    if (btn(7)) out.push({ id: "rt", key: "rt", name: "RT", text: `${trig[1]} → ${PAD_ACTIONS.RT}` });
     const small = PAD_SMALL[art] || PAD_SMALL.xbox;
+    const smallNames = PAD_SMALL_NAMES[art] || PAD_SMALL_NAMES.xbox;
     const smallInput = (kind, id, name) => {
-      const key = small[kind];
-      out.push({ id, key, name, text: `${PAD_SMALL_LABELS[key]} → ${PAD_SMALL_ACTIONS[kind]}` });
+      // On the DualShock 4 art the Share button is the game's Back button.
+      const act = art === "playstation" && kind === "share" ? "Back button" : PAD_SMALL_ACTIONS[kind];
+      out.push({ id, key: small[kind], name, text: `${smallNames[kind]} → ${act}` });
     };
     if (btn(8)) smallInput("back", "back", "BACK");
     if (btn(9)) smallInput("start", "start", "START");
@@ -1508,14 +1539,24 @@
     if (on && navigator.getGamepads) {
       const pads = [...navigator.getGamepads()].filter((g) => g && g.connected);
       let active = null;
+      // A raw HID pad (the physical Switch pad) wins over a standard-mapped one (a
+      // virtual Xbox pad re-encoding it), so the light follows the physical labels.
       for (const gp of pads) {
+        if (gp.mapping === "standard") continue;
         const inputs = padLiveInputs(gp);
         if (inputs.length) { active = inputs; break; }
       }
+      if (!active) {
+        for (const gp of pads) {
+          const inputs = padLiveInputs(gp);
+          if (inputs.length) { active = inputs; break; }
+        }
+      }
       if (active) {
-        const prev = new Map(padLive.map((i, n) => [i.id, n]));
-        for (const i of active) if (prev.has(i.id)) next.push(padLive[prev.get(i.id)]);
-        for (const i of active) if (!prev.has(i.id)) next.push(i);
+        const byId = new Map(active.map((i) => [i.id, i]));
+        const prevIds = new Set(padLive.map((i) => i.id));
+        for (const i of padLive) if (byId.has(i.id)) next.push(byId.get(i.id));
+        for (const i of active) if (!prevIds.has(i.id)) next.push(i);
       }
     }
     if (padMapListen !== null) {

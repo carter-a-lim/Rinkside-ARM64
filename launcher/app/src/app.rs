@@ -17,6 +17,18 @@ use rinkside_core::audio_devices;
 use rinkside_core::config::Config;
 use rinkside_core::game_settings::GameSettings;
 use rinkside_core::http::{self, Body, HttpResult};
+use rinkside_core::pad::layout_view;
+
+/// Older launchers wrote this blanket Switch swap automatically. It is now treated as
+/// launcher-owned legacy state only when no explicit user marker exists, and is cleared
+/// rather than being applied to a newly detected controller.
+const PAD_SWITCH_SWAP_OLD: &str = "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+/// Config::pad_remap_auto for a remap the player set themselves (set_controller), so it is
+/// never mistaken for the launcher's own even when it equals the old swap.
+const PAD_REMAP_USER: &str = "user";
+/// The verified PowerA Core (Plus) Wired profile's remap (pad::switch_remap); a remap still
+/// holding it with no marker recorded yet is the launcher's own.
+const PAD_POWERA_REMAP: &str = "B,Y,A,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
 use rinkside_core::runner::{self, Runner};
 use rinkside_core::{launch, launcher_log, mods, mover, music, packs, paths, roster_saves, updater};
 
@@ -48,19 +60,8 @@ const PAD_BUTTONS: [&str; 16] = [
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT",
     "DPAD_RIGHT",
 ];
-/// The Controller layout the view shows: the stored one, or Auto when unset and no
-/// manual remap is set, Custom when unset and pad_remap is set.
-fn layout_view(stored: &str, remap: &str) -> &'static str {
-    match stored {
-        "auto" => "auto",
-        "xbox" => "xbox",
-        "switch" => "switch",
-        "playstation" => "playstation",
-        "custom" => "custom",
-        _ => if remap.is_empty() { "auto" } else { "custom" },
-    }
-}
-
+/// Historical automatic Switch face-button mapping.  Kept only to recognise and remove
+/// old launcher-generated settings; player-created Custom mappings use the same format.
 #[cfg(target_os = "macos")]
 use rinkside_core::macos::{Graphics, EFFECTS, FPS_CAPS, WINDOW_SIZES};
 #[cfg(target_os = "macos")]
@@ -1618,6 +1619,7 @@ impl App {
     }
 
     fn spawn_game(&mut self, env: &BTreeMap<String, String>) -> Result<Child, String> {
+        self.sync_pad_remap();
         // The start itself stays launch::start_game; on Windows the same launch is kept for a
         // diagnostic retry if Windows stops the game while loading its DLLs.
         let child = launch::start_game(&self.cfg, env)?;
@@ -2996,6 +2998,8 @@ impl App {
         // remap is set.
         let layout = layout_view(&gs.str("pad_layout", ""), &remap);
         let sony = rinkside_core::pad::sony_pad_connected();
+        let switch_pad = rinkside_core::pad::switch_pad_connected();
+        let pad_raw: Vec<String> = rinkside_core::pad::raw_face_inputs().iter().map(|s| s.to_string()).collect();
         // Defaults as the game's (nhl_settings.h, the SDK's vsync cvar, nhllegacy_app.h).
         let hud = (
             gs.bool("vsync", true),
@@ -3008,7 +3012,7 @@ impl App {
             gs.bool("goal_cards", true),
         );
         let key = format!(
-            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{sony}/{}/{}/{hud:?}",
+            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{sony}/{switch_pad}/{pad_raw:?}/{}/{}/{hud:?}",
             gs.int("supersampling", 1),
             gs.bool("render_1080p", false),
             gs.int("anisotropic", 5),
@@ -3075,18 +3079,68 @@ impl App {
         v.pad_remap = remap;
         v.pad_layout = layout.to_string();
         v.pad_sony = sony;
+        v.pad_switch = switch_pad;
+        v.pad_raw = pad_raw;
         v.pad_mute_p2 = gs.bool("pad_mute_p2", false);
         v.menu_kbm = gs.bool("menu_kbm", true);
         self.settings_key = key;
     }
 
+    /// Removes a legacy launcher-generated face-button swap when the current automatic
+    /// profile does not explicitly request one.  Controller family and VID/PID tell us
+    /// which button glyphs to show, not the raw order delivered by the active Windows
+    /// driver; only a verified profile may modify gameplay input.  Custom mappings always
+    /// belong to the player and are never replaced or removed.
+    fn sync_pad_remap(&mut self) {
+        let marker = self.cfg.pad_remap_auto.clone();
+        let want = rinkside_core::pad::switch_remap();
+        let s = self.game_settings();
+        let stored = s.str("pad_layout", "");
+        let remap = s.str("pad_remap", "");
+        if layout_view(&stored, &remap) == "custom" {
+            return;
+        }
+        // A remap the launcher wrote, or one of its known remaps (the verified PowerA
+        // profile, or the old blanket Switch swap) with no marker recorded yet, is the
+        // launcher's: replaced or cleared as the pad changes.
+        let ours = (!marker.is_empty() && remap == marker)
+            || (marker.is_empty() && (remap == PAD_SWITCH_SWAP_OLD || remap == PAD_POWERA_REMAP));
+        let mut set_marker: Option<String> = None;
+        if let Some(want) = want {
+            if remap.is_empty() || (ours && remap != want) {
+                s.set_str("pad_remap", want);
+                if stored.is_empty() {
+                    s.set_str("pad_layout", "auto");
+                }
+                s.save();
+                set_marker = Some(want.to_string());
+            } else if stored.is_empty() {
+                s.set_str("pad_layout", "auto");
+                s.save();
+            } else if remap == want && marker.is_empty() {
+                // Adopt the verified profile's remap already in the ini as the launcher's.
+                set_marker = Some(want.to_string());
+            }
+        } else if ours {
+            s.set_str("pad_remap", "");
+            s.save();
+            set_marker = Some(String::new());
+        }
+        if let Some(m) = set_marker {
+            self.cfg.pad_remap_auto = m;
+            self.cfg.save();
+        }
+    }
+
     /// Controller settings: `values` maps `pad_*` keys to their new values, so a preset
     /// is one save. A value out of range or of the wrong kind is skipped. `pad_layout`
     /// picks the icon set (Auto, Xbox, Switch, PlayStation, or Custom for the manual
-    /// remap); it never touches `pad_remap`, which is its own setting.
+    /// remap). Auto never guesses a gameplay remap from controller appearance; picking
+    /// Custom starts the player from an identity mapping.
     fn set_controller(&mut self, values: &Value) {
         let Some(values) = values.as_object() else { return };
         let s = self.game_settings();
+        let old_layout = layout_view(&s.str("pad_layout", ""), &s.str("pad_remap", "")).to_string();
         for (key, value) in values {
             if let Some(&(_, _, lo, hi)) = PAD_INTS.iter().find(|p| p.0 == key) {
                 if let Some(v) = value.as_i64().filter(|v| (lo as i64..=hi as i64).contains(v)) {
@@ -3111,14 +3165,36 @@ impl App {
                         "" | "auto" | "xbox" | "switch" | "playstation" | "custom" => layout,
                         _ => continue,
                     };
-                    // The layout only picks the icon set; pad_remap is its own setting
-                    // (the advanced remap rows), so neither touches the other.
                     s.set_str("pad_layout", layout);
                 }
             }
         }
-        let saved = s.save();
+        let mut saved = s.save();
+        let new_layout = s.str("pad_layout", "");
+        let new_remap = s.str("pad_remap", "");
+        // A remap sent here is the player's own, not the launcher's: marked "user" so it is
+        // kept even when it equals the old swap.
+        let mut marker = self.cfg.pad_remap_auto.clone();
+        let ours = (!marker.is_empty() && new_remap == marker)
+            || (marker.is_empty() && (new_remap == PAD_SWITCH_SWAP_OLD || new_remap == PAD_POWERA_REMAP));
+        if values.contains_key("pad_remap") {
+            marker = if new_remap.is_empty() { String::new() } else { PAD_REMAP_USER.to_string() };
+        }
+        // Picking Custom hands the face buttons back to the player: a Switch pad's swap
+        // written by the launcher is cleared, so Custom starts from identity. A remap
+        // sent in the same call is the player's own and is kept.
+        if !values.contains_key("pad_remap") && new_layout == "custom" && old_layout != "custom" && ours {
+            let s = self.game_settings();
+            s.set_str("pad_remap", "");
+            saved = s.save();
+            marker.clear();
+        }
+        if marker != self.cfg.pad_remap_auto {
+            self.cfg.pad_remap_auto = marker;
+            self.cfg.save();
+        }
         self.saved_voice_setting(saved);
+        self.sync_pad_remap();
         // The answer to this call carries the saved values (a preset's name, "Custom").
         self.refresh_graphics();
     }

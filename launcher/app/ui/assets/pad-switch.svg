@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="199 516 1651 1016" preserveAspectRatio="xMidYMid meet" class="pad-art">
- <!-- Controller art: "8th Gen Console Vector Gamepad Collection" (Switch Joycon) by TheHoodieGuy02, OpenGameArt, CC0 1.0. Cropped, with data-key groups, L/R labels, small-button keys, D-pad arms and stick direction arrows for the launcher's interactive picture. -->
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="199 430 1651 1102" preserveAspectRatio="xMidYMid meet" class="pad-art">
+ <!-- Controller art: "8th Gen Console Vector Gamepad Collection" (Switch Joycon) by TheHoodieGuy02, OpenGameArt, CC0 1.0. Cropped, with data-key groups, L/R and ZL/ZR labels, small-button keys, D-pad arms and stick direction arrows for the launcher's interactive picture. -->
  <defs>
   <style type="text/css">
 .pad-art .pa-s-str2 {stroke:white;stroke-width:4;stroke-miterlimit:22.9256}
@@ -37,10 +37,14 @@
    <path class="pa-s-fil4 pa-s-str0" d="M844.146 602.483l356.791 0c0,-18.471 0,-36.943 0,-55.414 -0.018,-4.704 -2.378,-7.202 -7.292,-7.292 -114.069,0 -228.139,0 -342.208,0 -4.913,0.09 -7.273,2.588 -7.291,7.292 0,18.471 0,36.943 0,55.414z" />
   </g>
   <g>
+   <g data-key="lt">
+    <path class="pa-s-fil7 pa-s-str2" d="M535 660 L535 565.5 C535 475.2 566.2 450 600 450 C633.8 450 665 475.2 665 565.5 L665 660 Z" />
+    <rect class="pad-hit" x="535" y="445" width="130" height="110" role="button" tabindex="0" rx="24" />
+   </g>
    <path class="pa-s-fil5 pa-s-str1" d="M794.501 563.5l-132.001 0c-110,0 -200,89.999 -200,200l0 492.001c0,110 90,199.999 200,199.999l132.001 0 0 -892z" />
    <path class="pa-s-fil6 pa-s-str1" d="M794.501 621.5l-132.001 0c-110,0 -200,89.999 -200,199.999l0 492.002c0,110 90,199.999 200,199.999l132.001 0 0 -892z" />
    <g data-key="ls" data-stick="ls" data-stick-max="11">
-    <circle class="pa-s-fil7 pa-s-str2" cx="649.501" cy="848.495" r="78" />
+    <circle class="pa-s-fil7 pa-s-str2 pad-stick-base" cx="649.501" cy="848.495" r="78" />
     <g class="pad-stick-cap">
      <circle class="pa-s-fil8 pa-s-str2" cx="649.501" cy="848.495" r="65.127" />
      <polygon class="pad-dir pad-dir-up" points="649.501,793.788 638.429,805.511 660.573,805.511" />
@@ -73,7 +77,6 @@
    <g data-key="lb">
     <path class="pa-s-fil7 pa-s-str2" d="M741.5 566.037c0,8 0,16 0,24 -0.467,5.442 -3.575,7.992 -9,8 -28.666,0.666 -57.333,1.333 -85.999,2 -74.261,9.231 -129.775,50.536 -170.001,118 -3.666,-1 -7.333,-2.001 -11,-3 0,-8.001 0,-16 0,-24 40.654,-71.445 99.645,-112.457 177,-123 33,-0.667 66,-1.333 99,-2z" />
     <path class="pa-s-fil7 pa-s-str2" d="M737.5 563.607c-31.667,0.631 -63.333,1.262 -95,1.893 -67.437,8.404 -110.762,38.812 -145.09,77.43 0,-3.477 0,-6.953 0,-10.429 32.648,-49.555 78.118,-81.575 145.307,-83.894 31.595,0 63.189,0 94.784,0 0,5 -0.001,10 -0.001,15z" />
-    <text class="pad-label" x="603" y="618" text-anchor="middle" dominant-baseline="central" font-size="62">L</text>
     <ellipse class="pad-hit" cx="603" cy="633" rx="142" ry="86" role="button" tabindex="0" />
    </g>
    <g data-key="minus">
@@ -87,6 +90,10 @@
    </g>
   </g>
   <g>
+   <g data-key="rt">
+    <path class="pa-s-fil7 pa-s-str2" d="M1384 660 L1384 565.5 C1384 475.2 1415.2 450 1449 450 C1482.8 450 1514 475.2 1514 565.5 L1514 660 Z" />
+    <rect class="pad-hit" x="1384" y="445" width="130" height="110" role="button" tabindex="0" rx="24" />
+   </g>
    <path class="pa-s-fil5 pa-s-str1" d="M1256.5 563.5l132.001 0c110,0 199.999,89.999 199.999,200l0 492.001c0,110 -89.999,199.999 -199.999,199.999l-132.001 0 0 -892z" />
    <path class="pa-s-fil6 pa-s-str1" d="M1256.5 621.5l132.001 0c110,0 199.999,89.999 199.999,199.999l0 492.002c0,110 -89.999,199.999 -199.999,199.999l-132.001 0 0 -892z" />
    <g data-key="top">
@@ -110,7 +117,7 @@
     <circle class="pad-hit" cx="1401.5" cy="912.489" r="44" role="button" tabindex="0" />
    </g>
    <g data-key="rs" data-stick="rs" data-stick-max="11">
-    <circle class="pa-s-fil7 pa-s-str2" cx="1401.259" cy="1113.191" r="78" />
+    <circle class="pa-s-fil7 pa-s-str2 pad-stick-base" cx="1401.259" cy="1113.191" r="78" />
     <g class="pad-stick-cap">
      <circle class="pa-s-fil8 pa-s-str2" cx="1401.259" cy="1113.191" r="65.127" />
      <polygon class="pad-dir pad-dir-up" points="1401.26,1058.48 1390.19,1070.21 1412.33,1070.21" />
@@ -132,7 +139,6 @@
    <g data-key="rb">
     <path class="pa-s-fil7 pa-s-str2" d="M1309.5 566.037c0,8 0,16 0,24 0.468,5.442 3.575,7.992 9,8 28.667,0.666 57.333,1.333 86,2 74.261,9.231 129.775,50.536 170,118 3.667,-1 7.334,-2.001 11,-3 0,-8.001 0,-16 0,-24 -40.653,-71.445 -99.645,-112.457 -177,-123 -33,-0.667 -66,-1.333 -99,-2z" />
     <path class="pa-s-fil7 pa-s-str2" d="M1313.501 563.607c31.666,0.631 63.333,1.262 94.999,1.893 67.437,8.404 110.762,38.812 145.09,77.43 0,-3.477 0,-6.953 0,-10.429 -32.647,-49.555 -78.117,-81.575 -145.306,-83.894 -31.595,0 -63.189,0 -94.784,0 0,5 0.001,10 0.001,15z" />
-    <text class="pad-label" x="1448" y="618" text-anchor="middle" dominant-baseline="central" font-size="62">R</text>
     <ellipse class="pad-hit" cx="1448" cy="633" rx="142" ry="86" role="button" tabindex="0" />
    </g>
   </g>
