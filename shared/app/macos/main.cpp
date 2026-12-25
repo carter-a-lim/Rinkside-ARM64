@@ -195,6 +195,14 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
   NhlLegacyMetalApp() : TitleApp("nhllegacy", kPPCImageConfig) {}
 
  protected:
+  rex::Result<void> OnInit() override {
+    // Title loading can request the online profile, which caches the online decision.
+    // Read the launcher manifest before that, even with a dedicated online roster.
+    const char* installed = std::getenv("RINKSIDE_ROSTER_ROOT");
+    nhl::mods::Scan(GetTitleRuntime().GetTitlePaths().game_root.Get(), installed && *installed);
+    return rex::Ok();
+  }
+
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     officials_ = {
         static_cast<rex::kernel::GuestAddressSpace*>(&title.GetGuestHeap()),
@@ -229,7 +237,6 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     const char* installed = std::getenv("RINKSIDE_ROSTER_ROOT");
     const bool online_roster = installed && *installed;
     if (!online_roster) {
-      nhl::mods::Scan(game);
       nhl::mods::ApplyDataPatches(title.GetMembase().GetBase());
     }
     const auto roster = online_roster ? std::filesystem::path(installed) : game / "_mods";

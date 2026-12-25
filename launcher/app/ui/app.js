@@ -803,9 +803,9 @@
     setText($("#musicGainText"), gainText(Number($("#musicGain").value)));
     setText($("#musicLoudNote"), ed.loudness_note ? `${ed.loudness_note} (${gainText(ed.suggest_gain)} matches it).` : "");
     show($("#musicGainMatch"), !!ed.loudness_note);
-    for (const id of ["#musicStart", "#musicEnd", "#musicGain", "#musicStartHere", "#musicEndHere", "#musicGainMatch"]) $(id).disabled = locked || !ed.can_edit;
+    for (const id of ["#musicStart", "#musicEnd", "#musicGain", "#musicStartHere", "#musicEndHere", "#musicGainMatch"]) $(id).disabled = locked;
     $("#musicPutIn").disabled = locked;
-    $("#musicListen").disabled = locked || !ed.can_edit;
+    $("#musicListen").disabled = locked;
     if (S.music_preview !== lastPreview) {
       lastPreview = S.music_preview;
       if (lastPreview && TAURI) {

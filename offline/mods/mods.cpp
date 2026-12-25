@@ -335,12 +335,7 @@ void ScanCrowds() {
   if (!extra.empty()) REXLOG_INFO("[mods] crowd textures for teams {} (their own crowd in their arena)", extra);
 }
 
-}  // namespace
-
-void Scan(const std::filesystem::path& game_root) {
-  if (g_scanned) return;
-  g_scanned = true;
-  g_game = game_root;
+void ScanFolders(const std::filesystem::path& game_root) {
   const auto library = game_root / "mods";
   std::error_code ec;
   // Which mods are on, in order (the last wins a file).
@@ -376,6 +371,16 @@ void Scan(const std::filesystem::path& game_root) {
     REXLOG_INFO("[mods] mod '{}' on: {}{}", name, has_files ? "files" : "no files",
                 g_patches > before ? ", " + std::to_string(g_patches - before) + " patch writes" : "");
   }
+}
+
+}  // namespace
+
+void Scan(const std::filesystem::path& game_root, bool launcher_only) {
+  if (g_scanned) return;
+  g_scanned = true;
+  g_game = game_root;
+  if (!launcher_only) ScanFolders(game_root);
+  std::error_code ec;
   // The launcher's mods menu lays mod files into _mods and lists them here.
   if (const auto laid = game_root / "_mods" / "modfiles.txt"; std::filesystem::is_regular_file(laid, ec)) {
     std::istringstream in(ReadText(laid));
@@ -384,14 +389,14 @@ void Scan(const std::filesystem::path& game_root) {
       if (!line.empty()) g_laid.insert(Key(line));
     }
   }
-  ScanCrowds();
+  if (!launcher_only) ScanCrowds();
   if (!g_names.empty() || !g_laid.empty()) {
     g_summary = std::to_string(g_names.size()) + " mod folder(s)";
     for (size_t i = 0; i < g_names.size(); ++i) g_summary += (i ? ", " : " (") + g_names[i];
     if (!g_names.empty()) g_summary += ")";
     if (!g_laid.empty()) g_summary += ", " + std::to_string(g_laid.size()) + " file(s) the launcher's mods laid in _mods";
     if (g_patches) g_summary += ", " + std::to_string(g_patches) + " patch write(s)";
-    REXLOG_INFO("[mods] on: {}; online play is off while mods are on", g_summary);
+    REXLOG_INFO("[mods] on: {}; {}", g_summary, BlocksOnline() ? "online play is off" : "local music only");
   }
 }
 
@@ -407,14 +412,21 @@ std::optional<std::filesystem::path> Find(std::string_view rel) {
 
 bool Provides(std::string_view rel) { return Find(rel).has_value() || g_laid.count(Key(rel)) > 0; }
 
-bool Active() { return !g_names.empty() || !g_laid.empty(); }
+bool BlocksOnline() {
+  // Match the launcher's actual overlay, never a mod name or the whole audio tree.
+  if (!g_names.empty()) return true;
+  return std::any_of(g_laid.begin(), g_laid.end(), [](const std::string& path) {
+    return path != "audio/music/music_samples.sbs" && path != "audio/music/music_samples.sbr" &&
+           path != "audio/music/music_musicboxdata.bin";
+  });
+}
 
 const std::string& Summary() { return g_summary; }
 
 std::string OnlineNotice() {
   const char* online = std::getenv("NHL_ONLINE");
-  if (!Active() || !online || !*online || std::strcmp(online, "0") == 0) return "";
-  return "Online play is off while mods are on. Turn them off (the game's mods folder) to play online.";
+  if (!BlocksOnline() || !online || !*online || std::strcmp(online, "0") == 0) return "";
+  return "Turn off other mods to play online. You can leave My music on.";
 }
 
 std::string StampKey() {

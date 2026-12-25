@@ -220,7 +220,7 @@ Ported from the community launcher fork (sean6on5/rinkside-launcher-test, branch
   `_mods/modfiles.txt` first and moves a pack file in the way to `_mods/.covered/`.
   `remove_mods` takes them out and puts the covered files back. Mods come out before any pack
   sync and go in just before the game starts (`start_game`). The game reads `modfiles.txt`:
-  listed files win over RinkSide's branding and Utah and keep online off
+  listed files win over RinkSide's branding and Utah. Only the music bank and song names are allowed online
   (documentation/game/mods.md).
 - `roster_saves`: roster saves (files starting `RosterFile`, e.g. from Xenia's content folder)
   of the picked roster mod go into every profile under `save_dir` with a 328-byte header naming
@@ -230,7 +230,17 @@ Ported from the community launcher fork (sean6on5/rinkside-launcher-test, branch
   slots named by `music_catalog.json`). A replaced song is written to the `my-music` mod as a
   full copy of the bank (built on the last switched-on mod with music, else RinkSide's, else
   the game's), with menu song names in `music_musicboxdata.bin`; `my-music` always goes last.
-  .wav songs are converted with sx.exe (trim, gain); a converted .sps goes in as it is.
+  The Music tab accepts WAV and SPS on every platform. WAV input supports 8/16/24/32-bit integer
+  PCM and 32-bit float. After trim and gain, the built-in encoder writes stereo PCM16BE in streamed
+  SPS v1 blocks. The launcher can preview these streams itself. On Windows, a working `sx.exe`
+  still produces smaller compressed streams. Unedited SPS files retain their original bytes.
+  Other codecs need vgmstream for preview and editing. Volume matching uses an available decoder
+  and never requires a download to import a WAV.
+
+  Uncompressed stereo at 44.1 kHz costs about 10.6 MB per minute per slot. A menu song can occupy
+  several slots. The bank has a 4 GB limit and the launcher also keeps the individual replacement
+  streams locally for rebuilding. No tracks are transferred to other players. **Restore all** removes
+  My music and the replacement streams, leaving the original source files alone.
 
 #### `paths.rs`
 `config_dir` (creates it; `RINKSIDE_CONFIG_DIR` override), `data_dir`, `prefix_dir`,

@@ -1300,8 +1300,9 @@ class GmConnected:
         self.fix_released_free_agents(db, league)
         self.fix_draftable(db, league)
         self.fix_junior_teams(db, league)
-        gmc_repair.league(self, db, league)
         info, settings = json.loads(row[0]), json.loads(row[1])
+        expanded = info.get("teams") == 32
+        gmc_repair.league(self, db, league, expanded)
         day = self.today(db, league, info)
         if isinstance(day, int):
             gmc_repair.fix_injuries(self, db, league, day)
@@ -1458,7 +1459,7 @@ class GmConnected:
             self.store.drop_league(db, league)
             log.info("gmc: league %d deleted: %d was its last member", league, me)
             return 200, {}
-        return self.collection_route(db, league, rest, q, b, me, role == "commish")
+        return self.collection_route(db, league, rest, q, b, me, role == "commish", expanded)
 
     def roster_update(self, db, league, b):
         """The GM's (or the advance's) rosters: {"teamIds": [...], "rosters": [...]} or one roster."""
@@ -2384,7 +2385,7 @@ class GmConnected:
                 for n, p in enumerate(draft_class(self.docs(db, league, "players"), year))]
 
     # --- every other collection ------------------------------------------------------------------
-    def collection_route(self, db, league, rest, q, b, me=None, commish=False):
+    def collection_route(self, db, league, rest, q, b, me=None, commish=False, expanded=False):
         parts = rest.split("/")
         # team/<n>/draftpick/<verb> (the draft's order, its picks): the draft picks themselves
         if len(parts) == 4 and parts[0] == "team" and parts[2].lower() == "draftpick":
@@ -2461,9 +2462,12 @@ class GmConnected:
             items = [dict(x, competitionId=league) if "competitionId" in x else x for x in items if isinstance(x, dict)]
             if root == "draftPick":  # the game keys picks its own way: a pick is its year, round and team
                 stored = {(d.get("year"), d.get("round"), d.get("origTeamId")): d for d in self.docs(db, league, root)}
-                items = [dict(x, consoleKey=stored[k]["consoleKey"]) if (k := (x.get("year"), x.get("round"),
-                                                                                x.get("origTeamId"))) in stored else x
-                         for x in items]
+                for x in items:
+                    old = stored.get((x.get("year"), x.get("round"), x.get("origTeamId")))
+                    if old:
+                        x["consoleKey"] = old["consoleKey"]
+                    if expanded and (owner := gmc_repair.pick_owner(x, old)) is not None:
+                        x["owner"] = owner
             if rest == "scoutstaff/update/target":
                 # its assignment fields are placeholders (league 0, defence, no end): it undid a saved assignment
                 items = [{k: v for k, v in x.items() if k == "teamId" or k.startswith("scoutTarget")} for x in items]

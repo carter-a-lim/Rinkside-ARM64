@@ -1149,13 +1149,19 @@ impl App {
     }
 
     /// Finds vgmstream (the launcher's tools folder, the PATH, the downloaded one) or downloads it.
-    fn vgmstream_finder(&self) -> impl Fn() -> Result<PathBuf, String> + Send + 'static {
+    fn vgmstream_finder(&self) -> impl Fn(bool) -> Result<PathBuf, String> + Send + 'static {
         let (bundled, tools) = (self.exe_dir.join("tools"), self.music_tools());
-        move || {
+        move |allow_download| {
             music::find_vgmstream(&bundled)
                 .or_else(|| music::find_vgmstream(&tools))
                 .map(Ok)
-                .unwrap_or_else(|| music::fetch_vgmstream(&tools))
+                .unwrap_or_else(|| {
+                    if allow_download {
+                        music::fetch_vgmstream(&tools)
+                    } else {
+                        Err("no local decoder for volume matching".into())
+                    }
+                })
         }
     }
 
@@ -1188,13 +1194,17 @@ impl App {
     }
 
     fn read_music(&mut self) {
-        if self.cfg.install_dir.is_empty() || self.music_job.busy() {
+        if self.cfg.install_dir.is_empty() || self.busy_with_game_files() {
             return;
         }
         self.music_read = true;
+        let running = self.game_running();
         let (install, under) = (self.install_path(), self.enabled_mod_ids());
         self.music_job.run(move || {
-            // RinkSide's music under the player's: mods out of _mods (back on at Play).
+            // Never pull the active bank out from under a running game.
+            if running {
+                return music::list_slots(&install).map(MusicDone::Slots);
+            }
             mods::remove_mods(&install);
             if let Err(e) = music::set_music_under(&install, &under) {
                 launcher_log::line(format!("music: couldn't build My music on the mods' music: {e}"));
@@ -1217,11 +1227,9 @@ impl App {
             .unwrap_or_default();
         self.view.music_status = "Getting the song ready to play...".into();
         self.music_job.run(move || {
-            let vgm = vgm()?;
             let sps = out.with_extension("sps");
-            mods::remove_mods(&install);
             music::extract_slot(&install, index, disc, &sps)?;
-            music::decode(&vgm, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1230,18 +1238,10 @@ impl App {
     /// Reads the picked song (a .wav, or a converted .sps) to trim and play, and how
     /// loud the song it replaces is, to match it.
     fn stage_song(&mut self, file: PathBuf) {
-        if self.music_targets.is_empty() || self.music_job.busy() {
+        if self.music_targets.is_empty() || !self.music_can_change() {
             return;
         }
         let is_wav = file.extension().map(|e| e.eq_ignore_ascii_case("wav")).unwrap_or(false);
-        if is_wav && self.find_sx().is_none() {
-            self.toast(if cfg!(windows) {
-                "EA's Sound eXchange is missing from the launcher's tools\\sx folder"
-            } else {
-                "Converting .wav songs needs Windows for now; pick an already converted .sps"
-            });
-            return;
-        }
         self.drop_staged();
         let name = file
             .file_stem()
@@ -1261,7 +1261,7 @@ impl App {
             } else {
                 let copy = dir.join(format!("source-{n}.sps"));
                 std::fs::copy(&file, &copy).map_err(|e| format!("can't read {}: {e}", file.display()))?;
-                music::decode(&vgm()?, &copy, &src)?;
+                music::decode(|| vgm(true), &copy, &src)?;
                 sps = Some(copy);
             }
             let loud = music::measure_wav(&src)?;
@@ -1271,8 +1271,8 @@ impl App {
                 let old_wav = dir.join(format!("old-{n}.wav"));
                 mods::remove_mods(&install);
                 music::extract_slot(&install, slots[0], false, &old).ok()?;
-                music::decode(&vgm().ok()?, &old, &old_wav).ok()?;
-                let l = music::measure_wav(&old_wav).ok();
+                // An optional comparison should never hold up a WAV import for a download.
+                let l = music::decode(|| vgm(false), &old, &old_wav).and_then(|_| music::measure_wav(&old_wav)).ok();
                 let _ = std::fs::remove_file(&old);
                 let _ = std::fs::remove_file(&old_wav);
                 l
@@ -1293,17 +1293,20 @@ impl App {
     }
 
     /// The staged song, trimmed and turned up or down, as a game stream (.sps bytes).
-    /// Runs in a job: sx is None where songs can't be converted.
+    /// Sound eXchange is optional. Without it, use the game's streamed PCM format.
     fn render_staged(st: &StagedSong, edit: SongEdit, seconds: f64, sx: Option<&Path>, work: &Path) -> Result<Vec<u8>, String> {
         if let (Some(sps), true) = (&st.sps, edit.unchanged(seconds)) {
             return std::fs::read(sps).map_err(|e| e.to_string());
         }
-        let Some(sx) = sx else {
-            return Err("trimming or changing the volume needs Windows (EA's Sound eXchange) for now".into());
-        };
         let wav = work.with_extension("edit.wav");
         music::edit_wav(&st.src, &wav, edit.start, edit.end, edit.gain)?;
-        let r = music::encode_wav(sx, &wav, &work.with_extension("sx"));
+        let r = match sx {
+            Some(sx) => music::encode_wav(sx, &wav, &work.with_extension("sx")).or_else(|e| {
+                launcher_log::line(format!("music: {e}. Using uncompressed PCM instead."));
+                music::encode_pcm_sps(&wav)
+            }),
+            None => music::encode_pcm_sps(&wav),
+        };
         let _ = std::fs::remove_file(&wav);
         r
     }
@@ -1318,15 +1321,15 @@ impl App {
         self.view.music_status = "Getting it ready to play...".into();
         self.music_job.run(move || {
             let label = format!("{} (as it will sound in the game)", st.name);
-            if sx.is_none() && !edit.unchanged(seconds) {
-                // No converter here: the trimmed .wav, which sounds nearly the same.
+            if sx.is_none() {
+                // The PCM encoder stores these samples losslessly.
                 music::edit_wav(&st.src, &out, edit.start, edit.end, edit.gain)?;
-                return Ok(MusicDone::Preview(out, format!("{} (trimmed)", st.name)));
+                return Ok(MusicDone::Preview(out, label));
             }
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &out.with_extension("work"))?;
             let sps = out.with_extension("sps");
             std::fs::write(&sps, data).map_err(|e| e.to_string())?;
-            music::decode(&vgm()?, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1343,7 +1346,7 @@ impl App {
         self.view.music_status = "Writing the game's music...".into();
         self.music_job.run(move || {
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &work.with_extension("work"))?;
-            let song = music::NewSong { data, title: title.trim().to_string(), artist: artist.trim().to_string() };
+            let song = music::NewSong { data: data.into(), title: title.trim().to_string(), artist: artist.trim().to_string() };
             let shown = if song.title.is_empty() { st.name.clone() } else { song.title.clone() };
             let changes: BTreeMap<usize, music::Replacement> = st.slots.iter().map(|&i| (i, Some(song.clone()))).collect();
             mods::remove_mods(&install);
@@ -1404,7 +1407,6 @@ impl App {
                         Some(_) => "Your song is about as loud as the song it replaces".into(),
                         None => String::new(),
                     },
-                    can_edit: self.find_sx().is_some(),
                 };
                 self.music_staged = Some(st);
             }
@@ -2331,8 +2333,7 @@ impl App {
                     .unwrap_or_default();
                 if !slots.is_empty() && self.music_can_change() {
                     self.music_targets = slots;
-                    let exts: &[&str] = if self.find_sx().is_some() { &["wav", "sps"] } else { &["sps"] };
-                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", exts);
+                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", &["wav", "sps"]);
                 }
             }
             "music_listen" | "music_put_in" => {
@@ -2649,7 +2650,6 @@ impl App {
             self.read_music();
         }
         self.view.music_busy = self.music_job.busy();
-        self.view.music_wav_ok = self.find_sx().is_some();
         self.view.mods_busy = self.mods_job.busy();
         self.view.mods = self.mods_view();
         self.view.rosters_busy = self.roster.busy() || self.art.busy();
@@ -3421,7 +3421,6 @@ fn demo(v: &mut View) {
             seconds: 215.4,
             suggest_gain: 4.5,
             loudness_note: "Your song is 5 dB quieter than the song it replaces".into(),
-            can_edit: true,
         };
         v.music_preview_label = "Heroes (not in the game yet)".into();
     }

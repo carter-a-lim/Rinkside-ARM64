@@ -600,6 +600,26 @@ Game side: draft object, lottery and order for 32 teams (16 non-playoff teams; i
 the playoffs", so the 16 worst of the standings are the lottery's and the 16 best pick 17-32), 7 x 32 picks, pick keys
 (year mod 6) x 224. See `tools/codegen/gmc32_sites.py` stages K/U and `documentation/online/gmc-32-teams.md` ("The Entry Draft").
 
+View Draft Order lists pick **owners**. Each round has 32 original slots, but a trade can give one club several
+picks and leave another with none. `GetDraftTeamIDsByRound` supplies the owners. At startup
+`shared/frontend/branding_assets.cpp` changes `MudLegacyDraftOrder.MAX_TEAMS_PER_PANEL` from 15 to 16 in
+the generated `mudlegacydraftorder.big`. This sets both the row count and the right column's starting rank (17).
+After launching the client, run `python tools/re/test_gmc_draft_order.py --game-root <game> --cache-root <cache>`
+to check the generated movie.
+
+![GM Connected Round 1 with picks 1 through 16 on the left and 17 through 32 on the right](../images/gmc-draft-order.png)
+
+In this simulated season Seattle held its own pick at 10 and Tampa Bay's at 23. The Rangers won the Cup and picked 32nd.
+
+The 30-to-32 league conversion shifts farm keys by two. A traded pick can already use NHL slot 30 (Seattle)
+or 31 (Vegas) in the source data. Applying the farm shift to the owner put Tampa Bay's traded first-rounder
+under 32 (Utica). Both league services correct unmade picks in memory when loading a 32-team template and
+once per existing league (`pickowners` in `gmc_fixes`, after any active advance). Owners 32 and 33 map back to
+30 and 31. Other out-of-range owners revert to the original NHL club when available. If an old client posts
+a farm owner, an existing NHL owner takes precedence. Completed selections and the roster files stay untouched.
+Run the match harness with `--only gmc.draft_32` to check creation, reopening, a stale order post and the rights
+awarded on all 224 picks.
+
 Service side:
 - `player/draftable/<year>` (year = years since 1900): `draft_class(players, year)` = draftable prospects nobody holds
   rights to (`isDraftable`, `proTeamID` -1, `draftTeam` -1, `draftYear` in `[year - DRAFT_CLASS_YEARS (3), year]`), best

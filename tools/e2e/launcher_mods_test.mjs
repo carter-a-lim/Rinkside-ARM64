@@ -19,7 +19,7 @@
 // a roster folder is picked as the rosters (its db files laid down, its roster save in the profile's
 // saves with the launcher's header); switching all off and back to the game's own rosters takes every
 // mod file and the roster save out; Music lists the
-// game's songs, a converted song (.sps cut from the music itself) goes in as the My music mod, and
+// game's songs, both WAV and converted SPS go in as the My music mod, and
 // Restore all takes it out.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -229,6 +229,51 @@ try {
     s = await until((s) => s.music_slots.length > 0 || s.music_error, 60000);
     step("Music lists the game's songs", !!s && s.music_slots.length > 0, s ? `${s.music_slots.length} slots ${s.music_error}` : "timed out");
     await shot("3-music");
+    // A two-second silent mono WAV. Run against a launcher without tools/sx
+    // to cover the built-in encoder, including trim, grouped slots and playback.
+    const wav = Buffer.alloc(44 + 48000 * 2 * 2);
+    wav.write("RIFF");
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48000, 24);
+    wav.writeUInt32LE(96000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(wav.length - 44, 40);
+    const wavPath = path.join(dir, "local test.WAV");
+    write(wavPath, wav);
+    pickNext(wavPath);
+    await click("#musicList [data-music-pick]");
+    s = await until((s) => !s.music_busy && s.music_edit?.seconds === 2);
+    step("WAV ready to edit", !!s && await js('return !document.querySelector("#musicListen").disabled;'));
+    if (s) {
+      const slots = s.music_edit.slots;
+      await js('document.querySelector("#musicStart").value = "0.25"; document.querySelector("#musicEnd").value = "1.5";');
+      await click("#musicPutIn");
+      s = await until((s) => !s.music_busy && slots.every((i) => s.music_slots[i]?.changed), 120000);
+      step("WAV in every selected slot", !!s, slots.join(","));
+      if (s) {
+        await click("#musicList [data-music-play]");
+        s = await until((s) => !s.music_busy && s.music_preview, 30000);
+        const trimmed = s && await js(`
+          const audio = document.querySelector("#musicAudio");
+          for (let i = 0; i < 50; i++) {
+            if (Math.abs(audio.duration - 1.25) < 0.1) return true;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          return false;
+        `);
+        step("saved WAV plays with the selected trim", !!trimmed);
+      }
+      await click("#musicRestoreAll");
+      await click("#musicRestoreAll");
+      step("WAV restored", !!await until((s) => !s.music_busy && !s.music_slots.some((x) => x.changed), 60000));
+    }
+
     // A converted song: the second song of the music itself, cut by the .sbr table.
     const mdir = fs.existsSync(path.join(install, PACK_MUSIC, "music_samples.sbr")) ? PACK_MUSIC : MUSIC;
     const sbr = fs.readFileSync(path.join(install, mdir, "music_samples.sbr"));
@@ -243,7 +288,7 @@ try {
     pickNext(sps);
     const row = await js(`return document.querySelector("#musicList [data-music-pick]") ? document.querySelector("#musicList [data-music-pick]").closest("[data-slots]").dataset.index : null;`);
     await click("#musicList [data-music-pick]");
-    // Ready when its preview is decoded (trimming needs sx.exe, which a converted .sps does not).
+    // Ready when its preview is decoded.
     s = await until((s) => s.music_edit && s.music_edit.src && !s.music_busy, 120000);
     step("the .sps is read (vgmstream) and ready to put in", !!s, s ? "" : `timed out: ${(await state()).music_error || (await state()).music_status}`);
     if (s) {

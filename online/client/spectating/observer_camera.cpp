@@ -73,7 +73,9 @@ constexpr uint32_t kCurrent = 0x1C0;       // NHLCameras: current main camera id
 constexpr uint32_t kLastGameplay = 0x17;   // ids 1-0x17 are gameplay cameras (0x8222ED68)
 constexpr uint32_t kTeamCameras = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 6 | 1 << 8 | 1 << 9 | 1 << 18;  // by id
 constexpr uint32_t kSetMain = 0x1FD;       // NHLCameras byte: vfn 0x28 sets the main camera
+constexpr uint32_t kEnd = 458;             // NHLCameras byte: which end the main camera is made for
 constexpr uint32_t kTvOverride = 0x430;    // camera state byte
+constexpr uint32_t kStateEnd = 833;        // camera state byte: 1 mirrors what a follow camera looks at
 constexpr uint32_t kTarget = 0x490;        // camera state: the followed player
 constexpr uint32_t kFocus = 0x314;         // camera state: the player the play is at (-1, 40: none)
 constexpr int kPlayers = 40;
@@ -350,7 +352,19 @@ void ObserverCameraRefresh(PPCContext& ctx, uint8_t* base) {
       REX_STORE_U8(cams + kSetMain, 1);
     }
   }
-  if (p == kBroadcast) REX_STORE_U8(state + kTvOverride, 1);
+  if (p == kBroadcast) {
+    REX_STORE_U8(state + kTvOverride, 1);
+    // The TV camera's own id (0xB) always has end 0; id 2's end turns as the teams swap ends (sub_83434428),
+    // which had the TV camera follow the puck's mirror image all through the 2nd period (a player's report,
+    // 2026-12-24). Not while another main camera is still up, whose end is its own.
+    if (const uint32_t cams = REX_LOAD_U32(kCameras)) {
+      const uint32_t current = REX_LOAD_U32(cams + kCurrent);
+      if (current == kId[kBroadcast] || current > kLastGameplay) {
+        REX_STORE_U8(cams + kEnd, 0);
+        if (!REX_LOAD_U8(cams + 461)) REX_STORE_U8(state + kStateEnd, 0);  // a cut-in's is +459
+      }
+    }
+  }
   if (p == kPlayer) {
     const uint64_t on = PlayersOn(base);
     g_players_on.store(on);

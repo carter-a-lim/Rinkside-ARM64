@@ -2,7 +2,7 @@
 
 Summary
 - What: players' mods (loose game files and the patches people share for Xenia) work in RinkSide, win over
-  RinkSide's own branding and Utah, and keep the game offline while they are on.
+  RinkSide's own branding and Utah, and keep the game offline except for the launcher's local music bank.
 - Code: `offline/mods/mods.h`, `offline/mods/mods.cpp` (`nhl::mods`); used by `shared/filesystem/loose_tree_device.cpp` (overlay),
   `shared/frontend/branding_assets.cpp` (`Source()`, the logo/splash/PRESS START passes, the stamp), `shared/frontend/favorite_team_probe.cpp`
   (Utah), `online/client/network/online.cpp` (`Cfg()`), `online/client/social/chat.cpp` (`UpdateNotice`: the corner card), `shared/app/nhllegacy_app.h`
@@ -26,7 +26,7 @@ its patches) are not game files.
 The launcher's Mods page (ported from the community launcher fork sean6on5/rinkside-launcher-test, branch
 `mods-menu`; `launcher/core/src/mods.rs`, see documentation/launcher-and-release.md) keeps its own library in
 `<install>\mods` and lays the switched-on mods' files into `_mods` at Play, listing them in `_mods/modfiles.txt`;
-those files count as mods as well (they win over RinkSide's branding and Utah, and keep online off). Its Music page
+those files count as mods as well (they win over RinkSide's branding and Utah). Its Music page
 puts the player's songs in the same way (the `my-music` mod).
 
 ## Files
@@ -78,10 +78,16 @@ The game's code is recompiled to C++, so an instruction patch cannot be written 
 
 ## Online
 
-`Active()` (a mod folder on, or `_mods/modfiles.txt` lists files) keeps online off: `online.cpp` `Cfg()` returns
-disabled before anything connects (`[online] off: mods are on (...)`), so the game plays as offline. When the launcher
-asked for online (`NHL_ONLINE`), the corner card says "Mods are on - Online play is off while mods are on ..." for
-15 s at launch (`nhl::mods::OnlineNotice`, through `nhl::chat::UpdateNotice`).
+`BlocksOnline()` checks the files the launcher actually laid down. The only paths allowed online are
+`audio/music/music_samples.sbs`, `audio/music/music_samples.sbr` and `audio/music/music_musicboxdata.bin`.
+The scan normalizes case and separators. These files stay in the manifest so the launcher can restore the
+pack. The bank, offsets and song names are local to the player.
+
+Any other manifest entry or enabled local mod folder (including a patch) keeps online play off.
+`online.cpp` checks this in `Cfg()` and logs `[online] off: mods are on`. If the launcher requested online
+play, `nhl::mods::OnlineNotice` uses the same decision for the corner card. The Mac client scans at
+`OnInit` before title loading can cache the decision. With a dedicated online roster it reads only the
+launcher manifest, since local mod folders and patches are not mounted in that mode.
 
 There is no checksum of the game's code sent to the servers. A version check exists (Blaze refuses an outdated
 RinkSide: `version_refusal.cpp`), and online play swaps every player onto the same built-in roster
@@ -95,6 +101,10 @@ check stops honest mistakes, not a modified exe.
 powershell -ExecutionPolicy Bypass -File tools\e2e\mods_check.ps1 -Exe <nhllegacy.exe> -GameRoot <game> -PageShots 34 -SeattleSteps 10
 powershell -ExecutionPolicy Bypass -File tools\e2e\mods_check.ps1 -Exe <nhllegacy.exe> -GameRoot <game> -NoMods -Offline -PageShots 34 -SeattleSteps 10
 ```
+
+Add `-MusicOverlay -NoMods` to check that the launcher’s three music files allow online play.
+Run with `-MusicOverlay` alone to check that the test mod still blocks it. Both use a private
+`_mods` directory and the game’s original bank.
 
 A light copy of the game root (junctions and hard links) gets a test mod: the game's own splash, PRESS START art and
 Arizona logo, Anaheim's crowd textures as Seattle's, the TU1 Xenia patches (crowd 0x20, order 0xD7), a code patch that

@@ -11,8 +11,8 @@
 //! offsets, laid down over the packs like any mod. Removing it, or a song
 //! from it, brings back RinkSide's.
 //!
-//! Songs are converted from .wav with EA's Sound eXchange (sx.exe, which the
-//! player supplies), and decoded for listening with vgmstream-cli.
+//! Edited WAVs become streamed PCM SPS here, or compressed SPS with optional
+//! Sound eXchange on Windows. Other codecs use vgmstream-cli for previews.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 const SBS: &str = "music_samples.sbs";
 const SBR: &str = "music_samples.sbr";
@@ -119,7 +120,7 @@ pub fn set_music_under(install: &Path, enabled: &[String]) -> Result<(), String>
         let Ok(i) = k.parse::<usize>() else { continue };
         let data = std::fs::read(songs.join(format!("{i}.sps"))).map_err(|e| format!("can't read your song {i}: {e}"))?;
         let t = |f: &str| n.get(f).and_then(Value::as_str).unwrap_or("").to_string();
-        changes.insert(i, Some(NewSong { data, title: t("title"), artist: t("artist") }));
+        changes.insert(i, Some(NewSong { data: data.into(), title: t("title"), artist: t("artist") }));
     }
     for f in [SBS, SBR, BOX] {
         writable(&work.join(f));
@@ -324,7 +325,8 @@ pub fn extract_slot(install: &Path, index: usize, base: bool, out: &Path) -> Res
 /// A song the player puts in: the stream (.sps), and its title and artist to show ("" for none).
 #[derive(Clone)]
 pub struct NewSong {
-    pub data: Vec<u8>,
+    /// A single menu replacement is used by several slots. Share the PCM buffer.
+    pub data: Arc<[u8]>,
     pub title: String,
     pub artist: String,
 }
@@ -375,15 +377,20 @@ pub fn replace_slots(install: &Path, changes: &BTreeMap<usize, Replacement>) -> 
         let mut new_offsets = Vec::with_capacity(now.len());
         for (i, &(offset, size)) in now.iter().enumerate() {
             new_offsets.push(pos);
-            let data = match changes.get(&i) {
-                Some(Some(song)) => song.data.clone(),
+            let original;
+            let data: &[u8] = match changes.get(&i) {
+                Some(Some(song)) => &song.data,
                 Some(None) => {
                     let (o, n) = *disc.get(i).ok_or("RinkSide's music has fewer songs")?;
-                    read_at(&base_sbs, o, n)?
+                    original = read_at(&base_sbs, o, n)?;
+                    &original
                 }
-                None => read_at(&src_sbs, offset, size)?,
+                None => {
+                    original = read_at(&src_sbs, offset, size)?;
+                    &original
+                }
             };
-            w(&mut out, &data)?;
+            w(&mut out, data)?;
             pos += data.len() as u64;
             // Songs start on 16-byte boundaries, as on the disc.
             let pad = (16 - pos % 16) % 16;
@@ -432,7 +439,14 @@ pub fn replace_slots(install: &Path, changes: &BTreeMap<usize, Replacement>) -> 
         }
     }
     let _ = std::fs::write(names_path(install), Value::Object(names.clone()).to_string());
-    update_music_box(install, &names)
+    update_music_box(install, &names)?;
+    // The first import already used the base bank. Avoid reading every PCM slot
+    // back into memory and rebuilding it a second time on the next Play.
+    if from == base {
+        let id = under_mod(install).unwrap_or_default();
+        let _ = std::fs::write(under_path(install), format!("{id}\n{disc_len}\n"));
+    }
+    Ok(())
 }
 
 /// Writes the menu songs' names the player gave into the "My music" copy of
@@ -637,7 +651,7 @@ struct Wav {
 }
 
 fn read_wav_header(path: &Path) -> Result<Wav, String> {
-    let bad = || "only plain PCM .wav files can be edited".to_string();
+    let bad = || "choose a PCM WAV (8, 16, 24 or 32 bit) or a 32-bit float WAV".to_string();
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut head = [0u8; 12];
     f.read_exact(&mut head).map_err(|_| bad())?;
@@ -654,16 +668,22 @@ fn read_wav_header(path: &Path) -> Result<Wav, String> {
         pos += 8;
         match &ch[..4] {
             b"fmt " => {
-                let mut b = vec![0u8; len as usize];
-                f.read_exact(&mut b).map_err(|_| bad())?;
+                if len < 16 {
+                    return Err(bad());
+                }
+                let mut b = [0u8; 26];
+                f.read_exact(&mut b[..len.min(26) as usize]).map_err(|_| bad())?;
                 let tag = u16::from_le_bytes([b[0], b[1]]);
-                let tag = if tag == 0xFFFE && b.len() >= 26 { u16::from_le_bytes([b[24], b[25]]) } else { tag };
+                let tag = if tag == 0xFFFE && len >= 26 { u16::from_le_bytes([b[24], b[25]]) } else { tag };
                 fmt = Some((tag, u16::from_le_bytes([b[2], b[3]]), u32::from_le_bytes(b[4..8].try_into().unwrap()), u16::from_le_bytes([b[14], b[15]])));
             }
             b"data" => {
                 let (tag, channels, rate, bits) = fmt.ok_or_else(bad)?;
                 let float = tag == 3;
-                if !(tag == 1 && matches!(bits, 16 | 24 | 32) || float && bits == 32) || channels == 0 {
+                if !(tag == 1 && matches!(bits, 8 | 16 | 24 | 32) || float && bits == 32)
+                    || !(1..=64).contains(&channels)
+                    || !(1..=200_000).contains(&rate)
+                {
                     return Err(bad());
                 }
                 let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -693,6 +713,7 @@ fn for_each_frame(path: &Path, wav: &Wav, mut each: impl FnMut(u64, &[f32]) -> b
             for (c, b) in fr.chunks_exact(width).enumerate() {
                 samples[c] = match (wav.float, width) {
                     (true, _) => f32::from_le_bytes(b.try_into().unwrap()),
+                    (false, 1) => (b[0] as f32 - 128.0) / 128.0,
                     (false, 2) => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
                     (false, 3) => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
                     _ => i32::from_le_bytes(b.try_into().unwrap()) as f32 / 2_147_483_648.0,
@@ -749,25 +770,16 @@ pub fn edit_wav(input: &Path, out: &Path, start: f64, end: f64, gain_db: f64) ->
     let gain = 10f64.powf(gain_db / 20.0) as f32;
     let fade = (rate * 0.02) as u64; // 20 ms
     let frames = last - first;
+    if frames == 0 {
+        return Err("there is no audio in that selection".into());
+    }
     // Always 16-bit stereo, as sx.exe takes it: mono doubled, more channels down to the first two.
     let bytes = frames * 4;
     if bytes > u32::MAX as u64 - 64 {
         return Err("that song is too long".into());
     }
     let mut w = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
-    let mut head = Vec::with_capacity(44);
-    head.extend_from_slice(b"RIFF");
-    head.extend_from_slice(&(36 + bytes as u32).to_le_bytes());
-    head.extend_from_slice(b"WAVEfmt ");
-    head.extend_from_slice(&16u32.to_le_bytes());
-    head.extend_from_slice(&1u16.to_le_bytes());
-    head.extend_from_slice(&2u16.to_le_bytes());
-    head.extend_from_slice(&wav.rate.to_le_bytes());
-    head.extend_from_slice(&(wav.rate * 4).to_le_bytes());
-    head.extend_from_slice(&4u16.to_le_bytes());
-    head.extend_from_slice(&16u16.to_le_bytes());
-    head.extend_from_slice(b"data");
-    head.extend_from_slice(&(bytes as u32).to_le_bytes());
+    let head = stereo_header(wav.rate, bytes as u32);
     w.write_all(&head).map_err(|e| e.to_string())?;
     let mut err = None;
     for_each_frame(input, &wav, |i, s| {
@@ -799,6 +811,103 @@ pub fn edit_wav(input: &Path, out: &Path, start: f64, end: f64, gain_db: f64) ->
         return Err(e);
     }
     w.flush().map_err(|e| e.to_string())
+}
+
+fn stereo_header(rate: u32, bytes: u32) -> Vec<u8> {
+    let mut head = Vec::with_capacity(44);
+    head.extend_from_slice(b"RIFF");
+    head.extend_from_slice(&(36 + bytes).to_le_bytes());
+    head.extend_from_slice(b"WAVEfmt ");
+    head.extend_from_slice(&16u32.to_le_bytes());
+    head.extend_from_slice(&1u16.to_le_bytes());
+    head.extend_from_slice(&2u16.to_le_bytes());
+    head.extend_from_slice(&rate.to_le_bytes());
+    head.extend_from_slice(&(rate * 4).to_le_bytes());
+    head.extend_from_slice(&4u16.to_le_bytes());
+    head.extend_from_slice(&16u16.to_le_bytes());
+    head.extend_from_slice(b"data");
+    head.extend_from_slice(&bytes.to_le_bytes());
+    head
+}
+
+// EA SndPlayer v1, codec 2 (PCM16BE), stereo (channel count minus one), streamed.
+// As in tools/content/womens_commentary.py, each D block counts frames, not samples.
+const PCM_STEREO: u32 = 0x1204_0000;
+const STREAM: u32 = 0x4000_0000;
+const BLOCK_FRAMES: u32 = 2048;
+
+fn swap_pcm(bytes: &mut [u8]) {
+    for sample in bytes.chunks_exact_mut(2) {
+        sample.swap(0, 1);
+    }
+}
+
+/// Wrap the 16-bit stereo output of edit_wav without another gain or quantization pass.
+pub fn encode_pcm_sps(path: &Path) -> Result<Vec<u8>, String> {
+    let wav = read_wav_header(path)?;
+    let frames = wav.data_len / 4;
+    if wav.channels != 2 || wav.bits != 16 || wav.data_len % 4 != 0 || !(1..=0x1fff_ffff).contains(&frames) {
+        return Err("expected a nonempty 16-bit stereo WAV within the game's stream size limit".into());
+    }
+    let mut input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    input.seek(SeekFrom::Start(wav.data_at)).map_err(|e| e.to_string())?;
+    let mut left = frames as u32;
+    let mut data = Vec::new();
+    let size = 16 + wav.data_len + 8 * frames.div_ceil(BLOCK_FRAMES as u64);
+    data.try_reserve_exact(size as usize).map_err(|_| "not enough memory for this song")?;
+    data.extend(0x4800_000cu32.to_be_bytes());
+    data.extend((PCM_STEREO | wav.rate).to_be_bytes());
+    data.extend((STREAM | left).to_be_bytes());
+    while left > 0 {
+        let n = left.min(BLOCK_FRAMES);
+        data.extend((0x4400_0008 + n * 4).to_be_bytes());
+        data.extend(n.to_be_bytes());
+        let start = data.len();
+        data.resize(start + n as usize * 4, 0);
+        input.read_exact(&mut data[start..]).map_err(|e| e.to_string())?;
+        swap_pcm(&mut data[start..]);
+        left -= n;
+    }
+    data.extend(0x4500_0004u32.to_be_bytes());
+    Ok(data)
+}
+
+/// Play our own streams without downloading a decoder. Leave other SPS variants to vgmstream.
+fn decode_pcm_sps(input: &Path, out: &Path) -> Result<bool, String> {
+    let mut f = std::io::BufReader::new(std::fs::File::open(input).map_err(|e| e.to_string())?);
+    let word = |f: &mut std::io::BufReader<std::fs::File>| {
+        let mut b = [0; 4];
+        f.read_exact(&mut b).map_err(|_| "incomplete SPS stream")?;
+        Ok::<_, String>(u32::from_be_bytes(b))
+    };
+    let (header, format, stream) = (word(&mut f)?, word(&mut f)?, word(&mut f)?);
+    if header != 0x4800_000c || format >> 18 != PCM_STEREO >> 18 || stream >> 29 != STREAM >> 29 {
+        return Ok(false);
+    }
+    let rate = format & 0x3ffff;
+    let mut left = stream & 0x1fff_ffff;
+    if left == 0 || !(1..=200_000).contains(&rate) {
+        return Err("invalid PCM stream header".into());
+    }
+    let mut w = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
+    w.write_all(&stereo_header(rate, left * 4)).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; BLOCK_FRAMES as usize * 4];
+    while left > 0 {
+        let (block, n) = (word(&mut f)?, word(&mut f)?);
+        if n == 0 || n > left || n > BLOCK_FRAMES || block != 0x4400_0008 + n * 4 {
+            return Ok(false);
+        }
+        let pcm = &mut buf[..n as usize * 4];
+        f.read_exact(pcm).map_err(|e| e.to_string())?;
+        swap_pcm(pcm);
+        w.write_all(pcm).map_err(|e| e.to_string())?;
+        left -= n;
+    }
+    if word(&mut f)? != 0x4500_0004 {
+        return Err("missing end of PCM stream".into());
+    }
+    w.flush().map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Converts a .wav to a game stream (.sps bytes) with EA's Sound eXchange, the way the
@@ -915,12 +1024,15 @@ pub fn encode_wav(sx: &Path, wav: &Path, work: &Path) -> Result<Vec<u8>, String>
     }
 }
 
-/// Decodes any stream vgmstream reads (.sps, .wav ...) to a .wav to listen to.
-pub fn decode(vgmstream: &Path, input: &Path, out_wav: &Path) -> Result<(), String> {
+/// Find or download vgmstream only when the native PCM reader cannot handle the song.
+pub fn decode(vgmstream: impl FnOnce() -> Result<PathBuf, String>, input: &Path, out_wav: &Path) -> Result<(), String> {
     if let Some(p) = out_wav.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    let mut cmd = Command::new(vgmstream);
+    if decode_pcm_sps(input, out_wav)? {
+        return Ok(());
+    }
+    let mut cmd = Command::new(vgmstream()?);
     cmd.arg("-i").arg("-o").arg(out_wav).arg(input);
     crate::launch::hide_console(&mut cmd);
     let r = cmd.output().map_err(|e| format!("can't run vgmstream: {e}"))?;
@@ -1016,7 +1128,7 @@ mod tests {
         std::fs::write(packs.join(SBR), &sbr).unwrap();
         assert_eq!(list_slots(&dir).unwrap().len(), 4);
         let mut changes = BTreeMap::new();
-        changes.insert(1, Some(NewSong { data: song(9, 70), title: "New song".into(), artist: String::new() }));
+        changes.insert(1, Some(NewSong { data: song(9, 70).into(), title: "New song".into(), artist: String::new() }));
         replace_slots(&dir, &changes).unwrap();
         // My music laid over RinkSide's (as apply_mods does), then the packs go (2014-15 rosters).
         let plan = crate::mods::Plan { enabled: vec![MOD_ID], roster_mod: "" };
@@ -1048,7 +1160,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         bank(&dir);
         let mut changes = BTreeMap::new();
-        changes.insert(1, Some(NewSong { data: song(9, 70), title: "Mine".into(), artist: String::new() }));
+        changes.insert(1, Some(NewSong { data: song(9, 70).into(), title: "Mine".into(), artist: String::new() }));
         replace_slots(&dir, &changes).unwrap();
         // Mod A: the same bank with its own song 0 (and its names file).
         let a = crate::mods::library_dir(&dir).join("mod-a/files/audio/music");
@@ -1082,7 +1194,7 @@ mod tests {
         assert_eq!(before.iter().map(|s| s.size).collect::<Vec<_>>(), [32, 48, 20]);
 
         let mut changes = BTreeMap::new();
-        changes.insert(1, Some(NewSong { data: song(9, 70), title: "New song".into(), artist: String::new() }));
+        changes.insert(1, Some(NewSong { data: song(9, 70).into(), title: "New song".into(), artist: String::new() }));
         replace_slots(&dir, &changes).unwrap();
         let after = list_slots(&dir).unwrap();
         assert_eq!(after.iter().map(|s| s.size).collect::<Vec<_>>(), [32, 80, 20]);
@@ -1110,7 +1222,58 @@ mod tests {
         restore_all(&dir).unwrap();
         assert!(!work_dir(&dir).exists());
         assert_eq!(list_slots(&dir).unwrap().iter().map(|s| s.size).collect::<Vec<_>>(), [32, 48, 20]);
-        assert!(replace_slots(&dir, &[(0, Some(NewSong { data: b"nope".to_vec(), title: String::new(), artist: String::new() }))].into_iter().collect()).is_err());
+        assert!(replace_slots(&dir, &[(0, Some(NewSong { data: b"nope".as_slice().into(), title: String::new(), artist: String::new() }))].into_iter().collect()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wav_to_launcher_overlay_without_external_tools() {
+        let dir = std::env::temp_dir().join(format!("rinkside-wav-bank-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        bank(&dir);
+        // Distinct channel values across a block boundary and a short final block.
+        let mut wav = b"RIFF".to_vec();
+        let frames = 4097u32;
+        wav.extend((36 + frames * 4).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 2, 0]);
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend(176400u32.to_le_bytes());
+        wav.extend([4, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend((frames * 4).to_le_bytes());
+        wav.resize(44 + frames as usize * 4, 0);
+        wav[44..48].copy_from_slice(&[0x34, 0x12, 0xcd, 0xab]);
+        *wav.last_mut().unwrap() = 7;
+        let src = dir.join("input.WAV");
+        std::fs::write(&src, &wav).unwrap();
+        let data = encode_pcm_sps(&src).unwrap();
+        assert_eq!(&data[..12], &[0x48, 0, 0, 12, 0x12, 4, 0xac, 0x44, 0x40, 0, 0x10, 1]);
+        assert_eq!(&data[20..24], &[0x12, 0x34, 0xab, 0xcd]);
+        assert_eq!(&data[data.len() - 8..], &[0, 0, 7, 0, 0x45, 0, 0, 4]);
+        let replacement = NewSong { data: data.into(), title: "Test".into(), artist: String::new() };
+        replace_slots(&dir, &[(0, Some(replacement.clone())), (1, Some(replacement))].into()).unwrap();
+        crate::mods::apply_mods(&dir, &crate::mods::Plan { enabled: vec![MOD_ID], roster_mod: "" }).unwrap();
+        let overlay = dir.join("game/_mods/audio/music");
+        let spans = read_spans(&overlay).unwrap();
+        let sps = dir.join("saved.sps");
+        for &(at, size) in &spans[..2] {
+            std::fs::write(&sps, read_at(&overlay.join(SBS), at, size).unwrap()).unwrap();
+            let preview = dir.join("preview.wav");
+            assert!(decode_pcm_sps(&sps, &preview).unwrap());
+            assert_eq!(std::fs::read(preview).unwrap(), wav);
+        }
+        assert_eq!(read_at(&overlay.join(SBS), spans[2].0, spans[2].1).unwrap(), song(3, 20));
+        crate::mods::remove_mods(&dir);
+        restore_all(&dir).unwrap();
+        assert!(!overlay.join(SBS).exists());
+        assert!(edit_wav(&src, &dir.join("empty.wav"), 1.0, 0.0, 0.0).is_err());
+        wav[24..28].fill(0);
+        std::fs::write(&src, &wav).unwrap();
+        assert!(measure_wav(&src).is_err());
+        std::fs::write(&src, b"RIFF\0\0\0\0WAVEfmt \x01\0\0\0x").unwrap();
+        assert!(measure_wav(&src).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

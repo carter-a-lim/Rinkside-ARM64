@@ -390,8 +390,9 @@ impl GmConnected {
         fix_released_free_agents(db, league)?;
         fix_draftable(db, league)?;
         fix_junior_teams(db, league)?;
-        super::repair::league(db, league)?;
         let mut info = Inner::parse(&info_s)?;
+        let expanded = eq_i(info.g("teams"), 32);
+        super::repair::league(db, league, expanded)?;
         let mut settings = Inner::parse(&settings_s)?;
         if let Some(day) = today(db, league, &info)?.int_like() {
             super::repair::injuries(db, league, day)?;
@@ -707,7 +708,7 @@ impl GmConnected {
             info!("gmc: league {league} deleted: {me} was its last member");
             return empty();
         }
-        collection_route(db, league, rest, q, b, me, commish)
+        collection_route(db, league, rest, q, b, me, commish, expanded)
     }
 
     /// `fix_ahl_rights`: lost NHL rights restored where it is provably safe, once
@@ -2509,7 +2510,7 @@ fn newest_that_fit(root: &str, records: &[Arc<J>]) -> usize {
 
 // --- every other collection --------------------------------------------------------------------------
 
-fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, me: i64, commish: bool) -> A {
+fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, me: i64, commish: bool, expanded: bool) -> A {
     let mut parts: Vec<&str> = rest.split('/').collect();
     if parts.len() == 4 && parts[0] == "team" && parts[2].to_lowercase() == "draftpick" {
         parts = parts[2..].to_vec();
@@ -2662,15 +2663,18 @@ fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, m
             for d in db.docs(league, root)? {
                 stored.insert(vec![hk(d.g("year"))?, hk(d.g("round"))?, hk(d.g("origTeamId"))?], d);
             }
-            let mut out = Vec::new();
-            for x in items {
+            for x in &mut items {
                 let k = vec![hk(x.g("year"))?, hk(x.g("round"))?, hk(x.g("origTeamId"))?];
-                out.push(match stored.get(&k) {
-                    Some(s) => x.with("consoleKey", s.at("consoleKey")?.clone()),
-                    None => x,
-                });
+                let old = stored.get(&k).map(Arc::as_ref);
+                if let Some(s) = old {
+                    x.set("consoleKey", s.at("consoleKey")?.clone());
+                }
+                if expanded {
+                    if let Some(owner) = super::repair::pick_owner(x, old) {
+                        x.set("owner", J::Int(owner));
+                    }
+                }
             }
-            items = out;
         }
         if rest == "scoutstaff/update/target" {
             items = items

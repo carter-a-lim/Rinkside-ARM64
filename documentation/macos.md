@@ -260,6 +260,9 @@ It checks the release and downloads the latest roster when necessary.
 It verifies the pack, original files and reconstructed files with SHA-256
 and stages the result under `RinkSide Mac/Rosters/<digest>`. The game mounts
 this roster ahead of the installed pack and skips optional mod folders.
+The launcher’s Music tab can replace menu and arena tracks with WAV files. The game checks the
+launcher’s mod manifest before it loads the online profile. The local music bank and titles can stay
+enabled online. Other launcher file overrides require offline play (see [Player mods](game/mods.md)).
 Offline saves and the original files stay in place. The Mac version follows
 the upstream gameplay release used to build this port. The server may require
 an update when that release changes.

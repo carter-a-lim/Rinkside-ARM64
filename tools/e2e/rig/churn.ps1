@@ -20,6 +20,7 @@
 #   ask <n>                            Spectate with its game closed (kill <n> before); boot <n> and seen <n>
 #                                      then expect the match on its screen by itself
 #   cameras <n>                        goes through every camera with RB, each photographed; the game must use it and draw a match
+#   aim <n> <seconds>                  its main camera must look at the puck for that long (needs -Env "NHL_CAM_PROBE=1")
 #   dropin <n> <seat>                  a spectator opens the chooser (BACK), takes that position and must play
 #   menudrop <n> <seat>                as dropin, by the spectator menu's Drop In row
 #   unwatch <n>                        Stop Spectating in the spectator's menu (START); must be back in the menus
@@ -293,6 +294,15 @@ function Churn {
             }
             "seen" { ChurnUntil "match on Player$rest's screen" 120 { (LogFrom ([int]$rest) $churnBoot[[int]$rest]) -match "\[observer\] caught up" } }
             "cameras" { ChurnCameras ([int]$rest) }
+            "aim" {
+                $n, $seconds = $rest -split "\s+"; $at = LogSize ([int]$n)
+                $aim = { ,@([regex]::Matches((LogFrom ([int]$n) $at), "\[cam-probe\] aim: .* off (\d+) deg") | ForEach-Object { [int]$_.Groups[1].Value }) }
+                ChurnUntil "$seconds s of play on Player$n's camera" ([int]$seconds + 120) { (& $aim).Count -ge [int]$seconds }
+                WindowShot ([int]$n) "aim$i"
+                $off = & $aim; $median = @($off | Sort-Object)[[int][Math]::Floor($off.Count / 2)]
+                Say "Player$n's camera is $median deg off the puck (each second: $($off -join ' '))"
+                if ($median -gt 30) { throw "Player$n's camera does not look at the puck: $median deg off" }
+            }
             "dropin" {
                 $n, $seat = $rest -split "\s+"; $n = [int]$n; $from = LogSize $n
                 Send $n @("BACK")

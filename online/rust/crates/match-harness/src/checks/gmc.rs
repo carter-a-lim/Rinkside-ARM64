@@ -59,6 +59,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.thirty_two_teams", run: thirty_two,
                 covers: &["test_gmconnected.ThirtyTwoTeamTest.test_old_games_are_kept_out_of_32_team_leagues",
                           "test_gmconnected.ThirtyTwoTeamTest.test_leagues_of_30_teams_start_again_with_32"] },
+        Check { name: "gmc.draft_32", run: draft_32, covers: &[] },
         Check { name: "gmc.entry_draft", run: entry_draft,
                 covers: &["test_gmconnected.EntryDraftTest.test_draft",
                           "test_gmconnected.DraftOrderTest.test_standings_order_without_the_games_order",
@@ -1738,6 +1739,67 @@ fn draft_template() -> Value {
     tpl["draftpicks"] = json!((0..3).map(|n| json!({"competitionId": 0, "consoleKey": 448 + n, "playerIndex": -1, "origTeamId": n,
         "year": 116, "round": 1, "pickOverAll": n, "owner": n})).collect::<Vec<_>>());
     tpl
+}
+
+/// The old 32-team template moved traded picks owned by Seattle and Vegas to their
+/// former AHL key positions. Exercise the list, a stale order post and the actual draft.
+fn draft_32(c: &Ctx) -> R {
+    let mut tpl = template();
+    tpl["nhlTeams"] = json!(32);
+    let mut picks = Vec::new();
+    for n in 0..224 {
+        let mut p = player(900 + n, -1, -1, 0, 0, -1);
+        p["bio"]["draftTeam"] = json!(-1);
+        p["bio"]["draftYear"] = json!(116);
+        p["bio"]["isDraftable"] = json!(1);
+        tpl["players"].as_array_mut().unwrap().push(p);
+        let owner = match n { 26 => 32, 27 => 33, 11 | 12 => 6, 45 => 41, _ => n % 32 };
+        picks.push(json!({"competitionId": 0, "consoleKey": 448 + n, "playerIndex": -1, "origTeamId": n % 32,
+            "year": 116, "round": 1 + n / 32, "pickOverAll": n, "owner": owner}));
+    }
+    tpl["draftpicks"] = json!(picks);
+    let mut g = Gm::start(c, &tpl)?;
+    g.gmc32.set(true);
+    let u = g.user("user_7")?;
+    let l = g.create(&u, "Draft", 1)?;
+    let check = |g: &Gm| -> R {
+        let list = arr(&g.lg(&u, l, "draftpick/list", None)?["draftPick"]);
+        eq!(list.len(), 224);
+        for (n, d) in list.iter().enumerate() {
+            eq!(d["origTeamId"].as_u64().unwrap_or(0), (n % 32) as u64);
+            eq!(int(&d["round"]), 1 + n as i64 / 32);
+            let owner = match n { 26 => 30, 27 => 31, 11 | 12 => 6, _ => n % 32 };
+            eq!(d["owner"].as_u64().unwrap_or(0), owner as u64);
+        }
+        Ok(())
+    };
+    check(&g)?;
+    // Reopen an existing league with the bad owner and a pick already traded to another NHL club.
+    g.s.stop();
+    let db = g.db()?;
+    db.execute("UPDATE gmc_docs SET doc = json_set(doc, '$.owner', 32)
+                WHERE league = ? AND coll = 'draftPick' AND json_extract(doc, '$.pickOverAll') = 26", [l])?;
+    db.execute("DELETE FROM gmc_fixes WHERE league = ? AND name = 'pickowners'", [l])?;
+    drop(db);
+    g.s.restart()?;
+    check(&g)?;
+    // The game can still have an old farm key for a pick traded since the order was opened.
+    picks[11]["owner"] = json!(32);
+    g.lg(&u, l, "team/-1/draftpick/update", Some(json!({"draftPick": picks})))?;
+    check(&g)?;
+    g.lg(&u, l, "player/rookies/2015/promoterookies", None)?;
+    let players = g.docs(l, "players")?;
+    let made = g.docs(l, "draftPick")?;
+    eq!(made.len(), 224);
+    for d in made.values() {
+        let pid = int(&d["playerIndex"]);
+        ensure!(pid >= 900, "unmade pick {d}");
+        let bio = &players[&pid.to_string()]["bio"];
+        eq!(&bio["draftTeam"], &d["owner"]);
+        eq!(&bio["proTeamID"], &d["owner"]);
+        eq!(int(&bio["draftPosition"]), int(&d["pickOverAll"]) + 1);
+    }
+    Ok(())
 }
 
 fn entry_draft(c: &Ctx) -> R {

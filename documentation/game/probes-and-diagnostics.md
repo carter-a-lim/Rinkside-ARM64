@@ -214,7 +214,8 @@ while the director updates its cut-in camera (slot `+588`) it sets `+461` and th
 instead, which `sub_83468D50` sets at cut-in creation to `+458` or its inverse; `sub_834665C0` copies the getter into
 camera state `+833` (`[0x83C9152C]`, constant `kCameraState`) every frame, and follow cameras mirror their target when
 it is 1. The probe logs the setter, cut-in creations, `+833` changes and the `+833` readers that ran since the last
-change. Game state byte `+424` of `AD` (`0x83C87508`) is the "ends swapped" state.
+change. Once a second in play it logs the main camera's angle off the puck (`aim: ... off N deg`): about 60 for a
+mirrored one. Game state byte `+424` of `AD` (`0x83C87508`) is the "ends swapped" state.
 
 Hooked guest functions (this file owns these hooks; logging needs `g_on` = `NHL_CAM_PROBE`, but the `NHL_CAM_FORCE`
 override on `sub_83463040` applies whether or not `NHL_CAM_PROBE` is set):

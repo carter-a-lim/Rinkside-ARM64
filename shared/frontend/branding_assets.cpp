@@ -837,6 +837,18 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
 #ifndef NHL_OFFLINE_ONLY
   PrepareCoopVersusAssets(root, cache);
   try {
+    // MudLegacyDraftOrder.MAX_TEAMS_PER_PANEL sets both panels' row counts and the
+    // right panel's rank offset. GetDraftTeamIDsByRound already returns all 32 owners.
+    const std::filesystem::path order = "fe/ion/game/screens/mud/mudlegacydraftorder.big";
+    Write(cache / order, WithScriptEdits(Source(root, order),
+        {{{0xB9, 0x01, 0xA2, 0x3A, 0xB5, 15, 0x4F},
+          {0xB9, 0x01, 0xA2, 0x3A, 0xB5, 16, 0x4F}}}));
+    REXLOG_INFO("[branding] GM Connected draft order shows 16 picks per panel");
+  } catch (const std::exception &e) {
+    complete = false;
+    REXLOG_WARN("[branding] GM Connected draft order unchanged: {}", e.what());
+  }
+  try {
     // After the menu logos: the card's emblem was redrawn into the generated copy.
     const std::filesystem::path card =
         "fe/ion/game/custom/leaderboardsummarycard/leaderboardplayercard.big";
