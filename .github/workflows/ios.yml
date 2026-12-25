@@ -364,6 +364,10 @@ jobs:
   testflight:
     needs: [game]
     if: github.event_name == 'workflow_dispatch' && inputs.testflight == true
+    # Signing and App Store credentials live in the protected app-store
+    # environment. This keeps normal iOS pushes unsigned and requires the
+    # configured deployment approval before a TestFlight upload can run.
+    environment: app-store
     runs-on: macos-26
     timeout-minutes: 60
     steps:
