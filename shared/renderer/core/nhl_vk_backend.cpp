@@ -7,6 +7,7 @@
 #include <rex/graphics/pipeline/shader/shader.h>
 #include "shared/diagnostics/cp_prof.h"
 #include "shared/diagnostics/cpu_sampler.h"
+#include "shared/diagnostics/visual_integrity_diag.h"
 #include "shared/performance/perf_mode.h"
 
 #include <algorithm>
@@ -516,6 +517,8 @@ bool NhlVkCommandProcessor::IssueDraw(
     ++draws_this_frame_;
     ++single_pass_skipped_;
     ++single_pass_skipped_window_;
+    nhl::visual_integrity_diag::OnDraw(rf, memory_, active_vertex_shader(), active_pixel_shader(),
+                                       index_count, uint32_t(primitive_type), true);
     return true;  // pass B draws: already rendered by pass A
   }
   const uint32_t saved_si = si, saved_di = di, saved_sc = rf[kScissorBr], saved_cc = rf[kCopyCtl];
@@ -571,6 +574,9 @@ bool NhlVkCommandProcessor::IssueDrawImpl(
     return rex::graphics::vulkan::VulkanCommandProcessor::IssueDraw(
         primitive_type, index_count, index_buffer_info, major_mode_explicit);
   }
+  nhl::visual_integrity_diag::OnDraw(*register_file_, memory_, active_vertex_shader(),
+                                     active_pixel_shader(), index_count,
+                                     uint32_t(primitive_type), false);
   if (nhl::menu_kbm::ArenaRequested() && active_pixel_shader() && index_count > 1 &&
       register_file_->Get<reg::RB_MODECONTROL>().edram_mode != xe::EdramMode::kCopy) {
     // The matchup movie covers an already rendered arena. Only replace its
@@ -875,6 +881,24 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   // F9 streaming capture toggle (gameplay-trace benchmark source).
   PollHotkeyCapture();
+  if (auto trace_path = nhl::visual_integrity_diag::TakeTraceRequest(); !trace_path.empty()) {
+    if (!hotkey_capturing_ && !visual_trace_pending_) {
+      std::error_code ec;
+      std::filesystem::create_directories(trace_path, ec);
+      // Single-frame trace: the SDK opens it after this swap's kSwap event and
+      // closes it after the next frame's kSwap event, so the .xtr holds one full
+      // frame (streaming Begin/EndTracing closed before the kSwap event and
+      // replayed as 0 frames).
+      RequestFrameTrace(trace_path);
+      visual_trace_pending_ = true;
+      visual_trace_frame_ = frames_total_;
+      REXLOG_INFO("[visual-diag] trace requested (next full frame) -> {}", trace_path);
+    }
+  } else if (visual_trace_pending_ && frames_total_ >= visual_trace_frame_ + 2) {
+    visual_trace_pending_ = false;
+    REXLOG_INFO("[visual-diag] trace END");
+  }
+  nhl::visual_integrity_diag::OnSwap(frames_total_, draws_this_frame_);
 
   const auto now = std::chrono::steady_clock::now();
   last_frame_draws_ = draws_this_frame_;

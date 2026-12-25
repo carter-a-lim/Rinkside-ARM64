@@ -140,6 +140,9 @@ class NhlVkCommandProcessor : public rex::graphics::vulkan::VulkanCommandProcess
   bool hotkey_prev_down_ = false;  // F9 edge detect
   bool hotkey_capturing_ = false;  // a stream is currently open
   uint32_t hotkey_capture_index_ = 0;  // scene_NN counter (skips existing dirs)
+  // One-frame trace requested by the visual-integrity diagnostic's F10 capture.
+  bool visual_trace_pending_ = false;
+  uint64_t visual_trace_frame_ = 0;
 };
 
 class NhlVkGraphicsSystem : public rex::graphics::vulkan::VulkanGraphicsSystem {

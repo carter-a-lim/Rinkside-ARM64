@@ -211,6 +211,8 @@ if(NHLLEGACY_VULKAN_BACKEND)
     endif()
     # Score-location finder for result reporting (NHL_SCORE_PROBE=1).
     target_sources(nhllegacy PRIVATE online/client/diagnostics/score_probe.cpp)
+    # Bounded screenshot/state pairs for intermittent visual transform defects.
+    target_sources(nhllegacy PRIVATE shared/diagnostics/visual_integrity_diag.cpp)
     # Guest frame-rate cap (fps_cap setting / NHL_FPS_CAP), pass-through otherwise.
     target_sources(nhllegacy PRIVATE shared/performance/frame_pacing.cpp)
     # Pre-recorded shader/pipeline storage merged on boot (shader_seed.* by the exe).
