@@ -29,8 +29,9 @@ while read -r id path; do
     cp "shared/assets/modern-teams/$path" "$contents/branding/$id"
 done < <(awk '/RCDATA .*\.png"/ {gsub(/"@RINKSIDE_MODERN_LOGOS@\/|"/, "", $3); print $1, $3}' shared/assets/modern-teams/logos.rc.in)
 # Ad-hoc signature only: it makes the bundle structurally valid on the build
-# machine, not installable on a device.
-codesign --force --sign - "$contents"
+# machine, not installable on a device. The increased-memory-limit entitlement
+# takes effect once a provisioning profile grants it (M4 signing).
+codesign --force --sign - --entitlements launcher/ios/RinkSide.entitlements "$contents"
 codesign --verify --strict "$contents"
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 mv "$stage/RinkSide.app" "$app"

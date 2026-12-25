@@ -19,6 +19,9 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>UIRequiresFullScreen</key><true/>
+    <key>UIStatusBarHidden</key><true/>
+    <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Speak with other players when you enable in-game voice chat.</string>
     <key>NSLocalNetworkUsageDescription</key><string>RinkSide uses your local network to host or join a two-player hockey game.</string>
 </dict>

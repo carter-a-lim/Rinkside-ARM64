@@ -713,7 +713,17 @@ void SawMenuLayout(uint32_t layout_addr, uint32_t state, uint8_t* base) {
   if (g_capture_menu.load(std::memory_order_relaxed) && !nhl::frame_pacing::InGameplay() &&
       g_collecting.size() < 256 &&
       tx >= 0 && tx < 1280 && ty >= 0 && ty < 720 && sx <= 2)
-    g_collecting.push_back({i.text.empty() ? i.menu_text : i.text, tx, ty, sx, alpha});
+    MenuField field;
+    field.text = i.text.empty() ? i.menu_text : i.text;
+    field.x = tx;
+    field.y = ty;
+    field.scale = sx;
+    field.alpha = alpha;
+    field.bx = tx + i.left * sx;
+    field.by = ty + (i.top + 2) * sy;
+    field.bw = (i.right - i.left) * sx;
+    field.bh = i.font * sy;
+    g_collecting.push_back(std::move(field));
   if (!CardsEnabled() || (std::fabs(i.font - 20) > 0.5f && std::fabs(i.font - 30) > 0.5f)) return;
   // One of a card's other fields: kept, for Cards() to find by its offset from the gamertag.
   for (int k = 0; k < int(std::size(kCardFields)); ++k) {

@@ -27,6 +27,11 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/input/keyboard_gamepad.h"
+#if REX_PLATFORM_IOS
+#include <rex/platform.h>
+#include <rex/settings_registry.h>
+#include "shared/app/ios/touch_pad.h"
+#endif
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/frontend/modern_teams.h"
 #include "online/client/spectating/spectate_ui.h"
@@ -192,7 +197,17 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
   OfficialsHost officials_{};
 
  public:
-  NhlLegacyMetalApp() : TitleApp("nhllegacy", kPPCImageConfig) {}
+  NhlLegacyMetalApp() : TitleApp("nhllegacy", kPPCImageConfig) {
+#if REX_PLATFORM_IOS
+    // Only user 0 is signed in on iOS and the Metal SDK gives the first device
+    // ordinal 0: every pad feeds user 0 so touch and a real controller merge.
+    (void)rex::GetSettingsRegistry().SetText(rex::SettingLayer::kCommandLine, "hid.shared_pads",
+                                             "true");
+    // Hide the home indicator and defer the screen-edge swipe (SDL reads this
+    // when it creates its UIKit view controller).
+    (void)SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+#endif
+  }
 
  protected:
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
@@ -375,11 +390,18 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       return true;
     };
     if (!std::getenv("NHL_VPAD_STDIN")) {
+#if REX_PLATFORM_IOS
+      nhl::ios::TouchPad touch;
+      while (run_frame()) {
+        touch.Update();
+      }
+#else
       nhl::KeyboardGamepad keyboard;
       while (run_frame()) {
         const bool* keys = SDL_GetKeyboardFocus() ? SDL_GetKeyboardState(nullptr) : nullptr;
         keyboard.Update(nhl::social::Capturing() ? nullptr : keys);
       }
+#endif
       return;
     }
 
