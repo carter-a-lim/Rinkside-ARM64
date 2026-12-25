@@ -18,6 +18,15 @@
 #      same private zip the Mac release uses: default.xex, the Metal Shader
 #      Converter headers and dylibs, the DXC headers and libdxilconv).
 #
+# testflight signs the unsigned bundle for distribution and uploads it to
+#      App Store Connect (TestFlight). Only runs on workflow_dispatch with
+#      testflight=true; needs the Apple secrets: IOS_DIST_CERT_P12 (base64
+#      .p12), IOS_DIST_CERT_PASSWORD, IOS_KEYCHAIN_PASSWORD,
+#      IOS_PROVISIONING_PROFILE (base64 .mobileprovision for org.rinkside.ios
+#      with the increased-memory-limit entitlement), ASC_API_KEY_ID,
+#      ASC_API_ISSUER_ID and ASC_API_KEY_P8 (base64 .p8). Optional vars:
+#      IOS_SIGN_IDENTITY, IOS_MARKETING_VERSION.
+#
 # Every push to ios is a compile verdict: the prepared SDK checkout, the SDK
 # and game build folders, the generated sources and ccache are restored from
 # earlier runs, so only what changed is compiled.
@@ -27,6 +36,11 @@ on:
   push:
     branches: [ios]
   workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Sign the build and upload it to TestFlight (needs the Apple secrets)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -346,3 +360,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/ccache-store
           key: ${{ steps.ccache-game.outputs.cache-primary-key }}
+
+  testflight:
+    needs: [game]
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight == true
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Download the unsigned app bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: RinkSide-ios-unsigned
+          path: out/ios-arm64/RinkSide.app
+      - name: Import the distribution certificate and provisioning profile
+        env:
+          IOS_DIST_CERT_P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          for name in IOS_DIST_CERT_P12 IOS_DIST_CERT_PASSWORD IOS_KEYCHAIN_PASSWORD IOS_PROVISIONING_PROFILE; do
+            test -n "${!name}" || { echo "::error::Set the $name repository secret" >&2; exit 1; }
+          done
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$IOS_KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$IOS_KEYCHAIN_PASSWORD" "$keychain"
+          echo "$IOS_DIST_CERT_P12" | base64 -D > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$IOS_KEYCHAIN_PASSWORD" "$keychain"
+          security list-keychain -d user -s "$keychain"
+          echo "$IOS_PROVISIONING_PROFILE" | base64 -D > "$RUNNER_TEMP/profile.mobileprovision"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/rinkside.mobileprovision"
+          security find-identity -v -p codesigning
+      - name: Sign and package the IPA
+        env:
+          RINKSIDE_IOS_SIGN_IDENTITY: ${{ vars.IOS_SIGN_IDENTITY }}
+          RINKSIDE_IOS_PROVISIONING_PROFILE: ${{ runner.temp }}/profile.mobileprovision
+          RINKSIDE_IOS_BUILD_NUMBER: ${{ github.run_number }}
+          RINKSIDE_IOS_VERSION: ${{ vars.IOS_MARKETING_VERSION }}
+        run: bash tools/build/ios/sign.sh
+      - name: Upload the IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RinkSide-ipa
+          path: out/ios-arm64/RinkSide.ipa
+          if-no-files-found: error
+      - name: Upload to App Store Connect (TestFlight)
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          for name in ASC_API_KEY_ID ASC_API_ISSUER_ID ASC_API_KEY_P8; do
+            test -n "${!name}" || { echo "::error::Set the $name repository secret" >&2; exit 1; }
+          done
+          keydir="$RUNNER_TEMP/asc"
+          mkdir -p "$keydir"
+          echo "$ASC_API_KEY_P8" | base64 -D > "$keydir/AuthKey_$ASC_API_KEY_ID.p8"
+          export API_PRIVATE_KEYS_DIR="$keydir"
+          xcrun altool --upload-app -f out/ios-arm64/RinkSide.ipa -t ios \
+            --apiKey "$ASC_API_KEY_ID" --apiIssuer "$ASC_API_ISSUER_ID" --verbose

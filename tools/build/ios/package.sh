@@ -11,6 +11,7 @@ trap 'rm -rf "$stage"' EXIT
 contents="$stage/RinkSide.app"
 mkdir -p "$contents"
 cp launcher/ios/Info.plist "$contents/"
+cp launcher/ios/PrivacyInfo.xcprivacy "$contents/PrivacyInfo.xcprivacy"
 cp "$build/nhllegacy" "$contents/nhllegacy"
 # The installer manifest (pins default.xex and names the port exe); the app
 # shell passes this folder to the static library.
@@ -38,9 +39,15 @@ done < <(awk '/RCDATA .*\.(png|bc3)"/ {gsub(/"@RINKSIDE_BRANDING@\/|"/, "", $3);
 while read -r id path; do
     cp "shared/assets/modern-teams/$path" "$contents/branding/$id"
 done < <(awk '/RCDATA .*\.png"/ {gsub(/"@RINKSIDE_MODERN_LOGOS@\/|"/, "", $3); print $1, $3}' shared/assets/modern-teams/logos.rc.in)
+# App icon: the asset catalog carries the single 1024 px icon; actool writes
+# Assets.car and the icon PNGs into the bundle (CFBundleIconName=AppIcon).
+xcrun actool --compile "$contents" --platform iphoneos --minimum-deployment-target 18.0 \
+    --target-device iphone --target-device ipad --app-icon AppIcon \
+    --output-partial-info-plist "$stage/assetcatalog_generated_info.plist" \
+    launcher/ios/Assets.xcassets
 # Ad-hoc signature only: it makes the bundle structurally valid on the build
-# machine, not installable on a device. The increased-memory-limit entitlement
-# takes effect once a provisioning profile grants it (M4 signing).
+# machine, not installable on a device. tools/build/ios/sign.sh re-signs the
+# bundle with a distribution identity and provisioning profile (M4).
 codesign --force --sign - --entitlements launcher/ios/RinkSide.entitlements "$contents"
 codesign --verify --strict "$contents"
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
