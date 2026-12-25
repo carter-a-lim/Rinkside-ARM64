@@ -30,9 +30,14 @@ def unpack(package, digest, game, metal):
             if entry.is_dir():
                 continue
             header = re.fullmatch(r'metal/(converter/include|dxc)/[A-Za-z0-9_./+-]+\.(h|hpp|inl)', name)
-            if '..' in name.split('/') or (name not in required and not header):
+            # The game's shader files, for the iOS precompiled shader store
+            # (tools/build/ios/precompile_shaders.cpp reads the warmup ranges
+            # out of them).
+            shader = re.fullmatch(r'shaders/[A-Za-z0-9_]+\.fxo', name)
+            if '..' in name.split('/') or (name not in required and not header and not shader):
                 raise ValueError('Unexpected build input')
-            dst = game / name if name == 'default.xex' else metal / Path(name).relative_to('metal')
+            dst = (game / name if name == 'default.xex' or shader
+                   else metal / Path(name).relative_to('metal'))
             dst.parent.mkdir(parents=True, exist_ok=True)
             # Create regular files only. Do not restore ZIP symlinks or permissions.
             with z.open(entry) as src, dst.open('xb') as output:

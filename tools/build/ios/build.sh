@@ -15,11 +15,18 @@ cmake -S . -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \
   -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
-  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc" -DREXGLUE_DXILCONV_LIBRARY_DIR="$metal/lib"
+  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc" -DREXGLUE_DXILCONV_LIBRARY_DIR="$metal/lib" \
+  -DRINKSIDE_SHADER_PRECOMPILE=ON
 if [[ ! -f generated/default/sources.cmake ]]; then
     cmake --build "$host" --target nhllegacy_macos_codegen --parallel "${NHL_BUILD_JOBS:-6}"
     test -s generated/default/sources.cmake
 fi
+# iOS has no runtime shader conversion: compile the warmup shader set on this
+# Mac into the metallib store the app opens read-only from its bundle.
+cmake --build "$host" --target rinkside_shader_precompile --parallel "${NHL_BUILD_JOBS:-6}"
+rm -rf out/metal-store
+"$host/rinkside_shader_precompile" out/game/shaders out/metal-store
+test -f out/metal-store/metal/454109EC/identity.manifest
 # Cross-compile the runtime and the game for arm64-apple-ios. The SDK modules
 # are static archives linked into the app; no dylibs are staged.
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \

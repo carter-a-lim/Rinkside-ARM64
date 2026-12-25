@@ -1,0 +1,398 @@
+diff --git a/include/rex/graphics/metal/metal_pipeline_storage.h b/include/rex/graphics/metal/metal_pipeline_storage.h
+index 6e0829c..2cf9a3c 100644
+--- a/include/rex/graphics/metal/metal_pipeline_storage.h
++++ b/include/rex/graphics/metal/metal_pipeline_storage.h
+@@ -302,9 +302,19 @@ class MetalPipelineStorage {
+   // exactly as it does today with no durable store.
+   bool Open(const std::filesystem::path& cache_root, uint32_t title_id,
+             const MetalPipelineStorageIdentity& identity);
++  // Opens a read-only store shipped inside the app bundle (iOS). The store is
++  // produced on a Mac by tools/build/ios/precompile_shaders.mm, so its
++  // manifest carries the producer's device, OS and translator-dylib hashes;
++  // only the device-independent fields (format version, translator schema,
++  // converter options) are compared against `identity`. Never writes, locks or
++  // evicts: the bundle is read-only on a device.
++  bool OpenPrecompiled(const std::filesystem::path& title_root,
++                       uint32_t title_id,
++                       const MetalPipelineStorageIdentity& identity);
+   void Close();
+ 
+   bool is_open() const { return is_open_; }
++  bool is_precompiled() const { return precompiled_; }
+ 
+   // 3.6a — M1 libraries, the M2 archive segments (a directory), and the
+   // manifest live beneath the title directory. Empty when not open.
+@@ -374,11 +384,14 @@ class MetalPipelineStorage {
+ 
+   bool LoadAndValidateManifest(const MetalPipelineStorageIdentity& identity,
+                                std::string* mismatch_out);
++  bool ValidatePrecompiledManifest(const MetalPipelineStorageIdentity& identity,
++                                   std::string* mismatch_out);
+   bool WriteManifest(const MetalPipelineStorageIdentity& identity);
+   bool AcquireLock();
+   void ReleaseLock();
+ 
+   bool is_open_ = false;
++  bool precompiled_ = false;
+   std::filesystem::path title_root_;
+   std::filesystem::path lock_path_;
+   int lock_fd_ = -1;
+diff --git a/include/rex/platform/thread.h b/include/rex/platform/thread.h
+index 87c6ea5..1caaf21 100644
+--- a/include/rex/platform/thread.h
++++ b/include/rex/platform/thread.h
+@@ -294,7 +294,9 @@ std::jthread Spawn(std::string_view name, F&& fn) {
+ #if REX_PLATFORM_MAC && !defined(_XOPEN_SOURCE)
+ #define _XOPEN_SOURCE 700
+ #endif
++#if !REX_PLATFORM_IOS
+ #include <ucontext.h>
++#endif
+ #include <cstdint>
+ #include <vector>
+ #endif
+@@ -337,6 +339,28 @@ struct REX_API Fiber {
+ #if REX_PLATFORM_WIN32
+   void* handle_ = nullptr;
+   bool is_thread_fiber_ = false;
++#elif REX_PLATFORM_IOS
++  // arm64 context switch (src/base/fiber_posix.cpp): ucontext is ENOTSUP on
++  // iOS. Callee-saved general registers, frame/link pointers, stack pointer
++  // and the low halves of the callee-saved SIMD registers.
++  struct Context {
++    u64 x19_x28[10];
++    u64 fp;
++    u64 lr;
++    u64 sp;
++    u64 d8_d15[8];
++  };
++  static_assert(sizeof(Context) == 168, "rex_fiber_switch layout");
++  static_assert(offsetof(Context, fp) == 80 && offsetof(Context, lr) == 88 &&
++                    offsetof(Context, sp) == 96 && offsetof(Context, d8_d15) == 104,
++                "rex_fiber_switch layout");
++  Context context_{};
++  std::vector<u8> stack_;
++  void (*entry_)(void*) = nullptr;
++  void* arg_ = nullptr;
++  bool is_thread_fiber_ = false;
++
++  static void Trampoline();
+ #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   ucontext_t context_{};
+   std::vector<u8> stack_;
+diff --git a/src/base/fiber_posix.cpp b/src/base/fiber_posix.cpp
+index 3d25ae2..c9f76b6 100644
+--- a/src/base/fiber_posix.cpp
++++ b/src/base/fiber_posix.cpp
+@@ -8,13 +8,120 @@
+ 
+ #include <rex/platform/thread.h>
+ 
++#include <cassert>
++#include <memory>
++
++#if REX_PLATFORM_IOS
++
++#include <cstdint>
++#include <exception>
++
++// ucontext (getcontext/makecontext/swapcontext) compiles on iOS but every
++// entry point is an ENOTSUP stub at run time, so the fiber switch is a small
++// arm64 context switch: save the callee-saved state into *from, restore *to,
++// and return into it (a saved return address, or Fiber::Trampoline for a
++// fiber that has not run yet). The layout matches Fiber::Context in
++// include/rex/platform/thread.h, which pins the offsets with static_asserts.
++extern "C" {
++__asm__(
++    ".text\n"
++    ".p2align 2\n"
++    ".globl _rex_fiber_switch\n"
++    "_rex_fiber_switch:\n"
++    "stp x19, x20, [x0, #0]\n"
++    "stp x21, x22, [x0, #16]\n"
++    "stp x23, x24, [x0, #32]\n"
++    "stp x25, x26, [x0, #48]\n"
++    "stp x27, x28, [x0, #64]\n"
++    "stp x29, x30, [x0, #80]\n"
++    "mov x9, sp\n"
++    "str x9, [x0, #96]\n"
++    "stp d8, d9, [x0, #104]\n"
++    "stp d10, d11, [x0, #120]\n"
++    "stp d12, d13, [x0, #136]\n"
++    "stp d14, d15, [x0, #152]\n"
++    "ldp x19, x20, [x1, #0]\n"
++    "ldp x21, x22, [x1, #16]\n"
++    "ldp x23, x24, [x1, #32]\n"
++    "ldp x25, x26, [x1, #48]\n"
++    "ldp x27, x28, [x1, #64]\n"
++    "ldp x29, x30, [x1, #80]\n"
++    "ldr x9, [x1, #96]\n"
++    "mov sp, x9\n"
++    "ldp d8, d9, [x1, #104]\n"
++    "ldp d10, d11, [x1, #120]\n"
++    "ldp d12, d13, [x1, #136]\n"
++    "ldp d14, d15, [x1, #152]\n"
++    "ret\n");
++void rex_fiber_switch(void* from, const void* to);
++}
++
++namespace rex::platform {
++
++namespace {
++thread_local Fiber* g_current_fiber = nullptr;
++}  // namespace
++
++Fiber* Fiber::GetCurrent() {
++  return g_current_fiber;
++}
++
++Fiber* Fiber::ConvertCurrentThread() {
++  auto f = std::make_unique<Fiber>();
++  // Switching a context to itself saves the calling state and restores it
++  // immediately: a capture that never leaves the thread.
++  rex_fiber_switch(&f->context_, &f->context_);
++  f->is_thread_fiber_ = true;
++  g_current_fiber = f.get();
++  return f.release();
++}
++
++Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
++  auto f = std::make_unique<Fiber>();
++  f->entry_ = entry;
++  f->arg_ = arg;
++  f->stack_.resize(stack_size);
++  // The stack grows down: start at its 16-byte aligned top, with the link
++  // register pointing at the trampoline the first switch returns into.
++  const uintptr_t top =
++      reinterpret_cast<uintptr_t>(f->stack_.data() + f->stack_.size()) & ~uintptr_t(15);
++  f->context_ = Fiber::Context{};
++  f->context_.sp = top;
++  f->context_.lr = reinterpret_cast<uint64_t>(&Fiber::Trampoline);
++  return f.release();
++}
++
++/*static*/ void Fiber::Trampoline() {
++  Fiber* f = g_current_fiber;
++  f->entry_(f->arg_);
++  // The kernel's fiber entry switches back to the main fiber and never
++  // returns; a returning entry has nowhere to go.
++  std::terminate();
++}
++
++void Fiber::SwitchTo(Fiber* target) {
++  Fiber* from = g_current_fiber;
++  g_current_fiber = target;
++  rex_fiber_switch(&from->context_, &target->context_);
++}
++
++void Fiber::Destroy() {
++  if (is_thread_fiber_) {
++    g_current_fiber = nullptr;
++  } else {
++    assert(this != g_current_fiber && "Destroy called on the currently running fiber");
++  }
++  delete this;
++}
++
++}  // namespace rex::platform
++
++#else  // REX_PLATFORM_IOS
++
+ #if defined(__APPLE__)
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"  // Darwin deprecates the ucontext API
+ #endif
+ 
+-#include <cassert>
+-#include <memory>
+-
+ namespace rex::platform {
+ 
+ namespace {
+@@ -73,4 +180,6 @@ void Fiber::Destroy() {
+ 
+ }  // namespace rex::platform
+ 
++#endif  // REX_PLATFORM_IOS
++
+ #endif  // REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+index d7d77df..2edda45 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+@@ -11,6 +11,9 @@
+ #include "rex/graphics/metal/metal_draw_resolution_scale.h"
+ 
+ #import <Metal/Metal.h>
++#if REX_PLATFORM_IOS
++#import <Foundation/Foundation.h>
++#endif
+ 
+ #if __has_include("rinkside_metal_warmup.h")
+ #include "rinkside_metal_warmup.h"
+@@ -153,6 +156,37 @@ void MetalPipelineCache::InitializeDurableStorage(
+   REXLOG_INFO("MetalDurability: cvars metallib={} archive={} cache_root='{}' title {:08X}",
+               ::rex::graphics::metal::GetMetalSettings().metal_pipeline_metallib_cache.Get(), ::rex::graphics::metal::GetMetalSettings().metal_pipeline_binary_archive.Get(),
+               cache_root.string(), title_id);
++#if REX_PLATFORM_IOS
++  // iOS has no runtime shader conversion (Metal Shader Converter is a
++  // macOS-only library): the metallibs are compiled on a Mac by
++  // tools/build/ios/precompile_shaders.mm and shipped in the app bundle.
++  // Open that store read-only; the binary archive and the DXIL store are
++  // macOS-only caches and stay closed.
++  std::filesystem::path precompiled;
++  if (const char* env = std::getenv("RINKSIDE_METAL_PRECOMPILED_DIR")) {
++    if (*env) {
++      precompiled = env;
++    }
++  }
++  if (precompiled.empty()) {
++    NSString* bundle = [[NSBundle mainBundle] bundlePath];
++    if (bundle) {
++      precompiled = std::filesystem::path([bundle UTF8String]) / "metal" /
++                    fmt::format("{:08X}", title_id);
++    }
++  }
++  if (!precompiled.empty() &&
++      storage_.OpenPrecompiled(precompiled, title_id, identity)) {
++    REXLOG_INFO("MetalPipelineCache: precompiled metallib store open at {}",
++                precompiled.string());
++  } else {
++    REXLOG_WARN(
++        "MetalPipelineCache: no precompiled metallib store at '{}'; shaders "
++        "cannot be converted on iOS",
++        precompiled.string());
++  }
++  return;
++#endif
+   if (!storage_.Open(cache_root, title_id, identity)) {
+     REXLOG_WARN(
+         "MetalPipelineCache: durable storage unavailable for title {:08X}; "
+diff --git a/src/gpu/xenos/metal/metal_pipeline_storage.mm b/src/gpu/xenos/metal/metal_pipeline_storage.mm
+index 7ea8c84..e1cbca4 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_storage.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_storage.mm
+@@ -258,8 +258,15 @@ bool MetalDeferredKillEnabled() {
+     if (const char* v = std::getenv("XE_METAL_DEFERRED_KILL")) {
+       return v[0] == '1';
+     }
++#if REX_PLATFORM_IOS
++    // Every iOS GPU is Apple's; the deferred-kill workaround is for AMD Macs.
++    // Keeping it off also keeps the translator schema identical to the Mac
++    // that precompiles the metallibs, on every supported iPhone.
++    return false;
++#else
+     id<MTLDevice> device = MTLCreateSystemDefaultDevice();  // a family check, not a device-specific operation
+     return device && ![device supportsFamily:MTLGPUFamilyApple7];
++#endif
+   }();
+   return s_enabled;
+ }
+@@ -530,12 +537,77 @@ bool MetalPipelineStorage::Open(
+   return true;
+ }
+ 
++bool MetalPipelineStorage::OpenPrecompiled(
++    const std::filesystem::path& title_root, uint32_t title_id,
++    const MetalPipelineStorageIdentity& identity) {
++  Close();
++  if (title_root.empty()) {
++    return false;
++  }
++  title_root_ = title_root;
++  title_id_ = title_id;
++  std::string mismatch;
++  if (!ValidatePrecompiledManifest(identity, &mismatch)) {
++    REXLOG_WARN("MetalPipelineStorage: precompiled store {} rejected: {}",
++                title_root_.string(), mismatch);
++    title_root_.clear();
++    return false;
++  }
++  precompiled_ = true;
++  bytes_on_open_ = DirectorySizeBytes(title_root_);
++  bytes_admitted_ = 0;
++  admission_stopped_ = false;
++  is_open_ = true;
++  REXLOG_INFO("MetalPipelineStorage: opened precompiled {} ({} MiB)",
++              title_root_.string(), bytes_on_open_ / (1024 * 1024));
++  return true;
++}
++
++bool MetalPipelineStorage::ValidatePrecompiledManifest(
++    const MetalPipelineStorageIdentity& identity, std::string* mismatch_out) {
++  const std::filesystem::path manifest_path = title_root_ / kManifestName;
++  FILE* file = fopen(manifest_path.string().c_str(), "rb");
++  if (!file) {
++    *mismatch_out = "no manifest";
++    return false;
++  }
++  ManifestFile stored = {};
++  const size_t read = fread(&stored, 1, sizeof(stored), file);
++  fclose(file);
++  if (read != sizeof(stored) || stored.magic != kManifestMagic) {
++    *mismatch_out = "manifest truncated or corrupt";
++    return false;
++  }
++  if (stored.title_id != title_id_) {
++    *mismatch_out = "manifest belongs to a different title";
++    return false;
++  }
++  // The producer's device, OS and translator-dylib hashes are expected to
++  // differ (a Mac built the store, a device loads it); the translator schema
++  // and converter options must match or the stored metallib is not what this
++  // build would produce for the same guest shader.
++  MetalPipelineStorageIdentity on_disk;
++  on_disk.format_version = stored.format_version;
++  on_disk.translator_schema = stored.translator_schema;
++  on_disk.converter_options_hash = stored.converter_options_hash;
++  MetalPipelineStorageIdentity expected;
++  expected.format_version = identity.format_version;
++  expected.translator_schema = identity.translator_schema;
++  expected.converter_options_hash = identity.converter_options_hash;
++  if (on_disk != expected) {
++    *mismatch_out = expected.DescribeMismatch(on_disk);
++    return false;
++  }
++  return true;
++}
++
+ void MetalPipelineStorage::Close() {
+   if (is_open_) {
+     LogSizeReport("close");
+   }
+   ReleaseLock();
+   is_open_ = false;
++  precompiled_ = false;
+   title_root_.clear();
+   bytes_on_open_ = 0;
+   bytes_admitted_ = 0;
+@@ -543,7 +615,7 @@ void MetalPipelineStorage::Close() {
+ }
+ 
+ bool MetalPipelineStorage::CanAdmit(uint64_t byte_count) const {
+-  if (!is_open_ || admission_stopped_) {
++  if (!is_open_ || precompiled_ || admission_stopped_) {
+     return false;
+   }
+   const uint64_t cap = GetMetalSettings().metal_pipeline_cache_title_cap_mib.Get() * 1024ull * 1024ull;
+@@ -653,7 +725,8 @@ bool MetalPipelineStorage::LoadMetallib(uint64_t key,
+ 
+ bool MetalPipelineStorage::StoreMetallib(uint64_t key,
+                                          const std::vector<uint8_t>& metallib) {
+-  if (!is_open_ || metallib.empty() || metallib.size() > kMaxMetallibBytes) {
++  if (!is_open_ || precompiled_ || metallib.empty() ||
++      metallib.size() > kMaxMetallibBytes) {
+     return false;
+   }
+   const uint64_t total = sizeof(MetallibFileHeader) + metallib.size();
+@@ -748,8 +821,9 @@ bool MetalPipelineStorage::LoadGeometryRecord(uint64_t key,
+ 
+ bool MetalPipelineStorage::StoreGeometryRecord(uint64_t key,
+                                                const GeometryRecord& record) {
+-  if (!is_open_ || record.blob.empty() || record.function_name.empty() ||
+-      !record.reflection || record.blob.size() > kMaxMetallibBytes ||
++  if (!is_open_ || precompiled_ || record.blob.empty() ||
++      record.function_name.empty() || !record.reflection ||
++      record.blob.size() > kMaxMetallibBytes ||
+       record.aux_blob.size() > kMaxMetallibBytes ||
+       record.function_name.size() > kMaxFunctionNameBytes) {
+     return false;

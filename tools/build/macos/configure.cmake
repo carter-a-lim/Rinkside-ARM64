@@ -57,3 +57,63 @@ target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-shared fmt::fmt rexxenos rexg
     "-framework AppKit" "-framework CoreGraphics" "-framework CoreFoundation")
 set_source_files_properties(online/client/social/friends_invites.cpp online/client/social/local_guests.cpp online/client/network/xnet.cpp online/client/network/datagrams.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${REXSDK_DIR}/src")
+
+# Producer of the iOS precompiled shader store: a macOS host tool that runs the
+# warmup shader set through the same DXBC -> DXIL -> metallib chain the macOS
+# backend uses and writes a MetalPipelineStorage title directory. Only the iOS
+# host configure asks for it (tools/build/ios/build.sh passes
+# -DRINKSIDE_SHADER_PRECOMPILE=ON); the macOS game build leaves it off.
+option(RINKSIDE_SHADER_PRECOMPILE "Build the iOS shader precompile tool" OFF)
+if(RINKSIDE_SHADER_PRECOMPILE)
+    find_library(RINKSIDE_DXILCONV_LIBRARY dxilconv HINTS "${REXGLUE_DXILCONV_LIBRARY_DIR}")
+    find_library(RINKSIDE_METALIRCONVERTER_LIBRARY metalirconverter
+        HINTS "${REXGLUE_METAL_SHADER_CONVERTER_DIR}/lib")
+    if(NOT RINKSIDE_DXILCONV_LIBRARY OR NOT RINKSIDE_METALIRCONVERTER_LIBRARY)
+        message(FATAL_ERROR
+            "RINKSIDE_SHADER_PRECOMPILE needs libdxilconv and libmetalirconverter "
+            "(REXGLUE_DXILCONV_LIBRARY_DIR / REXGLUE_METAL_SHADER_CONVERTER_DIR)")
+    endif()
+    add_executable(rinkside_shader_precompile
+        tools/build/ios/precompile_shaders.mm
+        "${REXSDK_DIR}/thirdparty/dxbc/DXBCChecksum.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp"
+        "${REXSDK_DIR}/src/gpu/xenos/metal/metal_shader.mm"
+        "${REXSDK_DIR}/src/gpu/xenos/metal/metal_shader_converter.cc"
+        "${REXSDK_DIR}/src/gpu/xenos/metal/dxbc_to_dxil_converter.cc"
+        "${REXSDK_DIR}/src/gpu/xenos/metal/metal_pipeline_storage.mm")
+    target_include_directories(rinkside_shader_precompile PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/shared/gpu/macos"
+        "${REXSDK_DIR}/src"
+        "${REXSDK_DIR}/include"
+        "${REXSDK_DIR}"
+        "${REXSDK_DIR}/thirdparty/xxHash"
+        "${REXSDK_DIR}/thirdparty/dxc/include"
+        "${REXSDK_DIR}/thirdparty/metal-shader-converter/include"
+        "${REXGLUE_METAL_SHADER_CONVERTER_DIR}/include"
+        "${REXGLUE_DXC_INCLUDE_DIR}"
+        "${REXGLUE_DXC_INCLUDE_DIR}/dxc"
+        "${REXGLUE_DXC_INCLUDE_DIR}/dxc/Support")
+    target_compile_options(rinkside_shader_precompile PRIVATE
+        -include "${REXSDK_DIR}/include/rex/graphics/metal/metal_upstream_compat.h"
+        $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
+        -Wno-error=shadow -Wno-error=int-in-bool-context -Wno-error=unused-variable
+        -Wno-error=unused-but-set-variable -Wno-error=unused-parameter
+        -Wno-error=undefined-bool-conversion -Wno-error=unused-private-field
+        -Wno-error=missing-field-initializers -Wno-error=overloaded-virtual
+        -Wno-error=unguarded-availability-new -Wno-error=macro-redefined
+        -Wno-error=sign-compare -Wno-error=unused-function
+        -Wno-error=logical-not-parentheses -Wno-error=enum-compare
+        -Wno-error=deprecated-anon-enum-enum-conversion
+        -Wno-error=deprecated-declarations)
+    target_link_libraries(rinkside_shader_precompile PRIVATE
+        rexgpu-xenos-base rexbase rexxenos rexgpu fmt::fmt xxHash::xxhash
+        "${RINKSIDE_DXILCONV_LIBRARY}" "${RINKSIDE_METALIRCONVERTER_LIBRARY}"
+        "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+    set_target_properties(rinkside_shader_precompile PROPERTIES
+        BUILD_RPATH "${REXGLUE_DXILCONV_LIBRARY_DIR};${REXGLUE_METAL_SHADER_CONVERTER_DIR}/lib")
+endif()
