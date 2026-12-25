@@ -233,6 +233,11 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     constexpr auto kCacheDevice = "\\Device\\NhlLegacyCache";
     auto& files = title.GetFileSystem();
     const auto game = title.GetTitlePaths().game_root.Get();
+#if REX_PLATFORM_IOS
+    // The Metal warmup table reads the precompiled shader programs from
+    // <game_root>/_compiled/shaders (the macOS launcher sets this too).
+    setenv("RINKSIDE_METAL_SHADER_DIR", (game / "_compiled/shaders").c_str(), 0);
+#endif
     const auto user = REX_PATHS().user_root.Get();
     std::filesystem::create_directories(user, error);
     if (error) return std::unexpected(rex::Error(rex::ErrorCategory::kIO, error.message()));
