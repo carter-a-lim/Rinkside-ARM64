@@ -1241,8 +1241,22 @@
   };
   const PAD_PARTS = {
     dpad: "D-pad → move / navigate", ls: "Left stick → move / skate", rs: "Right stick → stickhandle / aim",
-    lb: "LB → change page", rb: "RB → change page",
   };
+  // The controller art (pad-art.js): the CC0 OpenGameArt "8th Gen Console Vector Gamepad
+  // Collection" — Xbox One, DualShock 4 and Switch Joy-Con, each with data-key groups for
+  // the face buttons, D-pad, sticks and bumpers. Custom uses the Xbox art with the manual
+  // remap's output drawn in the face buttons.
+  const PAD_ART_SVGS = window.RS_PAD_ART || {};
+  const PAD_ART_COLORS = { A: "#00ff00", B: "#ff0000", X: "#6699ff", Y: "#ffff00" };
+  const padPartText = (key, art) => {
+    if (key === "lb") return art === "switch" ? "L → change page" : "LB → change page";
+    if (key === "rb") return art === "switch" ? "R → change page" : "RB → change page";
+    return PAD_PARTS[key] || "";
+  };
+  const padFaceLabels = (art, map) => art === "custom"
+    ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
+    : PAD_ART[art];
+  const padFaceOut = (pos, art, map) => art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[pos])] : PAD_FACE_OUT[pos];
   // What the picture shows right now: the stored layout, the art it resolves to (Auto is
   // PlayStation on a Sony pad, Xbox otherwise) and the manual remap.
   const padArtState = () => {
@@ -1250,56 +1264,61 @@
     const art = stored === "auto" ? (S.pad_sony ? "playstation" : "xbox") : stored;
     return { stored, art, map: padMap() };
   };
+  const padHitLabel = (key, st) => {
+    const { art, map } = st;
+    if (!PAD_FACE_OUT[key]) {
+      if (key === "dpad") return "D-pad: move / navigate";
+      if (key === "ls") return "Left stick: move / skate";
+      if (key === "rs") return "Right stick: stickhandle / aim";
+      if (key === "lb") return art === "switch" ? "L: change page" : "LB: change page";
+      if (key === "rb") return art === "switch" ? "R: change page" : "RB: change page";
+      return key;
+    }
+    const b = padFaceLabels(art, map);
+    const out = padFaceOut(key, art, map);
+    return `${PAD_ART_WORDS[b[key]] || b[key]}: ${PAD_ACTIONS[out] || out}`;
+  };
   function padArtSvg(st) {
     const { stored, art, map } = st;
-    const b = art === "custom"
-      ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
-      : PAD_ART[art];
+    const src = PAD_ART_SVGS[art === "custom" ? "xbox" : art];
+    if (!src) return null;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = src;
+    const svg = tpl.content.querySelector("svg");
+    if (!svg) return null;
+    const b = padFaceLabels(art, map);
     const word = (v) => PAD_ART_WORDS[v] || v;
-    const mark = (v) => {
-      if (v === "tri") return '<path class="pad-mark" d="M0 -4.4 L4.6 3.6 H-4.6 Z"/>';
-      if (v === "sq") return '<rect class="pad-mark" x="-3.7" y="-3.7" width="7.4" height="7.4"/>';
-      if (v === "cir") return '<circle class="pad-mark" r="3.9"/>';
-      if (v === "cross") return '<path class="pad-mark" d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5"/>';
-      const text = PAD_ART_SHORT[v] || v;
-      const size = text.length > 1 ? 8.5 : 11.5;
-      return `<text class="pad-mark" x="0" y="0.6" text-anchor="middle" dominant-baseline="central" style="font-size:${size}px">${esc(text)}</text>`;
-    };
-    const face = (x, y, pos) => {
-      const v = b[pos];
-      const out = art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[pos])] : PAD_FACE_OUT[pos];
-      const what = `${word(v)}: ${PAD_ACTIONS[out] || out}`;
-      return `<g class="pad-face" data-key="${pos}" transform="translate(${x} ${y})"><circle class="pad-btn" r="8.2"/>${mark(v)}<circle class="pad-hit" r="10" role="button" tabindex="0" aria-label="${esc(what)}"/></g>`;
-    };
     const name = stored === "auto"
       ? `Auto (${art === "playstation" ? "PlayStation pad" : "Xbox art"})`
       : PAD_LAYOUTS.find(([k]) => k === stored)[1];
     const label = `${name} pad face buttons: ${word(b.top)} top, ${word(b.right)} right, ${word(b.bottom)} bottom, ${word(b.left)} left`;
-    return `<svg class="pad-art" viewBox="0 0 160 104" role="group" aria-label="${esc(label)}">
-      <rect class="pad-bumper" data-key="lb" x="42" y="14" width="26" height="14" rx="4"/>
-      <rect class="pad-bumper" data-key="rb" x="92" y="14" width="26" height="14" rx="4"/>
-      <path class="pad-body" d="M80 26C70 26 58 24 48 24 34 24 22 32 17 46 12 60 11 78 17 88 21 95 31 97 38 91 45 85 50 76 56 70 62 65 70 64 80 64 90 64 98 65 104 70 110 76 115 85 122 91 129 97 139 95 143 88 149 78 148 60 143 46 138 32 126 24 112 24 102 24 90 26 80 26Z"/>
-      <g class="pad-stick-g" data-key="ls">
-        <circle class="pad-stick" cx="46" cy="36" r="7"/>
-        <circle class="pad-dot" cx="46" cy="36" r="2.4"/>
-        <circle class="pad-hit" cx="46" cy="36" r="8.5" role="button" tabindex="0" aria-label="Left stick: move / skate"/>
-      </g>
-      <path class="pad-dpad" data-key="dpad" d="M43 51h6v6h6v6h-6v6h-6v-6h-6v-6h6z"/>
-      <g class="pad-stick-g" data-key="rs">
-        <circle class="pad-stick" cx="88" cy="56" r="7"/>
-        <circle class="pad-dot" cx="88" cy="56" r="2.4"/>
-        <circle class="pad-hit" cx="88" cy="56" r="8.5" role="button" tabindex="0" aria-label="Right stick: stickhandle / aim"/>
-      </g>
-      <rect class="pad-pill" x="64" y="38" width="9" height="4.5" rx="2.2"/>
-      <rect class="pad-pill" x="87" y="38" width="9" height="4.5" rx="2.2"/>
-      <rect class="pad-hit" data-key="lb" x="42" y="13" width="26" height="11" rx="4" role="button" tabindex="0" aria-label="LB: change page"/>
-      <rect class="pad-hit" data-key="rb" x="92" y="13" width="26" height="11" rx="4" role="button" tabindex="0" aria-label="RB: change page"/>
-      <rect class="pad-hit" data-key="dpad" x="36" y="50" width="20" height="20" role="button" tabindex="0" aria-label="D-pad: move / navigate"/>
-      ${face(116, 34, "top")}
-      ${face(103, 47, "left")}
-      ${face(129, 47, "right")}
-      ${face(116, 60, "bottom")}
-    </svg>`;
+    svg.setAttribute("role", "group");
+    svg.setAttribute("aria-label", label);
+    if (art === "custom") svg.classList.add("custom");
+    svg.querySelectorAll("[data-key]").forEach((g) => {
+      const hit = g.querySelector(".pad-hit");
+      if (hit) hit.setAttribute("aria-label", padHitLabel(g.dataset.key, st));
+    });
+    if (art === "custom") {
+      svg.querySelectorAll("[data-key]").forEach((g) => {
+        const pos = g.dataset.key;
+        if (!PAD_FACE_OUT[pos]) return;
+        const ell = g.querySelector("ellipse");
+        const out = padFaceOut(pos, art, map);
+        const text = PAD_ART_SHORT[out] || out;
+        const el = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        el.setAttribute("class", "pad-mark");
+        el.setAttribute("x", ell ? ell.getAttribute("cx") : "0");
+        el.setAttribute("y", ell ? ell.getAttribute("cy") : "0");
+        el.setAttribute("text-anchor", "middle");
+        el.setAttribute("dominant-baseline", "central");
+        el.setAttribute("fill", PAD_ART_COLORS[out] || "#fff");
+        el.setAttribute("font-size", text.length > 1 ? "46" : "78");
+        el.textContent = text;
+        g.appendChild(el);
+      });
+    }
+    return svg;
   }
   // Clicking a button on the pad picture presses it and says what it does in the game.
   let padPressed = null;
@@ -1307,12 +1326,10 @@
   const padCap = $("#padLayoutCap");
   const padCapText = (key) => {
     if (!key) return "";
-    if (PAD_PARTS[key]) return PAD_PARTS[key];
     const { art, map } = padArtState();
-    const b = art === "custom"
-      ? { bottom: map[0], right: map[1], left: map[2], top: map[3] }
-      : PAD_ART[art];
-    const out = art === "custom" ? map[PAD_KEYS.indexOf(PAD_FACE_OUT[key])] : PAD_FACE_OUT[key];
+    if (!PAD_FACE_OUT[key]) return padPartText(key, art);
+    const b = padFaceLabels(art, map);
+    const out = padFaceOut(key, art, map);
     const label = PAD_ART_WORDS[b[key]] || b[key];
     const action = PAD_ACTIONS[out] || out;
     return `${label.charAt(0).toUpperCase()}${label.slice(1)} → ${action}`;
@@ -1436,11 +1453,15 @@
     const art = $("#padLayoutArt");
     const artKey = st.stored === "custom" ? `custom:${map.slice(0, 4).join(",")}` : st.stored === "auto" ? `auto:${st.art}` : st.stored;
     if (art && art.dataset.key !== artKey) {
-      art.dataset.key = artKey;
-      art.dataset.layout = st.stored;
-      art.innerHTML = padArtSvg(st);
-      padPressed = null;
-      paintPadPressed();
+      const svg = padArtSvg(st);
+      if (svg) {
+        art.dataset.key = artKey;
+        art.dataset.layout = st.stored;
+        art.dataset.art = st.art;
+        art.replaceChildren(svg);
+        padPressed = null;
+        paintPadPressed();
+      }
     }
     const stick = (side) => STICK_FIELDS.map((f) => values[`pad_${side}_${f}`]);
     const ls = stick("ls"), rs = stick("rs");
