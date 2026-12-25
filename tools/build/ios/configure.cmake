@@ -7,6 +7,9 @@ endif()
 if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR "Configure for arm64 with tools/build/ios/build.sh")
 endif()
+# package.sh assembles RinkSide.app from the plain executable; CMake's iOS
+# platform module would otherwise wrap the target in nhllegacy.app.
+set(CMAKE_MACOSX_BUNDLE OFF)
 set(REXGLUE_USE_METAL ON)
 set(REXGLUE_USE_VULKAN OFF)
 set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "")
