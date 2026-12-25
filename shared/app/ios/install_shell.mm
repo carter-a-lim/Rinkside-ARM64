@@ -3,9 +3,13 @@
 // copied into the app's Documents folder (UIFileSharingEnabled).
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <dispatch/dispatch.h>
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "nhl_builder.h"
@@ -32,7 +36,7 @@ UIColor* Color(uint32_t rgb, CGFloat alpha = 1.0) {
 
 NSString* AppSupportRoot() {
   NSURL* base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                     inUserDomains:NSUserDomainMask].firstObject;
+                                                     inDomains:NSUserDomainMask].firstObject;
   if (!base) return nil;
   return [base.path stringByAppendingPathComponent:@"RinkSide"];
 }
@@ -290,7 +294,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
 
 - (unsigned long long)availableCapacity {
   NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                         inUserDomains:NSUserDomainMask].firstObject;
+                                                         inDomains:NSUserDomainMask].firstObject;
   if (!support) return 0;
   NSError* error = nil;
   NSDictionary<NSURLResourceKey, id>* values =
@@ -318,9 +322,9 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   if (!url) return;
   [self releaseAccess];
   _scopedAccess = [url startAccessingSecurityScopedResource];
-  NSNumber* isDirectory = nil;
+  id isDirectory = nil;
   [url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
-  const BOOL folder = isDirectory.boolValue;
+  const BOOL folder = [isDirectory boolValue];
   if (folder) {
     NSString* xex = [url.path stringByAppendingPathComponent:@"default.xex"];
     if (![NSFileManager.defaultManager fileExistsAtPath:xex]) {
@@ -363,7 +367,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
 
 - (void)scanDocuments {
   NSFileManager* fm = NSFileManager.defaultManager;
-  NSURL* documents = [fm URLsForDirectory:NSDocumentDirectory inUserDomains:NSUserDomainMask].firstObject;
+  NSURL* documents = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
   if (!documents) return;
   NSArray<NSURL*>* entries =
       [fm contentsOfDirectoryAtURL:documents
@@ -373,9 +377,9 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   NSURL* iso = nil;
   NSURL* folder = nil;
   for (NSURL* entry in entries) {
-    NSNumber* isDirectory = nil;
+    id isDirectory = nil;
     [entry getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
-    if (isDirectory.boolValue) {
+    if ([isDirectory boolValue]) {
       if (!folder &&
           [fm fileExistsAtPath:[entry.path stringByAppendingPathComponent:@"default.xex"]]) {
         folder = entry;
@@ -384,7 +388,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
       iso = entry;
     }
   }
-  NSURL* found = iso ?: folder;
+  NSURL* found = iso ? iso : folder;
   if (found) [self selectURL:found];
 }
 
@@ -479,11 +483,11 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   }
   NSError* error = nil;
   if ([fm fileExistsAtPath:root] && ![fm removeItemAtPath:root error:&error]) {
-    [self showAlert:@"Cannot clear the old install" message:error.localizedDescription ?: @""];
+    [self showAlert:@"Cannot clear the old install" message:(error.localizedDescription ? error.localizedDescription : @"")];
     return;
   }
   if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&error]) {
-    [self showAlert:@"Cannot create the install folder" message:error.localizedDescription ?: @""];
+    [self showAlert:@"Cannot create the install folder" message:(error.localizedDescription ? error.localizedDescription : @"")];
     return;
   }
   NSURL* rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
@@ -545,8 +549,8 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
     _detailLabel.text = @"Tap Install to start again.";
   } else {
     _statusLabel.text = @"Install failed.";
-    _detailLabel.text = error ?: @"";
-    [self showAlert:@"Install failed" message:error ?: @"The installer stopped unexpectedly."];
+    _detailLabel.text = error ? error : @"";
+    [self showAlert:@"Install failed" message:(error ? error : @"The installer stopped unexpectedly.")];
   }
   [self updateButtons];
 }
@@ -563,7 +567,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   if (!controller) return;
   NSString* label = text ? [NSString stringWithUTF8String:text] : @"";
   dispatch_async(dispatch_get_main_queue(), ^{
-    [controller handleEventKind:kind stage:stage fraction:fraction text:label ?: @""];
+    [controller handleEventKind:kind stage:stage fraction:fraction text:(label ? label : @"")];
   });
 }
 }
@@ -595,8 +599,7 @@ bool RunInstallShellIfNeeded() {
       }
     }
     if (!window) {
-      std::fprintf(stderr, "RinkSide: no window scene for the install screen
-");
+      std::fprintf(stderr, "RinkSide: no window scene for the install screen\n");
       return false;
     }
     while (!installed) {
