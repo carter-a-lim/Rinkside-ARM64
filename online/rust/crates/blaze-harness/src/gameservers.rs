@@ -217,6 +217,7 @@ pub fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str)
     std::thread::scope(|s| {
         s.spawn(|| report.section("provider", || local_provider(report, exe, out, fake, key)));
         s.spawn(|| report.section("provider address", || unreachable_public(report, exe, out, fake, key)));
+        s.spawn(|| report.section("relay telemetry", || relay_telemetry(report, exe, out, fake, key)));
         s.spawn(|| report.section("node link", || node_link(report, exe, out, fake, key)));
         s.spawn(|| report.section("versus lobby", || versus_lobby(report, exe, out, fake, key)));
         s.spawn(|| crate::lobby::port_alerts(report, exe, out, fake));
@@ -254,6 +255,28 @@ fn unreachable_public(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch,
     report.check("provider address: relays at an address this machine cannot reach: a join still reaches the provider",
         r.error == 0 && relay.is_some_and(|(_, _, ip)| ip == Some(0xC000_0201)) && err == 0,
         format!("{} relay {relay:?}, join {} in {} ms", error_name(r.error), error_name(err), started.elapsed().as_millis()));
+    Ok(())
+}
+
+/// What the relays measure (each player's connection, the relay's own timing) reaches the match
+/// server through Blaze, one post for both, and in the relay's own words (its first five fields in order).
+fn relay_telemetry(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str) -> Result<(), String> {
+    let ports = free_ports(PORTS, 61)?;
+    let extra = vec![format!("ObserverKey: {key}"), "ZamboniTopology: Relayed".into(), "Telemetry: true".into()];
+    let s = Settings { redirector: false, match_server: Some(fake.addr), extra, local_provider: Some((ports, ports + PORTS)), db: None };
+    let blaze = Blaze::start(exe, &out.join("blaze-t"), &s).map_err(e)?;
+    let mut h = sign(blaze.core, "rt_host", 5101)?;
+    let r = h.call("GameManager.resetDedicatedServer", &open_game()).map_err(e)?;
+    let setup = h.wait_note("GameManager.NotifyGameSetup", 10 * S, |_| true).ok_or("no NotifyGameSetup")?;
+    let gid = game_id(&setup);
+    std::thread::sleep(S);
+    h.call("GameManager.removePlayer", &Struct::new().with("GID", gid).with("PID", h.id).with("REAS", crate::proto::REMOVED_PLAYER_LEFT)).map_err(e)?;
+    let mine = format!(r#"{{"v":1,"src":"relay","game":{gid},"ts":"#);
+    let post = fake.wait("/api/server/telemetry", 25 * S, |c| {
+        c.body.as_str().map_or_else(|| c.body.to_string(), String::from).lines().any(|l| l.starts_with(&mine) && l.contains(r#""event":"end""#))
+    });
+    report.check("a relay's telemetry reaches the match server through Blaze", r.error == 0 && post.is_some(), error_name(r.error));
+    report.check("the relay's telemetry is not in Blaze's log", !blaze.log().contains(r#""t":"telemetry""#) && !blaze.log().contains(r#"\"ev\":\"telemetry"#), "");
     Ok(())
 }
 

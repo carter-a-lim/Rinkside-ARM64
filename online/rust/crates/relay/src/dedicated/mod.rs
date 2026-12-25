@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 const SEND_EMPTY_TICKS: i32 = 4;
 const SHUTDOWN_AFTER_EMPTY_TICKS: i32 = 324000;
 const KEEPALIVE_MS: i64 = 500;
+const RECEIVE_BUFFER: usize = 1 << 20;
 const SYNC_INTERVAL_MS: i64 = 200;
 const STATS_INTERVAL_MS: i64 = 5000;
 const STATS_INFO_INTERVAL_MS: i64 = 30000;
@@ -192,6 +193,9 @@ impl Dedicated {
             None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         };
         let sock = Arc::new(UdpSocket::bind((bind, port))?);
+        // Room for what arrives while this process waits for the CPU (the system's default is
+        // 208 KB; Linux gives at most net.core.rmem_max). Without it the relay still works.
+        let _ = socket2::SockRef::from(&*sock).set_recv_buffer_size(RECEIVE_BUFFER);
         let clock = Clock(Instant::now());
         let period_ms = 1000.0 / tps as f64;
         let ticklog = TickLog::open(game, port, max, tps, clock).map(Arc::new);

@@ -1,7 +1,9 @@
 //! rinkside-bot: discordbot.py run as a service of its own (the nhl-bot unit), with its flags,
 //! so the unit only swaps the executable. It answers /api/discord/interactions from the match
 //! server's public API (RemoteBotData: a 2.5 s timeout, Discord waits 3 s) and, read-only, its
-//! database (which account a Discord id is linked to).
+//! database (which account a Discord id is linked to). With --issue-channels it also files the
+//! Discord report channels as GitHub issues (issuebot.rs); --issues-only does nothing else (the
+//! nhl-issues unit).
 //!
 //!     rinkside-bot --match-server http://127.0.0.1:8470 --db matchserver.db --port 8475 \
 //!         --public-url https://<server> --discord-client-id <id> --discord-bot-token-file <file>
@@ -18,6 +20,8 @@ mod pyjson;
 #[allow(dead_code)]
 #[path = "../discordbot.rs"]
 mod discordbot;
+#[path = "../issuebot.rs"]
+mod issuebot;
 
 use discordbot::{quote, BotData, DiscordBot, PLACEMENT_GAMES, R};
 use serde_json::{json, Value};
@@ -30,9 +34,15 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: rinkside-bot [-h] [--match-server MATCH_SERVER] [--db DB] [--host HOST] [--port PORT]
                     [--public-url PUBLIC_URL] [--discord-client-id DISCORD_CLIENT_ID]
                     [--discord-bot-token-file DISCORD_BOT_TOKEN_FILE]
-                    [--discord-public-key DISCORD_PUBLIC_KEY]";
+                    [--discord-public-key DISCORD_PUBLIC_KEY] [--issue-channels ISSUE_CHANNELS]
+                    [--github-repo GITHUB_REPO] [--github-token-file GITHUB_TOKEN_FILE]
+                    [--issue-state ISSUE_STATE] [--issue-interval ISSUE_INTERVAL]
+                    [--issue-backfill ISSUE_BACKFILL] [--issue-dry-run] [--issues-only]
+                    [--openai-key-file OPENAI_KEY_FILE] [--openai-model OPENAI_MODEL]
+                    [--openai-daily OPENAI_DAILY]";
 const HELP: &str = "
-RinkSide's Discord bot: /leaderboard, /stats, /lobbies and /status, answered as embeds.
+RinkSide's Discord bot: /leaderboard, /stats, /lobbies and /status, answered as embeds; and
+the bugs and suggestions channels filed as GitHub issues (--issue-channels).
 
 options:
   -h, --help            show this help message and exit
@@ -48,7 +58,29 @@ options:
   --discord-bot-token-file DISCORD_BOT_TOKEN_FILE
                         the application's bot token (registers the commands)
   --discord-public-key DISCORD_PUBLIC_KEY
-                        the application's public key (else learned with the token)";
+                        the application's public key (else learned with the token)
+  --issue-channels ISSUE_CHANNELS
+                        report channels to file as GitHub issues: bug=<id>,suggestion=<id>;
+                        mixed=<id> for one channel with both
+  --github-repo GITHUB_REPO
+                        where the issues go (owner/name)
+  --github-token-file GITHUB_TOKEN_FILE
+                        a GitHub token with Issues: read and write on --github-repo
+  --issue-state ISSUE_STATE
+                        the issue bot's state file (written)
+  --issue-interval ISSUE_INTERVAL
+                        seconds between reads of the channels
+  --issue-backfill ISSUE_BACKFILL
+                        on first start, also file this many (max 100) of each channel's latest
+                        messages
+  --issue-dry-run       log what would be filed; change nothing
+  --issues-only         only the issue bot: no slash commands, no HTTP port (service nhl-issues)
+  --openai-key-file OPENAI_KEY_FILE
+                        an OpenAI API key: a model judges reports and matches (else word
+                        similarity)
+  --openai-model OPENAI_MODEL
+  --openai-daily OPENAI_DAILY
+                        most OpenAI calls a day (then word similarity)";
 const FLAGS: &[&str] = &[
     "--match-server",
     "--db",
@@ -58,7 +90,21 @@ const FLAGS: &[&str] = &[
     "--discord-client-id",
     "--discord-bot-token-file",
     "--discord-public-key",
+    "--issue-channels",
+    "--github-repo",
+    "--github-token-file",
+    "--issue-state",
+    "--issue-interval",
+    "--issue-backfill",
+    "--openai-key-file",
+    "--openai-model",
+    "--openai-daily",
+    // stand-ins for the rig (issuebot_rig.py)
+    "--openai-api",
+    "--discord-api",
+    "--github-api",
 ];
+const SWITCHES: &[&str] = &["--issue-dry-run", "--issues-only"];
 const MAX_BODY: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15); // a body announced and never sent must not hold a thread for good
 const MAX_CONNECTIONS: usize = 64;
@@ -69,8 +115,8 @@ fn usage_error(message: &str) -> ! {
 }
 
 /// argparse's `--flag value` and `--flag=value`; the last of a flag wins.
-fn parse_args() -> std::collections::HashMap<&'static str, String> {
-    let mut out = std::collections::HashMap::new();
+fn parse_args() -> Args {
+    let mut out = Args::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "-h" || a == "--help" {
@@ -81,6 +127,13 @@ fn parse_args() -> std::collections::HashMap<&'static str, String> {
             Some((n, v)) => (n.to_string(), Some(v.to_string())),
             None => (a.clone(), None),
         };
+        if let Some(switch) = SWITCHES.iter().find(|f| **f == name) {
+            if let Some(v) = inline {
+                usage_error(&format!("argument {switch}: ignored explicit argument {}", py::repr_str(&v)));
+            }
+            out.insert(*switch, String::new());
+            continue;
+        }
         let Some(flag) = FLAGS.iter().find(|f| **f == name) else { usage_error(&format!("unrecognized arguments: {a}")) };
         let value = match inline.or_else(|| args.next()) {
             Some(v) => v,
@@ -221,6 +274,81 @@ fn serve(stream: TcpStream, bot: &DiscordBot, data: &RemoteBotData) {
     send(&mut out, status, &answer);
 }
 
+type Args = std::collections::HashMap<&'static str, String>;
+
+/// A flag's value read by `parse`, or the default; a value it can't read ends the program.
+fn number<T>(args: &Args, flag: &str, kind: &str, default: T, parse: impl Fn(&str) -> Option<T>) -> T {
+    let Some(v) = args.get(flag) else { return default };
+    parse(v).unwrap_or_else(|| usage_error(&format!("argument {flag}: invalid {kind} value: {}", py::repr_str(v))))
+}
+
+/// A file's one secret; None (and the reason logged) when there is none.
+fn secret(path: Option<&str>, error: &str) -> Option<String> {
+    match std::fs::read_to_string(path?) {
+        Ok(t) => Some(py::strip(&t).to_string()).filter(|t| !t.is_empty()),
+        Err(e) => {
+            error!("{error}: {e}");
+            None
+        }
+    }
+}
+
+fn stop(message: impl std::fmt::Display) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}
+
+/// Starts the issue bot when --issue-channels asks for it: beside the slash commands on a thread
+/// of its own, or, with --issues-only, here for good.
+fn issue_bot(args: &Args, token: Option<String>) {
+    let arg = |k: &str| args.get(k).filter(|v| !v.is_empty()).cloned();
+    let (only, dry_run) = (args.contains_key("--issues-only"), args.contains_key("--issue-dry-run"));
+    let whole = |v: &str| py::int_str(v).and_then(|n| i64::try_from(n).ok());
+    let interval = number(args, "--issue-interval", "float", 60.0, |v| py::strip(v).parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0));
+    let backfill = number(args, "--issue-backfill", "int", 0, whole);
+    let openai_daily = number(args, "--openai-daily", "int", 200, whole);
+    let Some(spec) = arg("--issue-channels") else {
+        if only {
+            stop("--issues-only needs --issue-channels");
+        }
+        return;
+    };
+    let github_token = secret(arg("--github-token-file").as_deref(), "issue bot: can't read the GitHub token");
+    let Some(discord_token) = token.filter(|_| github_token.is_some() || dry_run) else {
+        error!("issue bot: off (needs --discord-bot-token-file and --github-token-file)");
+        if only {
+            std::process::exit(1);
+        }
+        return;
+    };
+    let config = issuebot::Config {
+        discord_token,
+        openai_key: secret(arg("--openai-key-file").as_deref(), "issue bot: can't read the OpenAI key (word similarity instead)"),
+        channels: issuebot::parse_issue_channels(&spec).unwrap_or_else(|e| stop(e)),
+        repo: args.get("--github-repo").cloned().unwrap_or("rinkside15/Rinkside".into()),
+        github_token,
+        state_path: args.get("--issue-state").map_or("issuebot.json", String::as_str).into(),
+        interval,
+        backfill,
+        dry_run,
+        discord_api: arg("--discord-api"),
+        github_api: arg("--github-api"),
+        openai_model: args.get("--openai-model").cloned().unwrap_or("gpt-5.4-nano".into()),
+        openai_daily,
+        openai_api: arg("--openai-api"),
+        db: arg("--db"),
+        site: arg("--public-url"),
+    };
+    let mut bot = issuebot::IssueBot::new(config).unwrap_or_else(|e| stop(e));
+    if only {
+        stop(format!("issue bot: stopped: {}", bot.run()));
+    }
+    let thread = std::thread::Builder::new().name("issue-bot".into());
+    if let Err(e) = thread.spawn(move || eprintln!("issue bot: stopped: {}", bot.run())) {
+        error!("issue bot: off: {e}");
+    }
+}
+
 fn main() {
     let args = parse_args();
     let arg = |k: &str| args.get(k).map(String::as_str);
@@ -231,25 +359,24 @@ fn main() {
         Some(Some(p)) => p,
         Some(None) => usage_error(&format!("argument --port: invalid int value: '{}'", arg("--port").unwrap_or(""))),
     };
-    let mut token = None;
-    if let Some(f) = arg("--discord-bot-token-file") {
-        match std::fs::read_to_string(f) {
-            Ok(t) => token = Some(py::strip(&t).to_string()).filter(|t| !t.is_empty()),
-            Err(e) => error!("discord bot: can't read the bot token: {e}"),
-        }
-    }
-    let bot = DiscordBot::new(arg("--discord-client-id"), token, arg("--public-url"), arg("--discord-public-key"), "https://discord.com")
+    let token = secret(arg("--discord-bot-token-file"), "discord bot: can't read the bot token");
+    let bot = DiscordBot::new(arg("--discord-client-id"), token.clone(), arg("--public-url"), arg("--discord-public-key"), "https://discord.com")
         .unwrap_or_else(|e| {
             error!("{e}");
             std::process::exit(1)
         });
     let bot = Arc::new(bot);
+    if args.contains_key("--issues-only") {
+        issue_bot(&args, token);
+        return;
+    }
     if bot.enabled() {
         let bot = bot.clone();
         std::thread::Builder::new().name("discord-bot-setup".into()).spawn(move || bot.setup()).ok();
     } else {
         warn!("discord bot: off (needs --discord-client-id and --discord-bot-token-file)");
     }
+    issue_bot(&args, token);
     let data = Arc::new(RemoteBotData {
         base: match_server.trim_end_matches('/').to_string(),
         db: arg("--db").map(str::to_string),

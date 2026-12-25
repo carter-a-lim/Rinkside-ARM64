@@ -5,7 +5,7 @@
 use crate::dedicated::{Dedicated, Events};
 use crate::json;
 use crate::log::{self, Level};
-use crate::telemetry::sink::Uploader;
+use crate::telemetry::sink::{Piped, Uploader};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Condvar, Mutex};
@@ -109,6 +109,9 @@ pub fn run(args: &[String]) -> i32 {
     // Test only (online/rust/crates/relay-harness): a managed relay posts its own telemetry.
     let telemetry = std::env::var("NHL_DEDICATED_TELEMETRY_URL").ok().filter(|u| !u.is_empty())
         .map(|url| Uploader::start(&url, std::env::var("NHL_DEDICATED_TELEMETRY_KEY").unwrap_or_default()));
+    // Set by Blaze's provider when its telemetry is on.
+    let piped = (telemetry.is_none() && std::env::var("NHL_DEDICATED_TELEMETRY_STDOUT").is_ok_and(|v| v == "1"))
+        .then(|| Piped::start(|line| emit(&format!(r#"{{"ev":"telemetry","line":{}}}"#, json::string(line)))));
     let hello: crate::observer::stream::HelloFn = Box::new(|name, ip| {
         emit(&format!(r#"{{"ev":"observer_hello","name":{},"ip":{}}}"#, json::string(name), json::string(&ip.to_string())));
     });
@@ -188,6 +191,9 @@ pub fn run(args: &[String]) -> i32 {
     drop(st);
     if let Some((h, end)) = telemetry {
         Uploader::end(h, end);
+    }
+    if let Some(p) = piped {
+        p.end();
     }
     code
 }

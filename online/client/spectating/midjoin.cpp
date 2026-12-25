@@ -755,6 +755,7 @@ void ForgetHumans() {
   std::lock_guard lock(g_names_mutex);
   g_seat_names = {};
 }
+bool ScreenUp() { return g_screen_up.load(std::memory_order_relaxed); }
 bool CloseLeftoverScreen() {
   // A on its Coach Feedback page opens the menu, A on Resume Game closes it (run 66, by hand); the
   // screen takes a moment to come up and ignores presses meanwhile (run 70: two presses at 0.3 and
@@ -780,7 +781,8 @@ void OnAptTrace(std::string_view text) {
   constexpr std::string_view kStack = "changeMainScreen() Screen Stack = ";
   if (const size_t at = text.find(kStack); at != std::string_view::npos) {
     const std::string_view stack = text.substr(at + kStack.size());
-    g_screen_up = stack.find("coachFeedback") != std::string_view::npos || stack.find("PauseMenuScreen") != std::string_view::npos;
+    g_screen_up = stack.find("coachFeedback") != std::string_view::npos || stack.find("PauseMenuScreen") != std::string_view::npos ||
+                  stack.find("GameScoutingReportScreen") != std::string_view::npos;
   }
 }
 void GoComes() {

@@ -316,8 +316,8 @@ JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
 // sub_8330D1E0 and parks (S+0x3C = 2); the FE runs it (S+0x3C = 3), shows the intermission
 // screens and holds the intermission (sub-state 3) until every player's input shows 0x4, which
 // a spectator's FE takes as its own too (observer_alias.cpp). Its screens wait for A, so they
-// get A taps (shared/input/input_block.cpp). Taps stop 2 s after the last A tick that saw the
-// intermission (a match that ended).
+// get A taps (shared/input/input_block.cpp), until they are gone. Taps stop 2 s after the last A tick
+// that saw the intermission (a match that ended).
 void SpectatorATick(uint8_t* base) {
   if (!On()) return;
   g_match_runs = true;
@@ -326,7 +326,10 @@ void SpectatorATick(uint8_t* base) {
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   if (intermission && g_confirm_until.exchange(now + 2000) < now)
     REXLOG_INFO("[observer] intermission screens: tapping A (record {})", nhl::probe::StreamIndex());
-  if (!intermission) g_confirm_until = 0;
+  // The players may be back before this copy's screens are through.
+  static int64_t last = 0;
+  if (intermission) last = now;
+  else g_confirm_until = nhl::midjoin::ScreenUp() && now - last < 15000 ? now + 500 : 0;
 }
 
 bool AutoConfirm() {

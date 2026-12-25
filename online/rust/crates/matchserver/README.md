@@ -17,7 +17,8 @@ The same build makes `rinkside-bot`, `discordbot.py` as its own service (the `nh
 same flags: `rinkside-bot --match-server http://127.0.0.1:8470 --db matchserver.db --port 8475
 --public-url https://<server> --discord-client-id <id> --discord-bot-token-file <file>`. It shares
 `discordbot.rs`, `py.rs`, `pyjson.rs` and `log.rs` with the server through `#[path]` modules, so those
-four files may use nothing else of the crate.
+four files may use nothing else of the crate. With `--issue-channels` it also files the Discord report
+channels as GitHub issues (`issuebot.rs`, `--issues-only` for the `nhl-issues` unit).
 
 ## Module layout
 
@@ -53,6 +54,7 @@ calls. Until it is ported, it behaves as Python does with that feature off or no
 | `discordbot.rs` | `discordbot.py` `DiscordBot`, Ed25519 | ported (`ed25519-dalek`'s RFC 8032 check) |
 | `discordbot_local.rs` | `LocalBotData` | ported, plus `status()` (see Deviations) |
 | `bin/rinkside-bot.rs` | `discordbot.py` `RemoteBotData`, `main` | ported |
+| `issuebot.rs` | `discordbot.py` `IssueBot`, `OpenAIJudge`, `RemoteBotData.reporter` | ported (`rinkside-bot` only) |
 | `admin.rs` | `AdminList`, `AdminDashboard` | ported |
 | `cards.rs` | `PlayerCards` | ported (tiny-skia, ab_glyph, png instead of Pillow) |
 | `gmconnected/` | `gmconnected.py`, `Handler._league` | ported: `mod.rs` (service, identity, bodies, tunnel lookups), `routes.rs` (endpoints), `rules.rs` (rosters, players, draft, Team Select), `store.rs` (`Store`, `_Tx`, parsed-league cache), `json.rs` (records as Python holds them) |
@@ -101,6 +103,10 @@ Deviations from Python, all deliberate:
 - `/api/admin/history?days=nan` is clamped to one hour (Python answers `"days": NaN` and no points).
 - `rinkside-bot`: no argparse prefix abbreviations (`--match` for `--match-server`); methods other than POST
   answer 404 JSON (Python: 501 HTML except GET); at most 64 connections at once.
+- The issue bot (`issuebot_rig.py --compare` finds no difference from Python 3.12): connection errors and
+  unreadable JSON are logged in other words; letters added to Unicode after Python's version count as
+  letters; a negative or endless `--issue-interval` is refused at start (Python stops at its first wait);
+  a float of 16+ digits in the state file may come back a last digit off (the bot writes 13).
 
 ## HTTP layer
 

@@ -50,6 +50,8 @@ void Dropping(bool on);
 // The joiner's copy, just after the hand-over, still has a timed EASHL screen up (an intermission's
 // Coach Feedback, left open while it spectated): its pad gets A taps until it closes (input_block.cpp).
 bool CloseLeftoverScreen();
+// An intermission or pause screen covers this copy.
+bool ScreenUp();
 // Every line the game's menu scripts trace: which screen is up.
 void OnAptTrace(std::string_view text);
 // The menus take a join: no change of theirs (into a match, out of one) is under way, and the last one is

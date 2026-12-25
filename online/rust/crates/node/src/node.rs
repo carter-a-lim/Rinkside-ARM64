@@ -589,6 +589,14 @@ impl Node {
         emit("info", t, ev);
     }
 
+    /// A relay's telemetry line, for Blaze to post with its own. Not logged: several every 10 s a game.
+    pub fn telemetry(&self, port: u16, line: &Value) {
+        let uuid = lock(&self.state).instances.get(&port).map(|i| i.uuid.clone());
+        if let Some(uuid) = uuid {
+            self.tell(json!({"t": "telemetry", "uuid": uuid, "line": line}));
+        }
+    }
+
     /// A command for a game's relay, on its stdin. No reply.
     pub fn relay_cmd(&self, uuid: &str, cmd: Value) {
         let ctl = match lock(&self.state).live(uuid) {

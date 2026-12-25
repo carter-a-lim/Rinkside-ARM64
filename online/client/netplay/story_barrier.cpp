@@ -256,6 +256,15 @@ extern "C" REX_FUNC(sub_8360DAD8) {
     nhl::waiting::Report(base, nhl::waiting::Kind::kResume, (ctx.r3.u32 & 0xFF) ? 0 : waiting, valid);
     return;
   }
+  // The timed screen of a period end (Coach Feedback, Game Scouting Report) takes no A from a spectator
+  // until every entry shows 0x4000 (sub_829EE838), which the game sets as its 30 s run out. Players who
+  // resumed before that left it over his picture for the next period (2026-12-24), so his is let go at
+  // once: the A taps (observer AutoConfirm) then close it.
+  if (uint32_t(ctx.lr) == 0x829EE880 && ctx.r4.u32 == 0x4000 && nhl::observer::AutoConfirm()) {
+    ctx.r3.u64 = 1;
+    REXLOG_INFO("[observer] the period's timed screen let go");
+    return;
+  }
   // Only sub_8330D2C8's all-ready query changes; frame skipping and all other
   // callers retain the original result. Spectators use their checkpoint path.
   const bool gated = uint32_t(ctx.lr) == 0x8330D304 && ctx.r4.u32 == 0x10 &&

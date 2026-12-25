@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod ctrlc;
 pub mod lagsim;
+pub mod loss;
 pub mod matchflow;
 pub mod node;
 pub mod observers;
@@ -44,6 +45,7 @@ pub const ALL: &[Check] = &[
     Check { name: "telemetry", run: telemetry::telemetry, slow: false },
     Check { name: "node", run: node::node, slow: false },
     Check { name: "lagsim", run: lagsim::lagsim, slow: false },
+    Check { name: "loss", run: loss::loss, slow: false },
     Check { name: "ctrlc", run: ctrlc::ctrlc, slow: false },
     Check { name: "deadlines", run: matchflow::deadlines, slow: true },
 ];

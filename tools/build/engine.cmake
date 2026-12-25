@@ -112,6 +112,7 @@ list(APPEND RINKSIDE_GAME_SOURCES
     online/client/netplay/sim_sync_jobs.cpp
     online/client/netplay/story_barrier.cpp
     online/client/netplay/sync_vote.cpp
+    online/client/netplay/team_rate.cpp
     online/client/netplay/versus_pace.cpp
     online/client/netplay/versus_phase.cpp
     online/client/netplay/versus_repeat.cpp

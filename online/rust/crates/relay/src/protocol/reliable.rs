@@ -17,12 +17,28 @@ const RETRANSMIT_BURST: usize = 24;
 const RETRANSMIT_REQUEST_INTERVAL_MS: i64 = 150;
 const RETRANSMIT_TIMEOUT_MS: i64 = 300;
 const REQUEST_RESEND_MIN_INTERVAL_MS: i64 = 50;
-// A connection that needed a resend gets every packet twice for this long.
-const REDUNDANT_FOR_MS: i64 = 5000;
+// A connection that asked for a resend gets the LOSSY_COPIES packets before each one again with it,
+// for this long: what a short dropout took arrives with the first packet after it, not a round
+// trip later.
+const REDUNDANT_FOR_MS: i64 = 30000;
+const LOSSY_COPIES: u32 = 4;
 
-fn always_redundant() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("NHL_DEDICATED_DUPLICATE").as_deref() == Ok("1"))
+/// NHL_DEDICATED_DUPLICATE: unset = every round goes out twice, 1 = every packet, 0 = neither
+/// (only the REDUNDANT_FOR_MS after a resend).
+fn always_redundant(out: &Out) -> bool {
+    static V: OnceLock<Option<bool>> = OnceLock::new();
+    match V.get_or_init(|| std::env::var("NHL_DEDICATED_DUPLICATE").ok().map(|v| v == "1")) {
+        Some(all) => *all,
+        // Rounds, and the syncs between them (one would leave the round before it without its
+        // copy). Not the lobby: its history is a thousand packets at once, each answered.
+        None => matches!(out, Out::Combined { .. } | Out::Sync(_)),
+    }
+}
+
+/// NHL_DEDICATED_LOSSY_COPIES: LOSSY_COPIES (1 = as other connections).
+fn lossy_copies() -> u32 {
+    static V: OnceLock<u32> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("NHL_DEDICATED_LOSSY_COPIES").ok().and_then(|v| v.parse().ok()).unwrap_or(LOSSY_COPIES).min(8))
 }
 
 fn rtt_resend() -> bool {
@@ -155,11 +171,13 @@ impl Reliable {
     pub fn send(&mut self, out: &Out) {
         let bytes = packet::encode(self.next_out, self.ack_value(), out);
         let now = self.clock.ms();
-        // A lossy connection gets every packet twice, the second copy with the next one: a
-        // single lost packet then costs nothing instead of a round trip of stalled play.
-        if (always_redundant() || now < self.redundant_until_ms) && self.unacked.back().is_some_and(|s| s.seq == self.next_out.wrapping_sub(1)) {
-            let last = self.unacked.back().unwrap().bytes.clone();
-            self.transmit(&last);
+        // A round brings a copy of the packet before it (unless that one is acknowledged by now):
+        // a single lost packet then costs a tick instead of a round trip of stalled play.
+        let copies = if now < self.redundant_until_ms { lossy_copies() } else { always_redundant(out) as u32 };
+        for back in (1..=copies).rev() {
+            let seq = self.next_out.wrapping_sub(back);
+            let Some(bytes) = self.unacked.iter().rev().take(copies as usize).find(|s| s.seq == seq).map(|s| s.bytes.clone()) else { continue };
+            self.transmit(&bytes);
             self.stats.redundant += 1;
         }
         self.transmit(&bytes);
@@ -181,6 +199,8 @@ impl Reliable {
         if now - self.last_burst_ms < self.timer(RETRANSMIT_REQUEST_INTERVAL_MS) && (missing as u64) < self.last_burst_from as u64 + RETRANSMIT_BURST as u64 {
             return;
         }
+        // Asked for: really lost. (An overdue packet may only have a slow acknowledgement, far away.)
+        self.redundant_until_ms = now + REDUNDANT_FOR_MS;
         self.burst_from(missing, now);
     }
 
@@ -196,7 +216,6 @@ impl Reliable {
     }
 
     fn burst_from(&mut self, from: u32, now: i64) {
-        self.redundant_until_ms = now + REDUNDANT_FOR_MS;
         let mut sent = 0;
         for i in 0..self.unacked.len() {
             if sent >= RETRANSMIT_BURST {

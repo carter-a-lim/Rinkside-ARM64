@@ -187,9 +187,18 @@ On start it registers its commands with Discord (the log says which).
 It also files the Discord bugs and suggestions channels as GitHub issues when
 `/opt/nhl/issue-channels` (`bug=<channel id>,suggestion=<channel id>`, or `mixed=<channel id>` for one channel with both) and
 `/opt/nhl/github-issues.token` exist (plus `/opt/nhl/openai.key` for model judging), as a
-service of its own, `nhl-issues` (`discordbot.py --issues-only`; production's `nhl-bot` runs the
-Rust `rinkside-bot`, which has none); rerun `setup.sh` after adding them (it writes the unit).
-Updating it: copy `discordbot.py` as above, then `systemctl restart nhl-issues`. The bot needs the Message Content intent in the Discord developer
+service of its own, `nhl-issues` (`discordbot.py --issues-only`); rerun `setup.sh` after adding
+them (it writes the unit). Updating it: copy `discordbot.py` as above, then
+`systemctl restart nhl-issues`. The Rust `rinkside-bot` does the same with the same flags and
+state file, for less memory: with it in `/opt/nhl/rust` (documentation/servers/rust-switch.md),
+
+```
+/opt/nhl/rust/nhl-rust on issues     # the drop-in nhl-issues.service.d/rust.conf, then a restart
+/opt/nhl/rust/nhl-rust off issues    # back to discordbot.py, which reads on from the same state
+```
+
+`setup.sh` keeps the drop-in, with the arguments of that day: after a run that changed them
+(another channel, an OpenAI key added), `nhl-rust on issues` again. The bot needs the Message Content intent in the Discord developer
 portal. See documentation/servers/matchserver.md, "Report channels to GitHub issues". It reads the
 match server's public API and, read-only, its database; a change that needs new data
 from the match server needs a match server update too.
