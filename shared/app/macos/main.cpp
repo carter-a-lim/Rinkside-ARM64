@@ -5,6 +5,11 @@
 #include <rex/apu/audio_system.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/kernel/title_paths.h>
+#include <rex/kernel/heap.h>
+#include <rex/hook.h>
+#include <atomic>
+#include "shared/gpu/macos/officials_host.h"
+#include "shared/performance/perf_mode.h"
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 
@@ -22,18 +27,30 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/input/keyboard_gamepad.h"
+#include "shared/frontend/favorite_schedule.h"
+#include "shared/frontend/modern_teams.h"
+#include "online/client/spectating/spectate_ui.h"
+#include "online/client/spectating/spectate_ui_assets.h"
+#include "online/client/spectating/observer.h"
+#include "shared/input/ps_buttons.h"
 #include "shared/app/macos/netplay.h"
 #include "online/client/netplay/netplay.h"
 #include "online/client/network/online.h"
 #include "shared/app/macos/social.h"
 #include "shared/profile/profile.h"
+#include "shared/profile/save_guard.h"
 #include "online/client/social/chat.h"
 #include "shared/app/language.h"
 #include "shared/frontend/branding.h"
+#include "shared/media/womens_commentary.h"
 #include "shared/frontend/ice_partners.h"
 #include <fstream>
 #include "online/client/gm-connected/gmc32.h"
+#include "online/client/gm-connected/gmc_ice.h"
+#include "online/client/match/match_rules.h"
+#include "online/client/match/scorer_banner.h"
 #include "offline/mods/mods.h"
+#include "offline/rosters/roster_upgrade.h"
 
 bool NhlSkipMissingJobCallback(PPCRegister& target) {
   if (target.u32 != 0) {
@@ -59,8 +76,16 @@ namespace {
 // Like LooseTreeDevice on Windows, redraw only the arena files the title actually opens.
 std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesystem::path& path) {
   if (path.extension() == ".big") {
-    nhl::online::OnAssetOpen(path.string());
-    nhl::chat::OnAssetOpen(path.string());
+    auto guest_path = path.string();
+    std::replace(guest_path.begin(), guest_path.end(), '/', '\\');
+    // Overlay callbacks supply the full host path. The UI uses disc-relative names.
+    const auto fe = guest_path.rfind("\\fe\\");
+    if (fe != std::string::npos) guest_path.erase(0, fe + 1);
+    nhl::observer::OnAssetOpen(guest_path);
+    if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
+    nhl::online::OnAssetOpen(guest_path);
+    nhl::chat::OnAssetOpen(guest_path);
+    if (auto movie = nhl::spectate_ui::ServeAsset(guest_path)) return movie;
   }
   if (path.extension() != ".rx2") return {};
   const auto folder = path.parent_path().filename();
@@ -72,11 +97,31 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
   file.seekg(0);
   if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return {};
   if (folder == "icesurface") {
-    const auto partner = nhl::online::IcePartnerFile(path.filename().string());
+    auto name = path.filename().string();
+    SDL_strlwr(name.data());
+    if (nhl::online::GmcIce() && name.starts_with("ice_hotspot_")) {
+      // Both halves of the rink, including the French variant of the ad.
+      const unsigned id = nhl::online::GmcIceLogoId();
+      for (unsigned piece : {0u, 1u}) {
+        for (unsigned ad : {id, id + 1}) {
+          if (name == "ice_hotspot_" + std::to_string(piece) + "_" + std::to_string(ad) + "_cm.rx2")
+            if (auto data = nhl::branding::GmcIceLogo(bytes)) return data;
+        }
+      }
+    }
+    const bool outdoor = nhl::online::ThreeOnThreeOutdoorIce();
+    const auto partner = nhl::online::IcePartnerFile(name);
     if (partner != nhl::branding::IcePartner::kNone) {
       auto data = nhl::branding::IcePartnerLogo(bytes, partner);
-      if (data) REXLOG_INFO("[ice] partner logo ready for {}", path.filename().string());
-      return data;
+      if (data && outdoor) data = nhl::branding::OntoOutdoorIce(*data);
+      if (data) {
+        REXLOG_INFO("[ice] partner logo ready for {}", name);
+        return data;
+      }
+    }
+    if (outdoor && (name == "ice_hotspot_0_0_cm.rx2" || name == "ice_hotspot_1_0_cm.rx2" ||
+                    name == "centerlogo_510_cm.rx2")) {
+      if (auto data = nhl::branding::OntoOutdoorIce(bytes)) return data;
     }
   }
   return nhl::branding::PatchArenaTextures(bytes);
@@ -124,12 +169,46 @@ bool SetBenchmarkInput(SDL_Joystick* pad, std::string_view command, bool pressed
   return button != SDL_GAMEPAD_BUTTON_INVALID && SDL_SetJoystickVirtualButton(pad, button, pressed);
 }
 
+// Offline smoke run. A static rsstate.big also opens successfully, so check the
+// actual bytes across two game states through the same mount the title reads.
+bool CheckSpectatorState(rex::filesystem::IFileSystem& files) {
+  auto matches = [&](int watchers) {
+    nhl::branding::SpectateState state;
+    state.watchers = watchers;
+    auto expected = nhl::branding::SpectateStateMovie(state);
+    auto opened = files.Open(R"(cache:\fe\ion\game\rinkside\rsstate.big)", {});
+    if (!expected || !opened) return false;
+    std::vector<uint8_t> bytes(expected->size());
+    auto read = opened->file->Read(bytes, 0);
+    return read && *read == bytes.size() && bytes == *expected;
+  };
+  nhl::observer::OnGame(1, [](std::string_view key) { return key == "RSWCH" ? "1" : ""; });
+  const bool changed = matches(1);
+  nhl::observer::OnGame(0, {});
+  return changed && matches(0);
+}
+
 class NhlLegacyMetalApp final : public rex::app::TitleApp {
+  OfficialsHost officials_{};
+
  public:
   NhlLegacyMetalApp() : TitleApp("nhllegacy", kPPCImageConfig) {}
 
  protected:
+  rex::Result<void> OnInit() override {
+    // Title loading can request the online profile, which caches the online decision.
+    // Read the launcher manifest before that, even with a dedicated online roster.
+    const char* installed = std::getenv("RINKSIDE_ROSTER_ROOT");
+    nhl::mods::Scan(GetTitleRuntime().GetTitlePaths().game_root.Get(), installed && *installed);
+    return rex::Ok();
+  }
+
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    officials_ = {
+        static_cast<rex::kernel::GuestAddressSpace*>(&title.GetGuestHeap()),
+        [] { return !(nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials); },
+        [] { return nhl::scorer_banner::GoalSequence(); }};
+    RinkSideInstallOfficials(&officials_);
     nhl::profile::BindContentUser();
     nhl::netplay::input = &GetInput();
     nhl::netplay::membase = title.GetMembase().GetBase();
@@ -151,11 +230,13 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     std::filesystem::create_directories(user, error);
     if (error) return std::unexpected(rex::Error(rex::ErrorCategory::kIO, error.message()));
     nhl::language::Initialize(user);
+    nhl::schedule::Initialize(user);
+    nhl::save_guard::Initialize(user);
+    nhl::roster_upgrade::Initialize(user);
     // Keep local data patches and optional mod folders out of public matchmaking.
     const char* installed = std::getenv("RINKSIDE_ROSTER_ROOT");
     const bool online_roster = installed && *installed;
     if (!online_roster) {
-      nhl::mods::Scan(game);
       nhl::mods::ApplyDataPatches(title.GetMembase().GetBase());
     }
     const auto roster = online_roster ? std::filesystem::path(installed) : game / "_mods";
@@ -165,7 +246,10 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     // Each cache: resource directory is a read-only union. Mods win individual
     // files without hiding unmodified siblings in the installed pack or disc.
     const auto generated = cache_directory.parent_path() / "generated";
+    nhl::commentary::Initialize(game);
+    nhl::branding::StartWelcomeFetch();
     nhl::branding::PrepareAssets(game / "_compiled", generated);
+    nhl::modern::PrepareAssets(game / "_compiled", generated);
     auto roots = nhl::mods::FileRoots();
     roots.insert(roots.begin(), generated);
     if (online_roster) {
@@ -198,7 +282,13 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
         !mounted) {
       return mounted;
     }
-    return files.Link("cache:", kCacheDevice);
+    if (auto linked = files.Link("cache:", kCacheDevice); !linked) return linked;
+    if (std::getenv("NHL_TEST_SPECTATE_UI") && !nhl::online::Enabled()) {
+      if (!CheckSpectatorState(files))
+        return std::unexpected(rex::Error(rex::ErrorCategory::kIO, "Spectator state overlay unavailable"));
+      REXLOG_INFO("[macOS] Spectator state verified");
+    }
+    return {};
   }
 
   void OnRun() override {

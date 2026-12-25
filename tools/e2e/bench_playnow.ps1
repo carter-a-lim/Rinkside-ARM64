@@ -31,6 +31,8 @@
 #                     CPU (F = the first four). Set once in play: the SDK resets it at boot
 #   -Shots <n>        n extra screenshots spread over the measured play
 #                     (play_01.png ...), for checking rendering changes
+#   -PadOpen         no wait on the pad during the play: the caller appends its own commands to pad.txt meanwhile
+#                    (after a "wait" they would only run once it is over)
 #   -PadMoves <file>  dev pad commands played over the measured play in place of its wait (the run still
 #                     stops at -Seconds + 60 s; tools/e2e/goalie_interference_test.ps1)
 #   -PauseMenu        after measuring, open the pause menu and shoot it (06_pause.png) and the
@@ -62,6 +64,7 @@ param(
     [string]$Affinity = "",
     [int]$Shots = 0,
     [string]$PadMoves = "",
+    [switch]$PadOpen,
     [switch]$Classic,
     [ValidateSet("", "Away", "Home")][string]$PadSide = "",   # -Classic: the pad plays for that team instead of neither
     [switch]$FreshCache,
@@ -305,7 +308,8 @@ if ($Affinity) {
 }
 if ($Classic) { Start-Sleep -Seconds 1 }
 $measure = @("shot 04_gameplay", "mark ingame")
-if ($PadMoves) {
+if ($PadOpen) {
+} elseif ($PadMoves) {
     $measure += @(Get-Content $PadMoves | Where-Object { $_.Trim() })
 } elseif ($Shots -gt 0) {
     $step = [int]($Seconds * 1000 / ($Shots + 1))
@@ -315,13 +319,13 @@ if ($PadMoves) {
     $measure += "wait $($Seconds * 1000)"
 }
 $pauseSteps = if ($PauseMenu) { @("START", "wait 2500", "shot 06_pause", "DOWN", "wait 800", "shot 07_pause_down") } else { @() }
-Send ($measure + @("shot 05_end") + $pauseSteps + @("mark done"))
+Send $(if ($PadOpen) { $measure } else { $measure + @("shot 05_end") + $pauseSteps + @("mark done") })
 Write-Host "[bench] in gameplay; measuring $Seconds s"
 # Game CPU over the measured play: what one server copy of a match would cost.
 $p.Refresh(); $cpu0 = $p.TotalProcessorTime; $wall = [Diagnostics.Stopwatch]::StartNew()
 # Other processes' CPU over the same time: a busy PC is the main source of run-to-run noise.
 $others0 = @{}; Get-Process | Where-Object { $_.Id -ne $p.Id } | ForEach-Object { $others0[$_.Id] = $_.CPU }
-$deadline = (Get-Date).AddSeconds($Seconds + 60)
+$deadline = (Get-Date).AddSeconds($Seconds + $(if ($PadOpen) { 0 } else { 60 }))
 while (-not $p.HasExited -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 500
     if (LogMatch $log "\[dev-pad\] mark done") { break }

@@ -1,5 +1,7 @@
 # Joining an EASHL match in progress
 
+Spectating first and dropping in later: [spectate-and-drop-in.md](spectate-and-drop-in.md).
+
 Branch `feature/eashl-mid-match-join`. A player takes an open position in a running EASHL match
 (Drop-In, lobby session with club rules, or club game) from the game's own lobby and plays from
 the next faceoff.
@@ -213,7 +215,7 @@ player's game time and its own check cannot see it. A copy whose records nobody 
 `sync mismatch: 60 records in a row`, which the rig fails.
 
 **Join with the game closed.** The launcher sends the join and then starts the game; the request
-waits 60 s (`SPECTATE_TTL`). A game polls again only after it acked what it took, so a taken
+waits 180 s (`SPECTATE_TTL`). A game polls again only after it acked what it took, so a taken
 request with no ack is handed to the account's next poll (`spectate.rs` `take`): a closed game's
 held poll had taken it (run r36). A joiner whose copy leaves within 15 s of the match's end counts
 as having played to the end (`midmatch.rs` `FINISH_GRACE`).
@@ -288,6 +290,9 @@ chooser, the rewritten row labels).
 - **Camera end.** The camera director keeps the side this copy looks from (`+440`: 3 home, 4 away). A
   spectator's is 4, and only a player number above 0 hid that, so a home LW (player 0) attacked down the
   screen. The hand-over sets it (`observer_camera.cpp` `OwnEnd`).
+  The game works the end out only as it changes cameras, and the pad's byte 9 is the camera's yaw, which the sim
+  steers by. `OwnEnd` logs both as play starts and turns a team camera that faces the wrong end. Run cam1 (3 on 3,
+  joined between periods): right in both periods, before and after the teams change ends.
 - **Coach Feedback.** An intermission screen left open while spectating is closed after the hand-over
   (`CloseLeftoverScreen`): it covered half the picture and kept the joiner's pad from the game. It has its
   own state, since Blaze can clear `RSJOIN` in the same instant as the hand-over (run w2: never closed).
@@ -341,9 +346,24 @@ checkpoint's, which put a changed skater 0.2 off his faceoff spot; `TakeRatings`
 | `STP1` | the state of the injured skaters' handling (`sub_833D9578`, 3 = done), and where the last stoppage was | a newcomer's copy starts that handling, which play waits for |
 | controllers | the sender's own under his slot's code, not 0, and one for each slot | nobody got the stick of the player whose copy sent it; with a slot given again, a newcomer could take its last player's (run fc3) |
 
-Every skater's height is set at the restore on every copy, not a tick later. And a copy that had played a match
-since it was started had lost the input system's per-slot settings (`0x002b` for `0x07EB`): with bit `+0x5C` off a
-human who does not touch his pad is steered by the AI, on that copy only (`midjoin.cpp` `InputSettings`).
+Every skater's height is set at the restore on every copy, not a tick later.
+
+Two more are not carried but dropped at the faceoff on every copy, for what they held is of no use after it: the computer
+skaters' decision agents and their memory of earlier events (spectating.md 3.5, "What every copy forgets at R").
+
+**Control settings** (`midjoin_controls.cpp`). Each copy works out every human's pad with that human's own settings: the
+control scheme and five switches (auto back-skate, left stick hitting, ...), in the lineup entry at `+0x20`, `+0x24` and
+`+0x2C`..`+0x2F`. `sub_8313D6F0` puts them in the input system and the controllers. The hand-over used to copy another
+human's entry, settings and all, and then switch every setting on for everybody, the copy's own player too. The next
+match's lineup is built from the input system, so the settings stayed on for later matches. Now:
+
+- a joiner sends their own settings after their player ('P': six more bytes), and every copy writes those in the entry;
+- the faceoff checkpoint names each human's (tag `CTL1`, last), for a copy that starts after a pause-menu change;
+- nothing else writes them. A copy that had played a match before had empty input system rows (`0x002b`) only because the
+  entry it was given had none.
+
+`NHL_TEST_CONTROLS=<six digits>@<profile>[+...]` gives a rig copy its settings (scheme, `+0x24`, then the four). The rig
+checks that every copy plays a joiner with the same ones and that nobody's saved settings change.
 
 **The rig's own whistle** (`NHL_TEST_WHISTLE`) used a penalty's stoppage, which takes up the match's last penalty from the
 event list again (`sub_833119D8`). A copy that joined since has no such event, so its skaters moved a last bit
@@ -399,7 +419,7 @@ A player may leave (or crash) and join the same match again, any number of times
 - **Every opponent left.** The game ends a match once a side has no human left (`sub_8313ABE8`), on every copy. It then
   waited 30 s for a report it never sends for such a match, and said the connection to the opponent was lost.
   `midjoin_report.cpp` ends the wait, the box reads "All opponents have left the game. You win!"
-  (`RS_OPPONENTS_LEFT`, `version_refusal.cpp`), and the MATCH XP card lies over it (renderer.md). XP: servers/blaze.md.
+  (`RS_OPPONENTS_LEFT`, `version_refusal.cpp`; `RS_WATCH_ENDED` for someone who was only watching), and the MATCH XP card lies over it (renderer.md). XP: servers/blaze.md.
   The taps that close a joiner's leftover screen in his first 15 s stop then: they closed that box and went on into
   the menu (`CloseLeftoverScreen`, runs wo4 and wo5).
 - **Chat.** Whoever plays, joiners too, sends to and hears everyone else who plays. Until a joiner is handed a
@@ -455,7 +475,9 @@ and face, as if they had been in the lobby (`midjoin_pro.cpp`). Until 2026-12-21
    on the stream (frame type 6, `PRO`, right before the slot's `OWNER`).
 3. At the hand-over, on the same record everywhere, `SeatPro` writes it over the position's first-line player as
    `sub_832170E0` does, in both of the match's team tables, and loads the skater's ratings again. It draws no
-   random number.
+   random number. It also sets the hand he shoots with (`+0x130` of the skater's object, from the player's record
+   `+398`, a goalie's `+438`): the game does so only as it resets skaters for a faceoff, before the hand-over, so a
+   joiner of the other hand than the CPU skater held his stick upside down until the next whistle (2026-12-24).
 4. The renderer rebuilds that skater's model: his name and number are drawn again on the texture all forty
    jerseys share (`sub_8362E3C0`, done for everyone only while the match loads), his old model goes, the new assets load, and he is not drawn until
    they are in (`UpdateModel`, log `[pro] skater N's model rebuilt in M ms`). Another copy taking longer changes

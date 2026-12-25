@@ -70,7 +70,8 @@ pub fn framing(t: &mut T, exe: &Exe) -> R {
 }
 
 pub fn reliable(t: &mut T, exe: &Exe) -> R {
-    let mut l = Lobby::open(t, exe, 4, 2, 0, &[])?;
+    // Without the copy every round brings (checks/loss.rs has those): only resends repeat a packet.
+    let mut l = Lobby::open(t, exe, 4, 2, 0, &[("NHL_DEDICATED_DUPLICATE", "0".to_string())])?;
     l.start()?;
     l.play(1500, &[0, 1]);
     t.check(l.games[0].duplicates == 0 && l.games[1].duplicates == 0, format!("acknowledging games get no duplicates ({}, {})", l.games[0].duplicates, l.games[1].duplicates))?;

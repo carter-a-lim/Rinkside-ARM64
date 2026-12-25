@@ -39,6 +39,8 @@ TEXTS = {
     "RS_JOIN_MATCH": "Join Match",
     # Instead of YourOpponentHasLeftTheMatch when a side of a Team Play match is empty (version_refusal.cpp).
     "RS_OPPONENTS_LEFT": "All opponents have left the game. You win!",
+    # The same box on the copy of someone who was only watching.
+    "RS_WATCH_ENDED": "The match you were watching has ended, or your connection to it was lost.",
     "RS_JOIN_CANCEL": "Cancel Join",
     **{f"RS_SEAT_{t * 6 + i}": f"{side} {pos}"
        for t, side in enumerate(("Home", "Away"))
@@ -60,6 +62,15 @@ TEXTS = {
     "RS_LEGEND_5": "Joining as <0>...",
     "RS_LEGEND_6": "That position is no longer open     BACK  Join Match",
     "RS_LEGEND_7": "Match full: watching until a position opens     LB/RB  Camera",
+    "RS_LEGEND_8": "LB/RB  Camera     START  Menu",
+    "RS_LEGEND_9": "LB/RB  Camera     BACK  Drop In     START  Menu",
+    "RS_CAM_CLASSIC": "Classic",
+    # A match in progress in a Team Play room or the game browser.
+    "RS_WATCH_SESSION": "Spectate Game Session",
+    "RS_DROP_IN": "Drop In",
+    "RS_ASK_DROP_IN": "This match is being played. Do you want to drop in and play, or spectate?",
+    "RS_ASK_WATCH_FULL": "Every position in this match is taken. Do you want to spectate?",
+    "RS_ASK_WATCH": "This match is being played. Do you want to spectate?",
     # Players' pause menu.
     "RS_N_WATCHING": "<0> Watching",
     # Its Forfeit item (team games, online/client/match/forfeit.h) and the confirm.

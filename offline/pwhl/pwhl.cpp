@@ -85,6 +85,7 @@ bool RuleOn(uint32_t rule) { return (RuleMask() & rule) && Offline(); }
 
 bool TakeRuleMessage(uint32_t id, uint32_t arg) {
   if (id - 0x5060u > 7u || arg != 2) return false;
+  EndJailbreak();
   const uint32_t mask = id - 0x5060u;
   const uint32_t was = g_mask.exchange(mask);
   {
@@ -121,9 +122,6 @@ uint32_t CacheCapacity(uint32_t r11, uint32_t r30) { return std::max({r11, r30, 
 bool JailbreakGoal(uint8_t* base, uint32_t team) {
   if (team > 1 || !RuleOn(kJailbreak)) return false;
   return int32_t(REX_LOAD_U32(kStrength + 4 * team)) < int32_t(REX_LOAD_U32(kStrength + 4 * (1 - team)));
-}
-
-void JailbreakLog(uint32_t team) { LogAction("Jailbreak: shorthanded goal ends a minor of team", team, 0);
 }
 
 void HighPuck(PPCContext& ctx, uint8_t* base) {

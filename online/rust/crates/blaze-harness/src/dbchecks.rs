@@ -350,11 +350,11 @@ pub fn game_reports(report: &Report, core: std::net::SocketAddr, fake: &FakeMatc
     });
 }
 
-/// `hut_reset` at generation 1 and `hut_cards` (C#'s DDL), as a production database has them: a
+/// `hut_reset` at generation 2 and `hut_cards` (C#'s DDL), as a production database has them: a
 /// server that makes the HUT schema finds the clubs reset already done. (`hut` starts on an empty
 /// database instead: C# before 6f28f085 queried both before it made any table and left HUT off.)
 pub fn seed_hut(pg: &Pg) -> Result<(), String> {
-    pg.sql("CREATE TABLE hut_reset (generation INTEGER NOT NULL); INSERT INTO hut_reset VALUES (1); \
+    pg.sql("CREATE TABLE hut_reset (generation INTEGER NOT NULL); INSERT INTO hut_reset VALUES (2); \
         CREATE TABLE hut_cards (card_id BIGSERIAL PRIMARY KEY, user_id BIGINT, attributes SMALLINT[] DEFAULT '{}', state_id SMALLINT, \
         db_id INTEGER, formation_id SMALLINT, free SMALLINT, career_remaining SMALLINT, injury_games SMALLINT, injury_type SMALLINT, \
         morale SMALLINT, owners SMALLINT, preferred_position_id SMALLINT, discard_price SMALLINT, rare_flag SMALLINT, rating SMALLINT, \

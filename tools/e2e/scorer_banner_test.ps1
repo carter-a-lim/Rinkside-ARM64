@@ -17,6 +17,9 @@
 #   -ForceGoals    the test makes the goals (NHL_TEST_EVENTS, shared/diagnostics/test_events.h): home at live tick 300, away at 1500,
 #                  home at 2700, with the goalies in net, instead of waiting for the CPUs to score
 #
+#   -CamHold <s>   the goal camera's hold (online/client/match/goal_camera.h, NHL_GOAL_CAM_HOLD; default 2.8). 0: off,
+#                  the summary then gives the game's own times to compare with
+#
 #   -CardOff       goal_cards=0 (F1 > Graphics > Goal cards off): the goals are detected, no card is drawn
 #
 # Output: out\e2e\scorer-banner\ summary.txt ("result: PASS" / "result: FAIL: ..."), banner_<n>_<t>.png,
@@ -36,7 +39,8 @@ param(
     [switch]$EmptyNets,      # NHL_TEST_EMPTY_NETS=1: both goalies pulled at every puck drop, goals come fast
     [switch]$RequireOffScorerShot,  # fail unless a shot on another player (the goalie) hid the card
     [switch]$ForceGoals,     # NHL_TEST_EVENTS goals at fixed ticks
-    [switch]$CardOff         # Goal cards off: no card may show
+    [switch]$CardOff,        # Goal cards off: no card may show
+    [double]$CamHold = 2.8   # NHL_GOAL_CAM_HOLD: the gameplay camera's hold; 0 leaves the game's own timing
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -121,7 +125,7 @@ Say "start: $(Get-Date -Format s), exe $Exe"
 $bench = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList (@(
     "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tools\e2e\bench_playnow.ps1"),
     "-GameRoot", $GameRoot, "-Exe", $Exe, "-Classic", "-Seconds", $Seconds, "-FpsCap", "60", "-Tag", $tag,
-    "-Env", "NHL_SCORER_BANNER_ANYMODE=1,NHL_HUD_TEXT_LOG=1$(if ($EmptyNets) { ',NHL_TEST_EMPTY_NETS=1' })$(if ($ForceGoals) { ',NHL_TEST_EVENTS=300:goal:home;1500:goal:away;2700:goal:home' })$(if ($ExtraEnv) { ",$ExtraEnv" })") + $(if ($PadSide) { @("-PadSide", $PadSide) } else { @() }))
+    "-Env", "NHL_SCORER_BANNER_ANYMODE=1,NHL_HUD_TEXT_LOG=1,NHL_GOAL_CAM_HOLD_ANYMODE=1,NHL_GOAL_CAM_HOLD=$CamHold$(if ($EmptyNets) { ',NHL_TEST_EMPTY_NETS=1' })$(if ($ForceGoals) { ',NHL_TEST_EVENTS=300:goal:home;1500:goal:away;2700:goal:home' })$(if ($ExtraEnv) { ",$ExtraEnv" })") + $(if ($PadSide) { @("-PadSide", $PadSide) } else { @() }))
 
 $seen = 0; $fail = $null; $deadline = (Get-Date).AddSeconds($Seconds + 300)
 $noBanner = Join-Path $out "no_banner.png"; $haveControl = $false; $controlPixels = [int]::MaxValue; $nextControl = Get-Date
@@ -143,15 +147,20 @@ while ($seen -lt $Goals -and (Get-Date) -lt $deadline -and -not $bench.HasExited
     if ($lines.Count -le $seen) { continue }
     $seen = $lines.Count
     Say "goal $seen detected: $($lines[$seen - 1] -replace '^.*\[scorer-banner\] ', '')"
-    # In play and through the celebration shots (the card follows the scorer into each cut).
-    $prev = 0.0
-    foreach ($t in 1.2, 2.5, 4.0, 5.0, 5.8) {
-        Start-Sleep -Milliseconds ([int](($t - $prev) * 1000)); $prev = $t
+    # In play, through the goal camera's hold and the celebration shots (the card follows the scorer
+    # into each cut). Times are from the goal's log line; the pixels are counted afterwards.
+    $goalTime = [datetime]::ParseExact($lines[$seen - 1].Substring(1, 23), "yyyy-MM-dd HH:mm:ss.fff", $null)
+    $taken = @()
+    foreach ($t in 1.2, 2.0, 2.7, 3.2, 4.0, 5.0, 5.8, 6.6, 7.6, 8.8) {
+        $left = [int](($goalTime.AddSeconds($t) - (Get-Date)).TotalMilliseconds)
+        if ($left -lt -300) { continue }
+        if ($left -gt 0) { Start-Sleep -Milliseconds $left }
         $name = "banner_{0}_{1}s" -f $seen, $t
         $shot = Join-Path $out "$name.png"
         $captureTimes[$name] = Get-Date
-        if (WindowShot $shot) { Say ("  capture {0}: {1} banner-panel pixels" -f (Split-Path $shot -Leaf), (BannerPixels $shot)) }
+        if (WindowShot $shot) { $taken += $shot }
     }
+    foreach ($shot in $taken) { Say ("  capture {0}: {1} banner-panel pixels" -f (Split-Path $shot -Leaf), (BannerPixels $shot)) }
 }
 # The last goal's pop-up comes seconds after its banner: wait for it.
 $popupWait = (Get-Date).AddSeconds(20)
@@ -179,6 +188,32 @@ foreach ($g in $goalLines) {
     Say ("banner {0:N1} s before the game's pop-up ({1})" -f $lead, $popup.Matches[0].Groups[1].Value)
     if ($lead -lt 1.0) { $timing = "a banner came only $lead s before the pop-up" }
 }
+# The goal camera: from the goal to the first celebration shot on screen. The game makes that shot ("cut-in"
+# lines) about 1.3 s after the goal; the hold keeps the gameplay camera until the first shot that starts
+# $CamHold s after it or later, at most 0.8 s more. The card must be readable at least for the hold (later shots may be on others, where it hides).
+$camera = $null
+$starts = @(Select-String -Path (Join-Path $out "game.log") -Pattern "\[goal-camera\] hold start" | ForEach-Object Line)
+$ends = @(Select-String -Path (Join-Path $out "game.log") -Pattern "\[goal-camera\] hold end: (.*) ([\d.]+) s after the goal, held ([\d.]+) s" -ErrorAction SilentlyContinue)
+$cuts = @(Select-String -Path (Join-Path $out "game.log") -Pattern "\[scorer-banner\] cut-in \d+ ([\d.]+) s after the goal" -ErrorAction SilentlyContinue)
+foreach ($g in $goalLines) {
+    $at = LogTime $g.Line
+    $first = $cuts | Where-Object { (LogTime $_.Line) -gt $at } | Select-Object -First 1
+    $end = $ends | Where-Object { (LogTime $_.Line) -gt $at -and ((LogTime $_.Line) - $at).TotalSeconds -lt 8 } | Select-Object -First 1
+    $made = if ($first) { [double]$first.Matches[0].Groups[1].Value } else { $null }
+    if ($CamHold -le 0) { Say ("goal camera off: the first celebration shot {0} s after the goal" -f $made); if ($end) { $camera = "a hold ran with the goal camera off" }; continue }
+    if (-not $end) { $camera = "no goal camera hold after the goal at $at"; continue }
+    $shown = [double]$end.Matches[0].Groups[2].Value; $why = $end.Matches[0].Groups[1].Value
+    Say ("goal camera: the game's first shot came {0} s after the goal, on screen at {1} s ({2})" -f $made, $shown, $why)
+    if ($why -match "next celebration shot|time is up" -and ($shown -lt $CamHold -or $shown -gt $CamHold + 1.1)) { $camera = "the celebration shot came on screen $shown s after the goal, hold $CamHold s" }
+}
+foreach ($g in @(Select-String -Path (Join-Path $out "game.log") -Pattern "\[scorer-banner\] card gone ([\d.]+) s after it came, on screen for ([\d.]+) s")) {
+    Say "$($g.Matches[0].Value -replace '^\[scorer-banner\] ', '')"
+    if ([double]$g.Matches[0].Groups[1].Value -lt 9 -and [double]$g.Matches[0].Groups[2].Value -lt $CamHold) { $camera = "a card was readable for only $($g.Matches[0].Groups[2].Value) s" }
+}
+# 50 pixels of the tab in a 1280x720 window; the card scales with the window.
+$few = 50
+$any = Get-ChildItem $out -Filter "banner_*s.png" | Select-Object -First 1
+if ($any) { $bmp = [Drawing.Bitmap]::FromFile($any.FullName); $few = [Math]::Min(50, 50 * $bmp.Width * $bmp.Height / (1280 * 720)); $bmp.Dispose() }
 $best = (Get-ChildItem $out -Filter "banner_*s.png" | ForEach-Object { BannerPixels $_.FullName } | Measure-Object -Maximum).Maximum
 Say "goals detected $($goalLines.Count), banners published $($published.Count), banner pixels best $best vs control $control"
 # The card rides above the scorer: each logged place ("card at x y ... over the scorer at px,py",
@@ -198,14 +233,16 @@ for ($i = 0; $i -lt $cards.Count; $i++) {
         if ($where -match "cut [1-9]") { $cutPlaced++ }
         # Clamped to the screen edge it may slide sideways; otherwise centred on him, bottom just above.
         # (A close-up can put the head near the top: the card then stops at the top margin, 12 px at 1080p.)
-        $atTop = $cy -le [int](13 * $sh)
+        $atTop = $cy -le [Math]::Ceiling(13 * $sh)
         if ([Math]::Abs(($cx + $cw / 2) - $px) -gt $cw / 2 -or (-not $atTop -and ($py -lt $cy -or $py - ($cy + $ch) -gt 40 * $sh))) {
             $placement = "card $($i + 1) at $cx,$cy is not right above the scorer's point $px,$py"
         }
     }
 }
 $tabChecked = 0
-$cutTimes = @(Select-String -Path $gameLog -Pattern "\[scorer-banner\] cut-in \d" -ErrorAction SilentlyContinue | ForEach-Object { LogTime $_.Line })
+# Cut-ins held off the screen move nothing; the goal camera's end does ("shot on screen").
+$shotPattern = "\[scorer-banner\] (cut-in \d.*(follows the scorer|card hides)|shot on screen)"
+$cutTimes = @(Select-String -Path $gameLog -Pattern $shotPattern -ErrorAction SilentlyContinue | ForEach-Object { LogTime $_.Line })
 $cardTimes = @($cards | ForEach-Object { [datetime]::ParseExact(($_.Line -replace '^\[([^\]]+)\].*', '$1'), "yyyy-MM-dd HH:mm:ss.fff", $null) })
 foreach ($name in ($captureTimes.Keys | Sort-Object)) {
     $shot = Join-Path $out "$name.png"
@@ -214,7 +251,9 @@ foreach ($name in ($captureTimes.Keys | Sort-Object)) {
     $before = $null; $tc = $null
     for ($k = 0; $k -lt $cards.Count; $k++) { if ($cardTimes[$k] -le $tm) { $before = $cards[$k]; $tc = $cardTimes[$k] } }
     if (-not (Test-Path $shot) -or -not $before -or ($tm - $tc).TotalSeconds -gt 1.5 -or $before.Line -match "hidden") { continue }
-    # The card fades from 5.75 s after its goal: later captures say nothing.
+    # In the goal camera's hold the view turns to the scorer and the card moves with it: only a capture right after its place line.
+    if ($CamHold -gt 0 -and $before.Line -match "cut 0\)" -and ($tm - $tc).TotalSeconds -gt 0.5) { continue }
+    # The card can fade from 5.75 s after its goal: later captures say nothing.
     $goalAt = $goalLines | ForEach-Object { LogTime $_.Line } | Where-Object { $_ -le $tm } | Select-Object -Last 1
     if ($goalAt -and ($tm - $goalAt).TotalSeconds -gt 5.5) { continue }
     # A camera cut between the place line and the capture moved (or hid) the card.
@@ -229,7 +268,7 @@ foreach ($name in ($captureTimes.Keys | Sort-Object)) {
     if ($inTab -lt 40 * $sh * $sh) { $placement = "${name}: no yellow tab where the card was logged ($inTab pixels)" }
 }
 # Shots on another player (the beaten goalie): the next place line hides the card, and a capture in that shot shows no tab.
-$offCuts = @(Select-String -Path $gameLog -Pattern "\[scorer-banner\] cut-in .* another player's shot" -ErrorAction SilentlyContinue)
+$offCuts = @(Select-String -Path $gameLog -Pattern "\[scorer-banner\] (cut-in|shot on screen) .* another player's shot" -ErrorAction SilentlyContinue)
 $offHidden = 0; $offShots = 0
 foreach ($oc in $offCuts) {
     Say "off-scorer $($oc.Line -replace '^.*\[scorer-banner\] ', '')"
@@ -239,7 +278,7 @@ foreach ($oc in $offCuts) {
     if ($next.Line -notmatch "shot on another player, hidden") { $placement = "a shot on another player did not hide the card: $($next.Line -replace '^.*\] card at', 'card at')"; continue }
     $offHidden++
     # Captures 0.4 s or more into that shot and before the next cut-in (the fade takes 0.15 s).
-    $after = @(Select-String -Path $gameLog -Pattern "\[scorer-banner\] cut-in " | Where-Object { (LogTime $_.Line) -gt $to } | Select-Object -First 1)
+    $after = @(Select-String -Path $gameLog -Pattern $shotPattern | Where-Object { (LogTime $_.Line) -gt $to } | Select-Object -First 1)
     $end = if ($after) { LogTime $after[0].Line } else { $to.AddSeconds(3) }
     foreach ($name in ($captureTimes.Keys | Sort-Object)) {
         $tm = $captureTimes[$name]; $shot = Join-Path $out "$name.png"
@@ -261,7 +300,8 @@ elseif ($CardOff) {
     # The captures are for the eye: the boards' yellow strip has the card's colour.
 }
 elseif ($timing) { $fail = $timing }
-elseif ($control -ge 0 -and $best -le $control * 2 + 50) { $fail = "the captures show no banner (pixels $best vs $control)" }
+elseif ($camera) { $fail = $camera }
+elseif ($control -ge 0 -and $best -le $control * 2 + $few) { $fail = "the captures show no banner (pixels $best vs $control)" }
 elseif ($cards.Count -lt $published.Count) { $fail = "only $($cards.Count) of $($published.Count) cards logged their place" }
 elseif ($tracked -eq 0) { $fail = "no card found its scorer on screen (head projection / indicator table)" }
 elseif ($tabChecked -eq 0) { $fail = "no capture could be matched to a logged card place" }

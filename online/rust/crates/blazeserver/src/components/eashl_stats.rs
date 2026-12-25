@@ -7,9 +7,11 @@
 //! scope "pos": 0 goalie, 1 defence, 3 left wing, 4 centre, 5 right wing, 9 every skater).
 //!
 //! SQL text: the column names are this file's fixed ones, each replaced by `0` when reports_otp
-//! has no such column yet; the player id is a parameter.
+//! has no such column yet; the player id and the position are parameters. Every database connection
+//! keeps each different text parsed and planned (db/mod.rs `Stmts`), so a group has one text for
+//! every position, and that text reads the player's reports once (`count_sql`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use blaze_proto::types::*;
@@ -37,7 +39,8 @@ enum Kind {
     GoalieLoss,
     /// A skater's game not won that went to overtime or a shootout (games.ovrt / games.shoo).
     SkaterOvertimeLoss,
-    /// The average over the last 10 games at this position.
+    /// The average over the last 10 games at this position. A grade outside 0..100 is left out: the
+    /// game reports one that is no number as 0x80000000, and crashes on an average made from it (#538).
     Last10(&'static str, i64),
     /// The player level's XP (`level`), summed over the games since EashlLevelSince.
     Xp,
@@ -364,25 +367,36 @@ fn level_since(since: &str) -> String {
     }
 }
 
-/// One report row's XP (the rules above); `col` names a column or 0, `res` a result column (forfeits).
-fn game_xp(col: &dyn Fn(&str) -> String, res: &dyn Fn(&str) -> String) -> String {
-    let p = |part| game_xp_part(col, res, part);
-    format!("({} + {} + {} + {})", p("game"), p("win"), p("grade"), p("stats"))
+/// One report row's XP (the rules above), of count_sql's `mine`.
+fn game_xp() -> String {
+    format!("({} + {} + {} + {})", game_xp_part("game"), game_xp_part("win"), game_xp_part("grade"), game_xp_part("stats"))
 }
 
-/// One part of a report row's XP: "game" (100), "win" (50), "grade" (0..100), "stats" (0..100); "id" its game id.
-fn game_xp_part(col: &dyn Fn(&str) -> String, res: &dyn Fn(&str) -> String, part: &str) -> String {
-    let n = |c: &str| format!("GREATEST(COALESCE({}, 0), 0)", col(c));
-    let r = |c: &str| format!("GREATEST(COALESCE({}, 0), 0)", res(c));
+/// One part of a report row's XP: "game" (100), "win" (50), "grade" (0..100), "stats" (0..100).
+fn game_xp_part(part: &str) -> String {
+    let n = |c: &str| format!("GREATEST(COALESCE({c}, 0), 0)");
     match part {
         "game" => "100".into(),
-        "win" => format!("CASE WHEN (CASE WHEN post = 0 THEN {} ELSE {} END) > 0 THEN 50 ELSE 0 END", r("gwin"), r("swin")),
+        "win" => format!("CASE WHEN (CASE WHEN post = 0 THEN {} ELSE {} END) > 0 THEN 50 ELSE 0 END", n("gwin"), n("swin")),
         "grade" => format!("LEAST(CASE WHEN post = 0 THEN {} ELSE {} END, 100)", n("govr"), n("sovr")),
-        "stats" => format!("CASE WHEN post = 0 THEN LEAST({} + 25 * {}, 100) ELSE LEAST(15 * {} + 10 * {} + 2 * {}, 100) END",
+        _ => format!("CASE WHEN post = 0 THEN LEAST({} + 25 * {}, 100) ELSE LEAST(15 * {} + 10 * {} + 2 * {}, 100) END",
             n("gsav"), n("gso"), n("sgls"), n("sass"), n("shit")),
-        _ => "game_id".into(),
     }
 }
+
+/// The report columns a stat reads.
+fn stat_columns(kind: Kind) -> Vec<&'static str> {
+    match kind {
+        Kind::Games => vec![],
+        Kind::Sum(c) | Kind::Last10(c, _) => vec![c],
+        Kind::SkaterLoss | Kind::SkaterOvertimeLoss => vec!["swin"],
+        Kind::GoalieLoss => vec!["gwin", "got"],
+        Kind::Xp | Kind::LastXp(_) => vec!["swin", "gwin", "sovr", "govr", "gsav", "gso", "sgls", "sass", "shit"],
+    }
+}
+
+/// `at_position` of the position asked for ($2).
+const AT_ASKED: &str = "CASE $2::int WHEN 10 THEN TRUE WHEN 9 THEN post <> 0 ELSE $2::int IN (0, 1, 3, 4, 5) AND post = $2::int END";
 
 fn at_position(pos: i64) -> String {
     match pos {
@@ -408,8 +422,8 @@ async fn count(srv: &Server, user: i64, pos: i64, g: &Group) -> Result<Vec<i64>,
     // Forfeits (forfeit_vote.rs): the table is made at the first one.
     let forfeits = !db.columns("forfeit_players").await.map_err(d)?.is_empty();
     let since = level_since(&srv.cfg.eashl_level_since);
-    let sql = count_sql(&columns, &db_games_columns(db, g).await.map_err(d)?, pos, g, forfeits, &since);
-    let rows = db.rows(&sql, &[&user.to_string()]).await.map_err(d)?;
+    let sql = count_sql(&columns, &db_games_columns(db, g).await.map_err(d)?, g, forfeits, &since);
+    let rows = db.rows(&sql, &[&user.to_string(), &pos.to_string()]).await.map_err(d)?;
     if let Some(r) = rows.first() {
         for (i, s) in g.stats.iter().enumerate() {
             v[s.0] = r.get(i);
@@ -466,7 +480,7 @@ pub async fn board_players(srv: &Server, goalies: bool) -> Result<Vec<BoardPlaye
     let forfeits = !db.columns("forfeit_players").await.map_err(d)?.is_empty();
     let games = db.columns("games").await.map_err(d)?;
     let since = level_since(&srv.cfg.eashl_level_since);
-    let of = |g: &Group, pos: i64| count_sql(&columns, &games, pos, g, forfeits, &since).replace("$1::numeric", "u.user_id");
+    let of = |g: &Group, pos: i64| count_sql(&columns, &games, g, forfeits, &since).replace("$1::numeric", "u.user_id").replace("$2::int", &pos.to_string());
     let (one, xp) = (of(&g, pos), of(&xp, ALL_POSITIONS));
     let sql = format!("SELECT CAST(u.user_id AS BIGINT), COALESCE(k.name, m.name, u.user_id::text), COALESCE(c.name, ''), x.*, l.xp \
         FROM (SELECT DISTINCT user_id FROM reports_otp WHERE {} AND game_id IN (SELECT game_id FROM eashl_games)) u \
@@ -487,8 +501,11 @@ async fn db_games_columns(db: &Db, g: &Group) -> Result<HashSet<String>, crate::
     if g.ranked.is_some() || g.team_play { db.columns("games").await } else { Ok(HashSet::new()) }
 }
 
-/// The one query of a group's stats for one player ($1) at one position.
-fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, pos: i64, g: &Group, forfeits: bool, since: &str) -> String {
+/// The one query of a group's stats for one player ($1) at one position ($2). `mine` is the player's
+/// games that count, at every position, with the columns the group reads; every stat is counted from
+/// it. Never repeat its conditions in a stat: with 40 stats that took about 1.3 MB for each text
+/// on each connection, and PostgreSQL ran out of memory (2026-12-23).
+fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forfeits: bool, since: &str) -> String {
     let col = |c: &str| if columns.contains(c) { c.to_string() } else { "0".into() };
     // A forfeited game (forfeit_vote.rs) ended early, so its reports say nothing true about who won:
     // a player in forfeit_players won or lost by the vote, a skater's win in swin, a goalie's in gwin,
@@ -535,40 +552,48 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, pos: i64, g: &G
     let played = format!("{eashl}post IS NOT NULL{finished} AND game_id IN \
         (SELECT game_id FROM reports_otp WHERE post IS NOT NULL AND {result}){rank_filter}");
     // A pro who came in during the match (a mid-match join) keeps a win but never takes a loss.
-    let sub = format!(" AND NOT {}", crate::state::midmatch_results::substitute_row());
+    let substitute = crate::state::midmatch_results::substitute_row();
     // Matches won because every opponent left (state/walkover.rs), but for one its reports count after all.
-    let unreported = format!("eashl_walkovers w WHERE w.user_id = $1::numeric \
-        AND w.game_id NOT IN (SELECT game_id FROM reports_otp WHERE user_id = $1::numeric AND {played})");
-    let walkovers = format!("{unreported} AND w.created_at >= TIMESTAMP '{since}'");
     // Each is a game and a win, a skater's or a goalie's.
-    let walkover_wins = |only: &str| format!("(SELECT COUNT(*) FROM {unreported} AND {eashl}post IS NOT NULL{only} AND {}{rank_filter})", at_position(pos));
+    let walkover_wins = |only: &str| format!("(SELECT COUNT(*) FROM unreported WHERE {eashl}post IS NOT NULL{only} AND {AT_ASKED}{rank_filter})");
     let select: Vec<String> = g.stats.iter().map(|s| {
         let x = match s.2 {
             Kind::Games => format!("COUNT(*) + {}", walkover_wins("")),
-            Kind::Sum("swin") => format!("COALESCE(SUM({}), 0) + {}", res("swin"), walkover_wins(" AND post <> 0")),
-            Kind::Sum("gwin") => format!("COALESCE(SUM({}), 0) + {}", res("gwin"), walkover_wins(" AND post = 0")),
-            Kind::Sum(c) => format!("COALESCE(SUM({}), 0)", res(c)),
-            Kind::SkaterLoss => format!("COUNT(*) FILTER (WHERE post <> 0 AND COALESCE({}, 0) = 0{sub})", res("swin")),
+            Kind::Sum("swin") => format!("COALESCE(SUM(swin), 0) + {}", walkover_wins(" AND post <> 0")),
+            Kind::Sum("gwin") => format!("COALESCE(SUM(gwin), 0) + {}", walkover_wins(" AND post = 0")),
+            Kind::Sum(c) => format!("COALESCE(SUM({c}), 0)"),
+            Kind::SkaterLoss => "COUNT(*) FILTER (WHERE post <> 0 AND COALESCE(swin, 0) = 0 AND NOT substitute)".into(),
             Kind::SkaterOvertimeLoss => {
                 let overtime = if games.contains("ovrt") && games.contains("shoo") {
                     "game_id IN (SELECT game_id FROM games WHERE ovrt > 0 OR shoo > 0)"
                 } else {
                     "FALSE"
                 };
-                format!("COUNT(*) FILTER (WHERE post <> 0 AND COALESCE({}, 0) = 0 AND {overtime}{sub})", res("swin"))
+                format!("COUNT(*) FILTER (WHERE post <> 0 AND COALESCE(swin, 0) = 0 AND {overtime} AND NOT substitute)")
             }
-            Kind::GoalieLoss => format!("COUNT(*) FILTER (WHERE post = 0 AND COALESCE({}, 0) = 0 AND COALESCE({}, 0) = 0{sub})", res("gwin"), res("got")),
+            Kind::GoalieLoss => "COUNT(*) FILTER (WHERE post = 0 AND COALESCE(gwin, 0) = 0 AND COALESCE(got, 0) = 0 AND NOT substitute)".into(),
             Kind::Xp => format!("COALESCE(SUM({}) FILTER (WHERE created_at >= TIMESTAMP '{since}'), 0) \
-                + COALESCE((SELECT SUM(w.xp_game + w.xp_win) FROM {walkovers}), 0)", game_xp(&col, &res)),
-            Kind::LastXp(part) => format!("COALESCE((SELECT x FROM (SELECT {} AS x, created_at, game_id FROM reports_otp \
-                WHERE user_id = $1::numeric AND {played} AND {} AND created_at >= TIMESTAMP '{since}' \
-                UNION ALL SELECT {}, w.created_at, w.game_id FROM {walkovers}) l ORDER BY created_at DESC, game_id DESC LIMIT 1), 0)",
-                game_xp_part(&col, &res, part), at_position(pos),
-                match part { "id" => "w.game_id", "game" => "w.xp_game", "win" => "w.xp_win", _ => "0" }),
-            Kind::Last10(c, p) => format!("COALESCE(ROUND((SELECT AVG({c}) FROM (SELECT {c} FROM reports_otp WHERE user_id = $1::numeric AND {played} AND {} \
-                ORDER BY created_at DESC LIMIT 10) w)), 0)", at_position(p), c = col(c)),
+                + COALESCE((SELECT SUM(xp_game + xp_win) FROM unreported WHERE created_at >= TIMESTAMP '{since}'), 0)", game_xp()),
+            Kind::LastXp(part) => format!("COALESCE((SELECT {part}_xp FROM latest), 0)"),
+            Kind::Last10(c, p) => format!("COALESCE(ROUND((SELECT AVG({c}) FROM (SELECT {c} FROM mine WHERE {} AND COALESCE({c}, 0) BETWEEN 0 AND 100 \
+                ORDER BY created_at DESC LIMIT 10) w)), 0)", at_position(p)),
         };
         format!("CAST({x} AS BIGINT)")
     }).collect();
-    format!("SELECT {} FROM reports_otp WHERE user_id = $1::numeric AND {played} AND {}", select.join(", "), at_position(pos))
+    let read: BTreeSet<&str> = g.stats.iter().flat_map(|s| stat_columns(s.2)).collect();
+    let read: String = read.iter().map(|c| format!(", {} AS {c}", res(c))).collect();
+    // The latest game that gave XP, a walkover's too.
+    let latest = if g.stats.iter().any(|s| matches!(s.2, Kind::LastXp(_))) {
+        format!(", latest AS (SELECT * FROM (\
+            SELECT game_id AS id_xp, {} AS game_xp, {} AS win_xp, {} AS grade_xp, {} AS stats_xp, created_at FROM mine WHERE {AT_ASKED} \
+            UNION ALL SELECT game_id, xp_game, xp_win, 0, 0, created_at FROM unreported) l \
+            WHERE created_at >= TIMESTAMP '{since}' ORDER BY created_at DESC, id_xp DESC LIMIT 1)",
+            game_xp_part("game"), game_xp_part("win"), game_xp_part("grade"), game_xp_part("stats"))
+    } else {
+        String::new()
+    };
+    format!("WITH mine AS MATERIALIZED (SELECT game_id, created_at, post, {substitute} AS substitute{read} \
+        FROM reports_otp WHERE user_id = $1::numeric AND {played}), \
+        unreported AS (SELECT * FROM eashl_walkovers WHERE user_id = $1::numeric AND game_id NOT IN (SELECT game_id FROM mine)){latest} \
+        SELECT {} FROM mine WHERE {AT_ASKED} LIMIT 1", select.join(", "))
 }

@@ -1,6 +1,7 @@
 // The F1 menu's Lobbies page: every game going on or being set up (the launcher's Lobbies list,
 // GET /api/lobbies), with Join where this player may join it now, or why not. A match in progress
-// is joined at a free position from the next faceoff (documentation/online/mid-match-join.md).
+// is joined at a free position from the next faceoff (documentation/online/mid-match-join.md), and
+// can be watched (Spectate) whatever its mode, full or not.
 #include "shared/renderer/core/nhl_overlay.h"
 
 #include <imgui.h>
@@ -69,6 +70,7 @@ void DrawGame(const nhl::account::LiveGame& g, const std::string& me) {
     state = "Setting up";
   }
   state += "  (" + std::to_string(g.players.size()) + (g.capacity > 0 ? "/" + std::to_string(g.capacity) : "") + ")";
+  if (g.watchers > 0) state += "  " + std::to_string(g.watchers) + " watching";
   ImGui::TextUnformatted(state.c_str());
 
   std::string who;
@@ -78,13 +80,15 @@ void DrawGame(const nhl::account::LiveGame& g, const std::string& me) {
   const bool mine = std::any_of(g.players.begin(), g.players.end(), [&](const std::string& p) { return SameName(p, me); });
   if (mine) {
     rinkside::Note("You're in this game.");
-  } else if (!g.joinable) {
-    ImGui::PushStyleColor(ImGuiCol_Text, pal.ink3);
-    ImGui::TextWrapped("Can't join: %s", g.why.empty() ? "not open right now" : g.why.c_str());
-    ImGui::PopStyleColor();
   } else {
+    if (!g.joinable) {
+      ImGui::PushStyleColor(ImGuiCol_Text, pal.ink3);
+      ImGui::TextWrapped("%s: %s", g.watchable ? "Spectate only" : "Can't join", g.why.empty() ? "not open right now" : g.why.c_str());
+      ImGui::PopStyleColor();
+    }
     Choice& c = g_choices[g.id];
-    if (g.in_progress) {
+    const bool offered = g.joinable || g.watchable;
+    if (g.joinable && g.in_progress) {
       // "Any position" first, then the open ones; the chooser opens in the match for "Any".
       std::vector<const char*> items{"Any position"};
       for (const std::string& s : g.open) items.push_back(SeatLabel(s));
@@ -95,15 +99,20 @@ void DrawGame(const nhl::account::LiveGame& g, const std::string& me) {
       c.seat = seat > 0 ? g.open[size_t(seat - 1)] : "";
       ImGui::SameLine();
     }
-    if (g.access == "password") {
+    if (offered && g.access == "password") {
       ImGui::SetNextItemWidth(rinkside::Px(190));
       ImGui::InputTextWithHint("##password", "Lobby password", c.password, sizeof(c.password), ImGuiInputTextFlags_Password);
       ImGui::SameLine();
     }
     const bool ready = g.access != "password" || c.password[0];
     const char* label = g.in_progress ? "Join match" : "Join lobby";
-    if (rinkside::Button(label, rinkside::Kind::Solid, ImVec2(0, ImGui::GetFrameHeight()), ready)) {
+    const ImVec2 size(0, ImGui::GetFrameHeight());
+    if (g.joinable && rinkside::Button(label, rinkside::Kind::Solid, size, ready)) {
       nhl::account::JoinLiveGame(g.id, g.in_progress ? c.seat : "", c.password);
+    }
+    if (g.watchable) {
+      if (g.joinable) ImGui::SameLine();
+      if (rinkside::Button("Spectate", rinkside::Kind::Line, size, ready)) nhl::account::WatchLiveGame(g.id, c.password);
     }
   }
   ImGui::Dummy(ImVec2(0, rinkside::Px(6)));
@@ -124,8 +133,9 @@ void NhlEnhancementsDialog::DrawLobbiesTab() {
     nhl::account::RefreshLiveGames();
     lobbies_polled_at_ = ImGui::GetTime();
   }
-  rinkside::Note("Join a lobby being set up, or take a free position in a Club Rules match in progress "
-                 "from its next faceoff. A private game needs its lobby's password; a friends' game "
+  rinkside::Note("Join a lobby being set up, or take a free position in a Team Play match being played: you "
+                 "play from its next faceoff. Or spectate a match: where a position is free, you can drop in "
+                 "while you watch. A private game needs its lobby's password; a friends' game "
                  "needs a friend in it.");
   if (const std::string status = nhl::account::JoinStatus(); !status.empty()) {
     ImGui::Dummy(ImVec2(0, rinkside::Px(4)));

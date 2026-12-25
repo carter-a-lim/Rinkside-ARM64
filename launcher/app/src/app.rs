@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -123,6 +123,28 @@ fn install_roster_saves(saves: &Path, info: &mods::ModInfo) -> Result<String, St
     Ok(roster_save_note(&names.join("\", \"")))
 }
 
+/// The status line for the roster and picture downloads running (they can run side by side).
+fn pack_downloads(rosters: Option<&packs::Progress>, pictures: Option<&packs::Progress>) -> String {
+    let left = |p: &&packs::Progress| p.done() < p.total();
+    let (what, done, total) = match (rosters.filter(left), pictures.filter(left)) {
+        (Some(r), Some(p)) => ("rosters and photos", r.done() + p.done(), r.total() + p.total()),
+        (Some(r), None) => ("rosters", r.done(), r.total()),
+        (None, Some(p)) => ("photos and logos", p.done(), p.total()),
+        (None, None) => return String::new(),
+    };
+    // The percentage stays last: app.js takes it from the end, for windows too small for the rest.
+    format!("Downloading {what} ({} of {})... {}%", bytes_text(done), bytes_text(total), done * 100 / total)
+}
+
+/// "512 MB" or "1.2 GB".
+fn bytes_text(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else {
+        format!("{} MB", bytes / 1_000_000)
+    }
+}
+
 fn roster_save_note(name: &str) -> String {
     format!("Roster \"{name}\" is in your saves - load it in the game from your saved rosters")
 }
@@ -179,8 +201,8 @@ pub struct App {
     /// A roster or picture choice waiting for the downloads or the game to finish.
     packs_changed: bool,
     art: Job<Result<(), String>>,
-    art_done: Arc<AtomicI32>,
-    art_total: Arc<AtomicI32>,
+    art_progress: Arc<packs::Progress>,
+    roster_progress: Arc<packs::Progress>,
     /// Adding or removing a mod in the library: what to tell the player, or what went wrong.
     mods_job: Job<Result<String, String>>,
     /// The Music page's work: reading the songs, converting, playing, writing.
@@ -217,6 +239,7 @@ pub struct App {
     friend_action: Job<HttpResult>,
     /// Join on the Lobbies page (POST /api/join): the game takes it, started first if need be.
     join_action: Job<HttpResult>,
+    join_watches: bool, // join_action is a Spectate
     friends_body: Value,
     friends_for: String,
     friends_at: Option<Instant>,
@@ -349,8 +372,8 @@ impl App {
             roster: Job::default(),
             packs_changed: false,
             art: Job::default(),
-            art_done: Arc::default(),
-            art_total: Arc::default(),
+            art_progress: Arc::default(),
+            roster_progress: Arc::default(),
             mods_job: Job::default(),
             music_job: Job::default(),
             music_targets: Vec::new(),
@@ -376,6 +399,7 @@ impl App {
             friends: Job::default(),
             friend_action: Job::default(),
             join_action: Job::default(),
+            join_watches: false,
             friends_body: Value::Null,
             friends_for: String::new(),
             friends_at: None,
@@ -778,19 +802,18 @@ impl App {
             return;
         }
         let (server, install, options) = (self.cfg.server.clone(), self.install_path(), self.cfg.art_options());
-        let (done, total) = (Arc::clone(&self.art_done), Arc::clone(&self.art_total));
-        done.store(0, Ordering::Relaxed);
-        total.store(0, Ordering::Relaxed);
+        let progress = Arc::clone(&self.art_progress);
+        progress.start(0);
         self.art.run(move || {
             mods::remove_mods(&install);
-            packs::sync_art_packs(&server, &install, &options, &done, &total)
+            packs::sync_art_packs(&server, &install, &options, &progress)
         });
     }
 
     fn finish_art_sync(&mut self) {
         match self.art.take() {
             Some(Err(e)) => self.toast(format!("Photos and logos not updated: {e}")),
-            Some(Ok(())) if self.art_total.load(Ordering::Relaxed) > 0 => self.toast("Player photos and team logos are up to date"),
+            Some(Ok(())) if self.art_progress.total() > 0 => self.toast("Player photos and team logos are up to date"),
             _ => {}
         }
     }
@@ -802,9 +825,11 @@ impl App {
             return;
         }
         let (server, install) = (self.cfg.server.clone(), self.install_path());
+        let progress = Arc::clone(&self.roster_progress);
+        progress.start(0);
         self.roster.run(move || {
             mods::remove_mods(&install);
-            packs::sync_roster_pack(&server, &install)
+            packs::sync_roster_pack(&server, &install, &progress)
         });
     }
 
@@ -867,7 +892,7 @@ impl App {
     /// The picture packs' files (thousands) are removed on the art job's
     /// thread: on this one the window froze until they were gone.
     fn remove_art_packs(&mut self, install: PathBuf) {
-        self.art_total.store(0, Ordering::Relaxed);
+        self.art_progress.start(0);
         self.art.run(move || {
             mods::remove_mods(&install);
             packs::remove_art_packs(&install);
@@ -1120,13 +1145,19 @@ impl App {
     }
 
     /// Finds vgmstream (the launcher's tools folder, the PATH, the downloaded one) or downloads it.
-    fn vgmstream_finder(&self) -> impl Fn() -> Result<PathBuf, String> + Send + 'static {
+    fn vgmstream_finder(&self) -> impl Fn(bool) -> Result<PathBuf, String> + Send + 'static {
         let (bundled, tools) = (self.exe_dir.join("tools"), self.music_tools());
-        move || {
+        move |allow_download| {
             music::find_vgmstream(&bundled)
                 .or_else(|| music::find_vgmstream(&tools))
                 .map(Ok)
-                .unwrap_or_else(|| music::fetch_vgmstream(&tools))
+                .unwrap_or_else(|| {
+                    if allow_download {
+                        music::fetch_vgmstream(&tools)
+                    } else {
+                        Err("no local decoder for volume matching".into())
+                    }
+                })
         }
     }
 
@@ -1159,13 +1190,17 @@ impl App {
     }
 
     fn read_music(&mut self) {
-        if self.cfg.install_dir.is_empty() || self.music_job.busy() {
+        if self.cfg.install_dir.is_empty() || self.busy_with_game_files() {
             return;
         }
         self.music_read = true;
+        let running = self.game_running();
         let (install, under) = (self.install_path(), self.enabled_mod_ids());
         self.music_job.run(move || {
-            // RinkSide's music under the player's: mods out of _mods (back on at Play).
+            // Never pull the active bank out from under a running game.
+            if running {
+                return music::list_slots(&install).map(MusicDone::Slots);
+            }
             mods::remove_mods(&install);
             if let Err(e) = music::set_music_under(&install, &under) {
                 launcher_log::line(format!("music: couldn't build My music on the mods' music: {e}"));
@@ -1188,11 +1223,9 @@ impl App {
             .unwrap_or_default();
         self.view.music_status = "Getting the song ready to play...".into();
         self.music_job.run(move || {
-            let vgm = vgm()?;
             let sps = out.with_extension("sps");
-            mods::remove_mods(&install);
             music::extract_slot(&install, index, disc, &sps)?;
-            music::decode(&vgm, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1201,18 +1234,10 @@ impl App {
     /// Reads the picked song (a .wav, or a converted .sps) to trim and play, and how
     /// loud the song it replaces is, to match it.
     fn stage_song(&mut self, file: PathBuf) {
-        if self.music_targets.is_empty() || self.music_job.busy() {
+        if self.music_targets.is_empty() || !self.music_can_change() {
             return;
         }
         let is_wav = file.extension().map(|e| e.eq_ignore_ascii_case("wav")).unwrap_or(false);
-        if is_wav && self.find_sx().is_none() {
-            self.toast(if cfg!(windows) {
-                "EA's Sound eXchange is missing from the launcher's tools\\sx folder"
-            } else {
-                "Converting .wav songs needs Windows for now; pick an already converted .sps"
-            });
-            return;
-        }
         self.drop_staged();
         let name = file
             .file_stem()
@@ -1232,7 +1257,7 @@ impl App {
             } else {
                 let copy = dir.join(format!("source-{n}.sps"));
                 std::fs::copy(&file, &copy).map_err(|e| format!("can't read {}: {e}", file.display()))?;
-                music::decode(&vgm()?, &copy, &src)?;
+                music::decode(|| vgm(true), &copy, &src)?;
                 sps = Some(copy);
             }
             let loud = music::measure_wav(&src)?;
@@ -1242,8 +1267,8 @@ impl App {
                 let old_wav = dir.join(format!("old-{n}.wav"));
                 mods::remove_mods(&install);
                 music::extract_slot(&install, slots[0], false, &old).ok()?;
-                music::decode(&vgm().ok()?, &old, &old_wav).ok()?;
-                let l = music::measure_wav(&old_wav).ok();
+                // An optional comparison should never hold up a WAV import for a download.
+                let l = music::decode(|| vgm(false), &old, &old_wav).and_then(|_| music::measure_wav(&old_wav)).ok();
                 let _ = std::fs::remove_file(&old);
                 let _ = std::fs::remove_file(&old_wav);
                 l
@@ -1264,17 +1289,20 @@ impl App {
     }
 
     /// The staged song, trimmed and turned up or down, as a game stream (.sps bytes).
-    /// Runs in a job: sx is None where songs can't be converted.
+    /// Sound eXchange is optional. Without it, use the game's streamed PCM format.
     fn render_staged(st: &StagedSong, edit: SongEdit, seconds: f64, sx: Option<&Path>, work: &Path) -> Result<Vec<u8>, String> {
         if let (Some(sps), true) = (&st.sps, edit.unchanged(seconds)) {
             return std::fs::read(sps).map_err(|e| e.to_string());
         }
-        let Some(sx) = sx else {
-            return Err("trimming or changing the volume needs Windows (EA's Sound eXchange) for now".into());
-        };
         let wav = work.with_extension("edit.wav");
         music::edit_wav(&st.src, &wav, edit.start, edit.end, edit.gain)?;
-        let r = music::encode_wav(sx, &wav, &work.with_extension("sx"));
+        let r = match sx {
+            Some(sx) => music::encode_wav(sx, &wav, &work.with_extension("sx")).or_else(|e| {
+                launcher_log::line(format!("music: {e}. Using uncompressed PCM instead."));
+                music::encode_pcm_sps(&wav)
+            }),
+            None => music::encode_pcm_sps(&wav),
+        };
         let _ = std::fs::remove_file(&wav);
         r
     }
@@ -1289,15 +1317,15 @@ impl App {
         self.view.music_status = "Getting it ready to play...".into();
         self.music_job.run(move || {
             let label = format!("{} (as it will sound in the game)", st.name);
-            if sx.is_none() && !edit.unchanged(seconds) {
-                // No converter here: the trimmed .wav, which sounds nearly the same.
+            if sx.is_none() {
+                // The PCM encoder stores these samples losslessly.
                 music::edit_wav(&st.src, &out, edit.start, edit.end, edit.gain)?;
-                return Ok(MusicDone::Preview(out, format!("{} (trimmed)", st.name)));
+                return Ok(MusicDone::Preview(out, label));
             }
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &out.with_extension("work"))?;
             let sps = out.with_extension("sps");
             std::fs::write(&sps, data).map_err(|e| e.to_string())?;
-            music::decode(&vgm()?, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1314,7 +1342,7 @@ impl App {
         self.view.music_status = "Writing the game's music...".into();
         self.music_job.run(move || {
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &work.with_extension("work"))?;
-            let song = music::NewSong { data, title: title.trim().to_string(), artist: artist.trim().to_string() };
+            let song = music::NewSong { data: data.into(), title: title.trim().to_string(), artist: artist.trim().to_string() };
             let shown = if song.title.is_empty() { st.name.clone() } else { song.title.clone() };
             let changes: BTreeMap<usize, music::Replacement> = st.slots.iter().map(|&i| (i, Some(song.clone()))).collect();
             mods::remove_mods(&install);
@@ -1375,7 +1403,6 @@ impl App {
                         Some(_) => "Your song is about as loud as the song it replaces".into(),
                         None => String::new(),
                     },
-                    can_edit: self.find_sx().is_some(),
                 };
                 self.music_staged = Some(st);
             }
@@ -1555,9 +1582,9 @@ impl App {
         // Online is only for the newest release (everyone in a game runs the same build).
         let version = updater::release_version(&self.exe_dir);
         let platform = rinkside_core::PLATFORM;
-        let (done, total) = (Arc::clone(&self.art_done), Arc::clone(&self.art_total));
-        done.store(0, Ordering::Relaxed);
-        total.store(0, Ordering::Relaxed);
+        let (pictures, rosters) = (Arc::clone(&self.art_progress), Arc::clone(&self.roster_progress));
+        pictures.start(0);
+        rosters.start(0);
         self.launch.run(move || {
             let mut prep = LaunchPrep::new();
             prep.runtime = updater::ensure_vc_runtime(&server, &install, &update_token);
@@ -1566,11 +1593,11 @@ impl App {
             // Every game starts with the server's rosters, and its pictures
             // unless turned off (only what changed is downloaded).
             if art {
-                if let Err(e) = packs::sync_art_packs(&server, &install, &options, &done, &total) {
+                if let Err(e) = packs::sync_art_packs(&server, &install, &options, &pictures) {
                     prep.art_error = e;
                 }
             }
-            match packs::sync_roster_pack(&server, &install) {
+            match packs::sync_roster_pack(&server, &install, &rosters) {
                 Ok(updated) => prep.updated = updated,
                 Err(e) => prep.result.error = e,
             }
@@ -1974,7 +2001,21 @@ impl App {
         if !password.is_empty() {
             body["password"] = json!(password);
         }
+        self.join_watches = false;
         self.join_action.run(self.api("POST", "/api/join".into(), Some(body)));
+    }
+
+    /// Spectate on the Lobbies page: as join_game, but the account's game only watches the match.
+    fn watch_game(&mut self, game: String, password: String) {
+        if self.join_action.busy() || game.is_empty() {
+            return;
+        }
+        let mut body = json!({"gameId": game});
+        if !password.is_empty() {
+            body["password"] = json!(password);
+        }
+        self.join_watches = true;
+        self.join_action.run(self.api("POST", "/api/spectate".into(), Some(body)));
     }
 
     // ----------------------------------------------------------- settings --
@@ -2285,8 +2326,7 @@ impl App {
                     .unwrap_or_default();
                 if !slots.is_empty() && self.music_can_change() {
                     self.music_targets = slots;
-                    let exts: &[&str] = if self.find_sx().is_some() { &["wav", "sps"] } else { &["sps"] };
-                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", exts);
+                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", &["wav", "sps"]);
                 }
             }
             "music_listen" | "music_put_in" => {
@@ -2355,6 +2395,7 @@ impl App {
             "remove_friend" => self.friend_action("DELETE", text("name")),
             "add_friend" => self.friend_action("POST", text("name").trim().to_string()),
             "join_game" => self.join_game(text("game"), text("seat"), text("password")),
+            "watch_game" => self.watch_game(text("game"), text("password")),
             "refresh_friends" => self.friends_at = None,
 
             "set_graphic" => self.set_graphic(&text("key"), int("index")),
@@ -2599,7 +2640,6 @@ impl App {
             self.read_music();
         }
         self.view.music_busy = self.music_job.busy();
-        self.view.music_wav_ok = self.find_sx().is_some();
         self.view.mods_busy = self.mods_job.busy();
         self.view.mods = self.mods_view();
         self.view.rosters_busy = self.roster.busy() || self.art.busy();
@@ -2737,9 +2777,13 @@ impl App {
                     self.toast(r.error);
                 }
             } else if self.game_running() {
-                self.toast("Your game is joining it");
+                self.toast(if self.join_watches { "Your game is opening the match" } else { "Your game is joining it" });
             } else {
-                self.toast("Starting the game: it joins once it's online");
+                self.toast(if self.join_watches {
+                    "Starting the game: you'll watch once it's online"
+                } else {
+                    "Starting the game: it joins once it's online"
+                });
                 self.start_game(true);
             }
         }
@@ -2800,14 +2844,12 @@ impl App {
             } else {
                 "Moving the game...".into()
             }
-        } else if (self.art.busy() || self.launch.busy()) && self.art_total.load(Ordering::Relaxed) > 0 {
-            format!(
-                "Downloading player photos and team logos... {} of {}",
-                self.art_done.load(Ordering::Relaxed),
-                self.art_total.load(Ordering::Relaxed)
-            )
         } else {
-            String::new()
+            let launching = self.launch.busy();
+            pack_downloads(
+                (self.roster.busy() || launching).then_some(&*self.roster_progress),
+                (self.art.busy() || launching).then_some(&*self.art_progress),
+            )
         };
         self.view.toast = if self.toast_at.elapsed() < TOAST_FOR { self.toast.clone() } else { String::new() };
         if std::env::var_os("NHLLAUNCHER_DEMO").is_some() {
@@ -3443,7 +3485,6 @@ fn demo(v: &mut View) {
             seconds: 215.4,
             suggest_gain: 4.5,
             loudness_note: "Your song is 5 dB quieter than the song it replaces".into(),
-            can_edit: true,
         };
         v.music_preview_label = "Heroes (not in the game yet)".into();
     }

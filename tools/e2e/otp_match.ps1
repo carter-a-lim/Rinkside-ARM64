@@ -269,7 +269,7 @@ $gated = -not ($Versus -or $ClassicMenu)
 # Versus walks the same gated menus to its room: fixed presses lost one on the main menu and
 # landed on Online Versus's quick match (run custom-debug-2026-11-27\relay-versus).
 $gatedMenu = -not $ClassicMenu
-$fullMenu = $gatedMenu -and ($FullScreenMenu -or $SessionGrid -or $PointerMenu -or $CustomLobby)
+$fullMenu = $gatedMenu -and ($FullScreenMenu -or $SessionGrid -or $PointerMenu -or $CustomLobby -or $FormatSwitch)
 if ($Churn) { $WatchAt = 0 }
 $watch = $WatchAt -ge 0
 $copyList = if ($Churn) { 1..$Copies } elseif ($watch -and ($SecondJoiner -or $RejoinAfterQuit)) { 1, 2, 3, 4 } elseif ($watch -or $JoinerInvite -or $SessionGrid -or $RoomCount) { 1, 2, 3 } else { 1, 2 }
@@ -455,15 +455,16 @@ function P3ToMenu {
     $script:p3MenuAt = $clock.Elapsed.TotalSeconds
 }
 # POST /api/join as the launcher's or the F1 menu's Join does: "ok <status>" or "refused <body>".
-function JoinAs([string]$name, [string]$game, [string]$seat, [string]$password = $JoinPassword) {
+function JoinAs([string]$name, [string]$game, [string]$seat, [string]$password = $JoinPassword, [switch]$Watch) {
     $api = "http://127.0.0.1:8470/api"
     try { Invoke-RestMethod "$api/register" -Method Post -ContentType "application/json" -TimeoutSec 10 -Body (@{ username = $name; password = "online-test" } | ConvertTo-Json) | Out-Null } catch { }
     $token = (Invoke-RestMethod "$api/login" -Method Post -ContentType "application/json" -TimeoutSec 10 `
         -Body (@{ username = $name; password = "online-test" } | ConvertTo-Json)).token
     $body = @{ gameId = $game; seat = $(if ($seat -eq "any") { "" } else { $seat }) }
+    if ($Watch) { $body.Remove("seat") }
     if ($password) { $body.password = $password }
     try {
-        $answer = Invoke-RestMethod "$api/join" -Method Post -ContentType "application/json" -TimeoutSec 15 `
+        $answer = Invoke-RestMethod "$api/$(if ($Watch) { "spectate" } else { "join" })" -Method Post -ContentType "application/json" -TimeoutSec 15 `
             -Headers @{ Authorization = "Bearer $token" } -Body ($body | ConvertTo-Json)
         return "ok $($answer.status)"
     } catch {
@@ -1811,15 +1812,25 @@ try {
             Verdict "every copy played with the same team data" ($data.Count -ge 6 -and @($data | Sort-Object -Unique).Count -eq 2) (@($data | Sort-Object -Unique) -join ' / ')
             # The files a match loads name its arena, ice, jerseys, logos and gear: a joiner sees what the players see. The fans' clothes are each copy's own draw.
             $files = @{}
-            foreach ($log in $logs) {
-                $files[$log.Name] = @(Select-String -Path $log -Pattern "asset-open\] (rendering\\\S+)" | ForEach-Object { $_.Matches[0].Groups[1].Value } |
+            # A long match's log is in several files (nhllegacy_p1.1.log, ...): one list a copy.
+            foreach ($copy in @($logs | Group-Object { $_.Name -replace "\..*" })) {
+                $files[$copy.Name] = @(Select-String -Path $copy.Group.FullName -Pattern "asset-open\] (rendering\\\S+)" | ForEach-Object { $_.Matches[0].Groups[1].Value } |
                                       Where-Object { $_ -match "logo|jersey|arena|rink|ice|uniform" -and $_ -notmatch "\\crowd\\" } | Sort-Object -Unique)
             }
-            $other = @(); $mine = $files["nhllegacy_p1.log"]
+            $other = @(); $mine = $files["nhllegacy_p1"]
             foreach ($name in $files.Keys) { if ($files[$name].Count) { $other += @(Compare-Object $mine $files[$name] | ForEach-Object { "$name $($_.SideIndicator) $($_.InputObject)" }) } }
             Verdict "every copy loaded the same jerseys, logos and arena" ($mine.Count -ge 50 -and $other.Count -eq 0) "$($mine.Count) files; $(($other | Select-Object -First 4) -join ', ')"
             $taken = @($logs | Select-String -Pattern "team \d entry \d had owner")
             Verdict "nobody was given a position a human was playing" ($taken.Count -eq 0) "$($taken.Count) line(s)"
+            # The match runs on each human's control settings (midjoin_controls.cpp): a joiner's are his own on every copy.
+            $plays = @{}
+            foreach ($log in $logs) {
+                foreach ($m in Select-String -Path $log -Pattern "\[controls\] (\S+) plays with (\d+)") { $plays[$m.Matches[0].Groups[1].Value] = @($plays[$m.Matches[0].Groups[1].Value]) + $m.Matches[0].Groups[2].Value | Where-Object { $_ } | Sort-Object -Unique }
+            }
+            $mixed = @($plays.Keys | Where-Object { @($plays[$_]).Count -ne 1 })
+            Verdict "every copy played each joiner with the same control settings" ($mixed.Count -eq 0) (($plays.Keys | Sort-Object | ForEach-Object { "$_ $($plays[$_] -join '/')" }) -join ', ')
+            $changed = @($logs | Select-String -Pattern "\[controls\] the saved settings changed")
+            Verdict "nobody's saved control settings changed" ($changed.Count -eq 0) "$($changed.Count) change(s)"
             $tags = @{}
             foreach ($log in $logs) {
                 foreach ($m in Select-String -Path $log -Pattern "indicator label for gamertag (Player\d+)") { $tags["$($log.BaseName)"] = @($tags["$($log.BaseName)"]) + $m.Matches[0].Groups[1].Value | Where-Object { $_ } | Sort-Object -Unique }
@@ -1932,6 +1943,8 @@ try {
         $watching = LogMatch (Join-Path $repo "out\online-test\blaze\blaze.log") "Player3: spectating game \d+"
         $plays = LogMatch (Join-Path $repo "out\online-test\blaze\blaze.log") "Observer \[?@Player3.* plays in slot (\d+)"
         Verdict "Watch only watched (Player3 spectated, took no position)" ([bool]$watching -and -not $plays) $(if ($plays) { "played in slot $($plays.Groups[1].Value)" })
+        # Spectating at the server is not enough: a copy stuck on the loading screen passed (run vs0).
+        Verdict "Player3 saw the match (level with it, past the loading screen)" ((LogFrom 3 0) -match "\[observer\] caught up")
     } elseif ($watch -and ($JoinSeat -or $JoinFromLobby -or $JoinerMenu -or $Env -match "RINKSIDE_TEST_SEAT=Player3")) {
         $plays = LogMatch (Join-Path $repo "out\online-test\blaze\blaze.log") "Observer \[?@Player3.* plays in slot (\d+)"
         Verdict "Player3 took a position mid-match" ([bool]$plays) $(if ($plays) { "slot $($plays.Groups[1].Value)" })
@@ -2046,7 +2059,8 @@ try {
     $missed = @(Select-String -Path (Join-Path $Out "nhllegacy_p*.log") -Pattern "\[join\] no X for checkpoint" -ErrorAction SilentlyContinue)
     if ($JoinSeat) { Verdict "every joiner found its first faceoff" ($missed.Count -eq 0) $(if ($missed) { "$($missed.Count) missed; $($missed[0].Line.Substring(0, 160))" }) }
     # Two players' copies may still differ by a few ticks when they first agree, at the opening faceoff.
-    $opening = Select-String -Path (Join-Path $Out "nhllegacy_p1.log") -Pattern "captured: X (\d+) " -ErrorAction SilentlyContinue | Select-Object -First 1
+    $opening = Select-String -Path (Join-Path $Out "nhllegacy_p1*.log") -Pattern "captured: X (\d+) " -ErrorAction SilentlyContinue |
+        Sort-Object { [int]$_.Matches[0].Groups[1].Value } | Select-Object -First 1
     $random = @(Select-String -Path (Join-Path $Out "nhllegacy_p*.log") -Pattern "our random tick count" -ErrorAction SilentlyContinue |
         Where-Object { -not $opening -or $_.Line -notmatch "checkpoint X $($opening.Matches[0].Groups[1].Value):" })
     Verdict "every copy drew the same random numbers at each faceoff" ($random.Count -eq 0) $(if ($random) { $random[0].Line })

@@ -31,8 +31,14 @@ criterion. Adding one means a server change and a new screen flow, so it is left
 
 ### Movies (`online/client/spectating/spectate_ui_assets.inc`, included by `shared/frontend/branding_assets.cpp`)
 
-At launch, `PrepareAssets` → `PrepareSpectateAssets` writes the patched movies into the
-generated overlay the loose-tree device serves (as the branding patches are). Each patch
+When building the generated overlay, `PrepareAssets` calls `PrepareSpectateAssets`
+to write the patched movies. On **every** launch, including cache hits, it also
+calls `LoadSpectateStateBase` after the platform-specific cache lock handling.
+Both the Windows loose-tree device and the Mac `ResourceOverlay` need this
+in-memory template. Without it the files still open, but the game reads the
+idle state from disk and a late join can stay blank while the stream fills.
+
+Each patch
 **appends one ActionScript block** to an `Apt Data:1:7` movie and changes no existing
 code: the root frame's item list is copied to the end of the file with a new Action item
 added, and the block wraps the screen's own methods the way ActionScript 2 overrides them
@@ -47,19 +53,21 @@ ActionScript is written out in comments above each `With...` function.
   error the stock movie is served and `[spectate-ui] ... left stock: <why>` is logged.
 - `NHL_SPECTATE_UI=0` serves the stock movies.
 
-### Host link (`online/client/spectating/spectate_ui.cpp`, one call in `shared/filesystem/loose_tree_device.cpp`)
+### Host link (`online/client/spectating/spectate_ui.cpp`)
 
 The Apt side cannot call the host, and the host cannot write Apt variables. They talk
-through file opens, which the loose-tree device sees:
+through file opens. Windows uses `LooseTreeDevice` and Mac uses the read overlay
+in `shared/app/macos/main.cpp`.
 
 - **State.** The scorebug (in an online match) and the online zone (in the menus) load
-  `game/rinkside/rsstate.swf` into a fresh empty clip every second. The device hands the
+  `game/rinkside/rsstate.swf` into a fresh empty clip every second. The file system hands the
   open of `fe\ion\game\rinkside\rsstate.big` to `spectate_ui::ServeAsset`, which serves a
   movie whose one action is `_global.rsSpec = {on, catching, watchers, cam, pending,
   failed, go}` from the C9 API: `Active()`, `CatchingUp()`, `WatchersOnThisGame()`,
   `CameraPreset()`, `RemoteSpectatePending()`, `GoToMatch()`. `failed` is true once after a
   pending Watch join ends without spectating. `go` is true for a spectator that joined a
-  match in progress (Blaze's `RSGO` attribute): the online zone then calls
+  match in progress once Blaze sets `RSGO` and `midjoin::SetupChecked()` allows
+  the transition. The online zone then calls
   `NPlayerStrategy.StartGame()` once, as position lock does at kickoff, so it skips the
   lobby screens for the loading screen. Every state's movie is the same size as the file
   on disk.

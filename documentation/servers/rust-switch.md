@@ -12,6 +12,7 @@ still runs Python and C#.
 | Match server api | `matchserver.py --role api ...` (`nhl-match`) | `rinkside-match --role api ...` | every flag; `matchserver.db`, `gmconnected.db`; finds `web/` beside the binary (or `RINKSIDE_WEB_ROOT`), and `nhlng-roster-meta.xml` (GM Connected custom rosters) beside the binary |
 | Game tunnel | `matchserver.py --role tunnel ...` (`nhl-tunnel`) | `rinkside-match --role tunnel ...` | every flag; a Rust tunnel works with a Python api and the reverse |
 | Discord bot | `discordbot.py ...` (`nhl-bot`) | `rinkside-bot ...` | every flag |
+| Issue bot | `discordbot.py --issues-only ...` (`nhl-issues`) | `rinkside-bot --issues-only ...` | every flag; `issuebot.json` |
 | Blaze slots, redirector | `slots/<a\|b>/build/blazeserver` (`nhl-blaze@`, `nhl-redirector`) | `rinkside-blaze`, installed as `build/blazeserver` | `zamboni-config.yml`, `game-server-provider-config.yml`, `hut/` beside the binary, the PostgreSQL database, `ResultQueuePath` |
 | Game servers (relays) | `ZamboniDedicated` children of Blaze's provider | `rinkside-relay` beside `rinkside-blaze` | the provider config; `--managed` JSON lines |
 | Data tools | `tools/*.py` | `rinkside-data <tool>` | byte-identical output (12/12 golden); callers not switched |
@@ -24,6 +25,7 @@ still runs Python and C#.
   in the switch rig a C# slot and a Rust slot share one PostgreSQL.
 - Result queue: files left by one implementation are sent by the other (`queuecompat`, 11/11).
 - Config: the same keys and defaults; YAML block style, and flow lists and maps one level deep.
+- Issue bot state: each implementation reads on from the `issuebot.json` the other wrote (`issuebot_rig.py --then`).
 - Logs: the same layout and messages, `BlazeUtils` request lines included, so log searches keep working.
 
 ## Tested before the switch (2026-11-29, `rust-port`)
@@ -137,10 +139,11 @@ draining if it still runs); later, deploy a C# package (`build_package.ps1`) the
 (setup.sh installs it from the C# package). After the switch a Blaze release is `build_rust_package.sh`'s package:
 deploying `nhl-server.tar.gz` puts C# back in that slot.
 
-### 5. Production: match server, then the bot
+### 5. Production: match server, then the bots
 
     /opt/nhl/rust/nhl-rust on match
     /opt/nhl/rust/nhl-rust on bot
+    /opt/nhl/rust/nhl-rust on issues     # needs a rinkside-bot with --issues-only: an older one stays off (back to Python)
 
 Each writes `/etc/systemd/system/<unit>.service.d/rust.conf`: `ExecStart=` emptied, then the unit's own `ExecStart`
 with `/usr/bin/python3 /opt/nhl/match/matchserver.py` (or `discordbot.py`) replaced by `/opt/nhl/rust/rinkside-match`
@@ -150,7 +153,7 @@ the last 20 journal lines). Restarting `nhl-match` ends no match (the tunnel is 
 the same. `nhlng-roster-meta.xml` sits beside `rinkside-match`, where it reads players' roster saves (GM Connected
 custom rosters, `/api/gmc/roster`; without it an upload answers 500); custom rosters live in `gmconnected.db`
 (`gmc_custom_rosters`), which both implementations read and write alike. Back: `nhl-rust off match` /
-`nhl-rust off bot`. `setup.sh` rewrites the unit files but leaves the drop-ins: after a run that changed a unit's
+`nhl-rust off bot` / `nhl-rust off issues`. `setup.sh` rewrites the unit files but leaves the drop-ins: after a run that changed a unit's
 arguments, `nhl-rust on <service>` again takes the new ones. `MALLOC_ARENA_MAX=2` comes from the unit: to drop it for
 Rust (decision below) add `UnsetEnvironment=MALLOC_ARENA_MAX` to the drop-in.
 

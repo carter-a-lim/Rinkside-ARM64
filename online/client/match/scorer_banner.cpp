@@ -15,6 +15,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <rex/hook.h>
@@ -22,6 +23,8 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/match/goal_camera.h"
+#include "online/client/netplay/sim_pass.h"
 #include "online/client/profile/name_tags.h"
 #include "shared/diagnostics/test_events.h"
 #include "online/client/network/online.h"
@@ -39,6 +42,8 @@ using Clock = std::chrono::steady_clock;
 
 std::mutex g_mutex;
 std::optional<Banner> g_latest;
+// The latest cut-in, while the goal camera's hold keeps it off the screen: the card does not react yet.
+bool g_shot_waiting = false, g_shot_off_scorer = false;
 std::chrono::steady_clock::time_point g_latest_at;  // when g_latest was published
 uint64_t g_serial = 0;
 std::unordered_map<std::string, int> g_goals_this_game;  // by lowercased gamertag
@@ -90,6 +95,8 @@ struct Placed {
 std::mutex g_screen_mutex;
 Placed g_screen[40];
 Placed g_scorer_screen;   // under g_screen_mutex
+WorldPoint g_scorer_head;  // under g_screen_mutex: that head in the rink, also while it is out of the picture
+Clock::time_point g_scorer_head_at;
 int g_scorer_player = -1;  // under g_screen_mutex: whose head g_scorer_screen is
 
 bool AnyMode() {
@@ -227,6 +234,7 @@ void OnSimGoal(uint8_t* base, uint32_t event, uint32_t scorer) {
     std::lock_guard lock(g_screen_mutex);
     g_scorer_player = player;
     g_scorer_screen = {};
+    g_scorer_head_at = {};
   }
   std::string gamertag;
   {
@@ -316,7 +324,7 @@ void LogLineup(uint8_t* base) {
 
 // The scorer's head on screen through the camera the indicators use this frame: works in every
 // shot, celebration cut-ins included, and for players with no indicator (CPUs).
-std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t player_object) {
+std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t player_object, std::optional<WorldPoint>* world) {
   const auto f = [base](uint32_t at) {
     const uint32_t bits = REX_LOAD_U32(at);
     float v;
@@ -340,6 +348,7 @@ std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t pl
   }
   const uint32_t m = view + kViewMatrices + 256 * index, head = bones + 64 * kHeadBone + 48;
   const float p[4] = {f(head), f(head + 4) + f(kHeadRoom), f(head + 8), 1.0f};
+  if (std::isfinite(p[0] + p[1] + p[2])) *world = WorldPoint{p[0], p[1], p[2]};
   float clip[4] = {};
   for (int row = 0; row < 4; ++row)
     for (int k = 0; k < 4; ++k) clip[k] += p[row] * f(m + 16 * row + 4 * k);
@@ -360,7 +369,7 @@ void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t 
     REXLOG_INFO("[scorer-banner] indicator update seen (renderer {:08X} view {:08X})", renderer, view);
   }
   const auto now = Clock::now();
-  // The scorer's body, while a card can be up (8 s after the goal).
+  // The scorer's body, while a card can be up.
   uint32_t body = 0;
   int scorer = -1;
   {
@@ -369,7 +378,15 @@ void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t 
   }
   {
     std::lock_guard lock(g_mutex);
-    if (!g_latest || Clock::now() - g_latest_at > std::chrono::seconds(8)) scorer = -1;
+    const float after = std::chrono::duration<float>(now - g_last_goal_at).count();
+    if (after > kLongest) scorer = -1;
+    // Play and the time right after a goal are SITCOM 4 and 5; then come a story, a replay or the faceoff.
+    const uint32_t sitcom = ReadPlayState(base).sitcom;
+    if (g_latest && !g_latest->over && after > 1.0f && sitcom != 4 && sitcom != 5) {
+      REXLOG_INFO("[scorer-banner] celebration over {:.2f} s after the goal (state {})", after, sitcom);
+      g_latest->over = true;
+      ++g_latest->revision;
+    }
   }
   if (scorer >= 0 && scorer < 40 && g_scorer_object.load(std::memory_order_relaxed)) {
     const uint32_t players = REX_LOAD_U32(kPlayers);
@@ -383,9 +400,11 @@ void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t 
       logged_scorer = uint32_t(scorer);
     }
   }
-  const auto head = body ? ProjectHead(base, view, body) : std::nullopt;
+  std::optional<WorldPoint> world;
+  const auto head = body ? ProjectHead(base, view, body, &world) : std::nullopt;
   std::lock_guard lock(g_screen_mutex);
   if (head) g_scorer_screen = {*head, now};
+  if (world) g_scorer_head = *world, g_scorer_head_at = now;
   for (uint32_t i = 0; i < 14; ++i) {
     const uint32_t entry = renderer + kIndicatorTable + 16 * i;
     if (REX_LOAD_U32(entry + 8) != 1) continue;
@@ -414,6 +433,13 @@ std::optional<ScreenPoint> PlayerScreen(int player) {
   return p.at;
 }
 
+std::optional<WorldPoint> ScorerHead(int player) {
+  std::lock_guard lock(g_screen_mutex);
+  if (player < 0 || player != g_scorer_player || Clock::now() - g_scorer_head_at > std::chrono::milliseconds(250))
+    return std::nullopt;
+  return g_scorer_head;
+}
+
 void OnGoal(const std::string& gamertag, int player) {
   if (!Enabled() || gamertag.empty()) return;
   std::lock_guard lock(g_mutex);
@@ -431,6 +457,7 @@ void OnGoal(const std::string& gamertag, int player) {
   REXLOG_INFO("[scorer-banner] {} scored (goal {} this game): career G {} A {} PTS {} GP {} LVL {}", gamertag,
               b.goals_this_game, b.goals, b.assists, b.points, b.games, b.level);
   g_latest = std::move(b);
+  g_shot_waiting = false;
   g_latest_at = Clock::now();
 }
 
@@ -439,6 +466,7 @@ void OnCutIn(uint8_t* base, int id, uint32_t target) {
     // The cut-in ended (back to the main camera): a card hidden for another player's shot returns
     // over the scorer, popping in as after any cut.
     std::lock_guard lock(g_mutex);
+    if (g_shot_waiting) g_shot_off_scorer = false;
     if (!g_latest || !g_latest->off_scorer) return;
     REXLOG_INFO("[scorer-banner] cut-in ended: the card is back over the scorer");
     g_latest->off_scorer = false;
@@ -455,17 +483,33 @@ void OnCutIn(uint8_t* base, int id, uint32_t target) {
     target_player = int(target);
   else if (target >= 0xA0000000u && target < 0xC0000000u)
     target_player = int8_t(REX_LOAD_U8(target + 57));
+  const bool held = nhl::goal_camera::Armed();
   std::lock_guard lock(g_mutex);
   if (!g_latest) return;
   const float after = std::chrono::duration<float>(Clock::now() - g_latest_at).count();
-  // The card lives about 6.5 s; a cut-in later than that is not this goal's.
-  if (after > 8.0f) return;
+  if (after > kLongest) return;  // not this goal's
   const bool on_scorer = target == scorer_object || target_player < 0 || target_player >= 40 ||
                          g_latest->player < 0 || target_player == g_latest->player;
   REXLOG_INFO("[scorer-banner] cut-in {} {:.2f} s after the goal on {:08X} (player {}, scorer {}): {}", id, after,
               target, target_player, g_latest->player,
-              on_scorer ? "the card follows the scorer into it" : "another player's shot, the card hides");
+              held        ? "not on screen yet, the goal camera holds"
+              : on_scorer ? "the card follows the scorer into it"
+                          : "another player's shot, the card hides");
+  g_shot_waiting = held;
+  g_shot_off_scorer = !on_scorer;
+  if (held) return;
   g_latest->off_scorer = !on_scorer;
+  ++g_latest->cuts;
+  ++g_latest->revision;
+}
+
+void OnShotShown() {
+  std::lock_guard lock(g_mutex);
+  if (!std::exchange(g_shot_waiting, false) || !g_latest) return;
+  REXLOG_INFO("[scorer-banner] shot on screen {:.2f} s after the goal: {}",
+              std::chrono::duration<float>(Clock::now() - g_latest_at).count(),
+              g_shot_off_scorer ? "another player's shot, the card hides" : "the card follows the scorer into it");
+  g_latest->off_scorer = g_shot_off_scorer;
   ++g_latest->cuts;
   ++g_latest->revision;
 }
@@ -486,7 +530,11 @@ extern "C" REX_FUNC(sub_833BC458) {
   if (!t_in_goal || t_goal_seen || type != kGoalEventType || !ctx.r3.u32) return;
   t_goal_seen = true;
   const uint32_t scorer = REX_LOAD_U32(ctx.r3.u32 + 48);
-  if (scorer >= 0x40000000u) OnSimGoal(base, ctx.r3.u32, scorer);
+  if (scorer >= 0x40000000u) {
+    REXLOG_INFO("[scorer-banner] goal by {}'s player", int8_t(REX_LOAD_U8(scorer + 0x22C)) < 0 ? "the CPU" : "a human");
+    nhl::goal_camera::OnGoal(base, int8_t(REX_LOAD_U8(scorer + 57)));  // his global player
+    OnSimGoal(base, ctx.r3.u32, scorer);
+  }
 }
 
 extern "C" REX_FUNC(sub_83408820) {

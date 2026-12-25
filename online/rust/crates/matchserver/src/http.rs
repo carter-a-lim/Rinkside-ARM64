@@ -64,6 +64,8 @@ pub trait Chunks: Send {
 
 pub enum Body {
     Bytes(bytes::Bytes),
+    /// A big file, sent from disk piece by piece: its handle and length.
+    File(std::fs::File, u64),
     Stream(Box<dyn Chunks>),
     /// No answer at all: the connection is dropped.
     Abort,
@@ -434,6 +436,10 @@ fn head(http11: bool, resp: &Resp, close: bool) -> Vec<u8> {
 
 async fn write_resp(wr: &mut OwnedWriteHalf, http11: bool, resp: Resp, close: bool) -> io::Result<()> {
     let mut out = head(http11, &resp, close);
+    if let Body::File(file, len) = resp.body {
+        timed(wr.write_all(&out)).await?;
+        return write_file(wr, file, len).await;
+    }
     let Body::Bytes(body) = resp.body else { return Ok(()) };
     if body.len() <= 64 * 1024 {
         out.extend_from_slice(&body);
@@ -442,6 +448,22 @@ async fn write_resp(wr: &mut OwnedWriteHalf, http11: bool, resp: Resp, close: bo
         timed(wr.write_all(&out)).await?;
         timed(wr.write_all(&body)).await
     }
+}
+
+/// IO_TIMEOUT is for each piece: a slow line may take minutes for the whole file.
+async fn write_file(wr: &mut OwnedWriteHalf, file: std::fs::File, len: u64) -> io::Result<()> {
+    let mut file = tokio::fs::File::from_std(file).take(len);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into()); // cut short on disk: the connection closes
+        }
+        timed(wr.write_all(&buf[..n])).await?;
+        left -= n as u64;
+    }
+    Ok(())
 }
 
 /// A streamed answer: its head, then each piece (60 s to write it), until the body ends, a

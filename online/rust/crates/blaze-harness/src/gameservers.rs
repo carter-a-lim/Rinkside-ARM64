@@ -217,6 +217,7 @@ pub fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str)
     std::thread::scope(|s| {
         s.spawn(|| report.section("provider", || local_provider(report, exe, out, fake, key)));
         s.spawn(|| report.section("provider address", || unreachable_public(report, exe, out, fake, key)));
+        s.spawn(|| report.section("relay telemetry", || relay_telemetry(report, exe, out, fake, key)));
         s.spawn(|| report.section("node link", || node_link(report, exe, out, fake, key)));
         s.spawn(|| report.section("versus lobby", || versus_lobby(report, exe, out, fake, key)));
         s.spawn(|| crate::lobby::port_alerts(report, exe, out, fake));
@@ -257,6 +258,28 @@ fn unreachable_public(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch,
     Ok(())
 }
 
+/// What the relays measure (each player's connection, the relay's own timing) reaches the match
+/// server through Blaze, one post for both, and in the relay's own words (its first five fields in order).
+fn relay_telemetry(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str) -> Result<(), String> {
+    let ports = free_ports(PORTS, 61)?;
+    let extra = vec![format!("ObserverKey: {key}"), "ZamboniTopology: Relayed".into(), "Telemetry: true".into()];
+    let s = Settings { redirector: false, match_server: Some(fake.addr), extra, local_provider: Some((ports, ports + PORTS)), db: None };
+    let blaze = Blaze::start(exe, &out.join("blaze-t"), &s).map_err(e)?;
+    let mut h = sign(blaze.core, "rt_host", 5101)?;
+    let r = h.call("GameManager.resetDedicatedServer", &open_game()).map_err(e)?;
+    let setup = h.wait_note("GameManager.NotifyGameSetup", 10 * S, |_| true).ok_or("no NotifyGameSetup")?;
+    let gid = game_id(&setup);
+    std::thread::sleep(S);
+    h.call("GameManager.removePlayer", &Struct::new().with("GID", gid).with("PID", h.id).with("REAS", crate::proto::REMOVED_PLAYER_LEFT)).map_err(e)?;
+    let mine = format!(r#"{{"v":1,"src":"relay","game":{gid},"ts":"#);
+    let post = fake.wait("/api/server/telemetry", 25 * S, |c| {
+        c.body.as_str().map_or_else(|| c.body.to_string(), String::from).lines().any(|l| l.starts_with(&mine) && l.contains(r#""event":"end""#))
+    });
+    report.check("a relay's telemetry reaches the match server through Blaze", r.error == 0 && post.is_some(), error_name(r.error));
+    report.check("the relay's telemetry is not in Blaze's log", !blaze.log().contains(r#""t":"telemetry""#) && !blaze.log().contains(r#"\"ev\":\"telemetry"#), "");
+    Ok(())
+}
+
 /// A head-to-head lobby (createGame, a friend invite) plays on the game server when its host is near
 /// it, peer hosted when the host is far; a team lobby always on the server.
 fn versus_lobby(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str) -> Result<(), String> {
@@ -282,6 +305,16 @@ fn versus_lobby(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: 
         report.check(&format!("lobby for {slots}, host {ping} ms away: {}", if peer { "peer hosted" } else { "on the game server" }),
             r.error == 0 && joined == 0 && (host, addresses, relay) == want,
             format!("{} host {host:?}, {addresses} addresses, relay {relay}", error_name(joined)));
+        if peer {
+            // Being played: a third takes no part, also in the place of a player who left.
+            let mut third = sign(blaze.core, &format!("vl_third{i}"), 6101 + i as u64)?;
+            h.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", crate::proto::GAME_STATE_IN_GAME)).map_err(e)?;
+            let full = join(&mut third, gid)?;
+            g.call("GameManager.removePlayer", &Struct::new().with("GID", gid).with("PID", g.id).with("REAS", crate::proto::REMOVED_PLAYER_LEFT)).map_err(e)?;
+            let left = join(&mut third, gid)?;
+            report.check("a player-hosted Versus match being played takes no third", full != 0 && left != 0,
+                format!("{}, once one left {}", error_name(full), error_name(left)));
+        }
     }
     Ok(())
 }
@@ -403,6 +436,10 @@ fn scenario(report: &Report, label: &str, blaze: &Blaze, key: &str, (lo, hi): (u
         format!("{} {} {} entries", error_name(e1), error_name(e2), entries.len()));
 
     // ---- vote kick: the host starts it against d2, d1 agrees ----
+    // A vote stays inside one team, by the side each copy reports.
+    for c in [&mut dh, &mut d1, &mut d2] {
+        vote_line(c, "side\t0")?;
+    }
     vote_line(&mut dh, &format!("start\t{}", d2.name))?;
     let vote = format!("vote\t{}\t{}\t1\t2\t", d2.name, dh.name);
     let (hv, tv) = (heard_vote(&mut dh, &vote, 5 * S), heard_vote(&mut d2, &vote, 5 * S));
@@ -418,7 +455,7 @@ fn scenario(report: &Report, label: &str, blaze: &Blaze, key: &str, (lo, hi): (u
     drop(d2);
 
     // ---- observers: mint, relay hello, '@' sign-in, joined mid-match ----
-    let r = dh.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", GAME_STATE_IN_GAME)).map_err(e)?;
+    let r = dh.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", crate::proto::GAME_STATE_IN_GAME)).map_err(e)?;
     if r.error != 0 {
         return Err(format!("advanceGameState: {}", error_name(r.error)));
     }

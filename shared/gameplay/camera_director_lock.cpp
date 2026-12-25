@@ -31,7 +31,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef __APPLE__
+#include "shared/app/macos/guest_pages.h"
+#else
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -46,7 +50,9 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/match/goal_camera.h"
 #include "online/client/match/scorer_banner.h"
+#include "online/client/netplay/sim_pass.h"
 
 REX_EXTERN(__imp__sub_83468230);
 REX_EXTERN(__imp__sub_83468D50);
@@ -111,12 +117,16 @@ static bool SafeLoadU32(uint8_t* base, uint32_t guest, uint32_t* out) {
   thread_local uintptr_t lo = 0, hi = 0;
   const uintptr_t host = uintptr_t(base + guest + REX_PHYS_HOST_OFFSET(guest));
   if (host < lo || host + 4 > hi) {
+#ifdef __APPLE__
+    if (!nhl::mac::ReadableRegion(host, lo, hi)) return false;
+#else
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(reinterpret_cast<void*>(host), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
         (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
       return false;
     lo = uintptr_t(mbi.BaseAddress);
     hi = lo + mbi.RegionSize;
+#endif
     if (host + 4 > hi) return false;
   }
   *out = REX_LOAD_U32(guest);
@@ -162,7 +172,11 @@ static void CheckedRefresh(PPCContext& ctx, uint8_t* base) {
 }
 
 extern "C" REX_FUNC(sub_834665C0) {
+  const uint32_t state = ctx.r3.u32;
   Locked<CheckedRefresh>(ctx, base);
+  // State +832: "the gameplay camera is on screen" (vf+0x23C, the render thread's +501). While a goal's hold keeps
+  // that camera up (online/client/match/goal_camera.h) the sim thread's cut-ins are told what they are without it.
+  if (InSimPass() && nhl::goal_camera::Holding()) REX_STORE_U8(state + 832, 0);
   CamProbeRefreshed(base);
 }
 
@@ -213,6 +227,7 @@ extern "C" REX_FUNC(sub_83468D50) {
 extern "C" REX_FUNC(sub_834677A0) {
   CamProbeCutIn(ctx, base);
   nhl::scorer_banner::OnCutIn(base, ctx.r4.s32, ctx.r5.u32);  // goal celebration shots move or hide the scorer card
+  nhl::goal_camera::OnCutIn(ctx.r4.s32, ctx.r5.u32);          // and wait for the goal camera's hold
   Locked<CamGateCutIn>(ctx, base);
 }
 

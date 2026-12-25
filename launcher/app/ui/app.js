@@ -366,7 +366,11 @@
     show(badge, S.incoming_requests > 0);
     setText(badge, S.incoming_requests);
     show($("#activity"), S.activity !== "");
-    setText($("#activityText"), S.activity);
+    // The header cuts the text short in a small window: the percentage at its end stands on its own.
+    const pct = (S.activity.match(/\d+%$/) || [""])[0];
+    setText($("#activityPct"), pct);
+    setText($("#activityText"), S.activity.slice(0, S.activity.length - pct.length));
+    $("#activity").title = S.activity;
 
     const toast = $("#toast");
     if (S.toast) setText($("#toastText"), S.toast);
@@ -799,9 +803,9 @@
     setText($("#musicGainText"), gainText(Number($("#musicGain").value)));
     setText($("#musicLoudNote"), ed.loudness_note ? `${ed.loudness_note} (${gainText(ed.suggest_gain)} matches it).` : "");
     show($("#musicGainMatch"), !!ed.loudness_note);
-    for (const id of ["#musicStart", "#musicEnd", "#musicGain", "#musicStartHere", "#musicEndHere", "#musicGainMatch"]) $(id).disabled = locked || !ed.can_edit;
+    for (const id of ["#musicStart", "#musicEnd", "#musicGain", "#musicStartHere", "#musicEndHere", "#musicGainMatch"]) $(id).disabled = locked;
     $("#musicPutIn").disabled = locked;
-    $("#musicListen").disabled = locked || !ed.can_edit;
+    $("#musicListen").disabled = locked;
     if (S.music_preview !== lastPreview) {
       lastPreview = S.music_preview;
       if (lastPreview && TAURI) {
@@ -2049,6 +2053,7 @@
   }
   // Join (documentation/online/mid-match-join.md): a lobby being set up, or a free position in a
   // match in progress; a private game asks for its password. Why not, when it can't be joined.
+  // Spectate: any match in progress, full or of another mode too; from there a free position can be taken.
   // The choices outlive the list's redraws (it's rebuilt when the games change).
   const joinChoice = {};
   const seatTeam = (seat) => (seat || "").split(":")[0];
@@ -2080,11 +2085,16 @@
     const me = (S.username || "").toLowerCase();
     if (!j || !S.signed_in || (g.players || []).some((p) => (p.username || "").toLowerCase() === me)) return "";
     const access = { password: "Password", friends: "Friends only" }[j.access] || "Public";
-    if (!j.ok) return `<p class="lb-join no"><span>${access}</span>Can't join: ${esc(j.why || "not open right now")}</p>`;
+    const no = j.ok ? "" : `${j.watch ? "Spectate only" : "Can't join"}: ${esc(j.why || "not open right now")}`;
+    if (!j.ok && !j.watch) return `<p class="lb-join no"><span>${access}</span>${no}</p>`;
+    const n = (g.watchers || []).length;
     const c = joinChoice[g.id] || {};
-    const seats = j.in_progress ? `<select aria-label="Team" data-join-team="${esc(g.id)}">${teamOptions(g, c)}</select><select aria-label="Position" data-join-seat="${esc(g.id)}">${seatOptions(g, c)}</select>` : "";
+    const seats = j.ok && j.in_progress ? `<select aria-label="Team" data-join-team="${esc(g.id)}">${teamOptions(g, c)}</select><select aria-label="Position" data-join-seat="${esc(g.id)}">${seatOptions(g, c)}</select>` : "";
     const pass = j.access === "password" ? `<input type="password" data-join-pass="${esc(g.id)}" placeholder="Lobby password" value="${esc(c.password || "")}">` : "";
-    return `<div class="lb-join"><span>${access}</span>${seats}${pass}<button type="button" class="btn small" data-join="${esc(g.id)}">${j.in_progress ? "Join match" : "Join lobby"}</button></div>`;
+    const join = j.ok ? `<button type="button" class="btn small" data-join="${esc(g.id)}">${j.in_progress ? "Join match" : "Join lobby"}</button>` : "";
+    const watch = j.watch ? `<button type="button" class="btn small line" data-watch="${esc(g.id)}"${j.ok ? ' title="Watch first: you can take an open position while you do"' : ""}>Spectate</button>` : "";
+    return `<div class="lb-join"><p class="lb-access"><span>${access}</span>${n ? `<span>${n} watching</span>` : ""}${no ? `<span>${no}</span>` : ""}</p>${
+      seats || pass ? `<div class="lb-pick">${seats}${pass}</div>` : ""}<div class="lb-go">${join}${watch}</div></div>`;
   }
   const lobbyGame = (id) => ((S.lobbies && S.lobbies.games) || []).find((g) => String(g.id) === String(id));
   const joinSelect = (kind, id) => [...document.querySelectorAll(`#lbGames [data-join-${kind}]`)].find((x) => x.getAttribute(`data-join-${kind}`) === String(id));
@@ -2103,6 +2113,8 @@
     e.target.blur();
   });
   $("#lbGames").addEventListener("click", (e) => {
+    const w = e.target.closest("[data-watch]");
+    if (w) { call("watch_game", { game: w.dataset.watch, password: (joinChoice[w.dataset.watch] || {}).password || "" }); return; }
     const b = e.target.closest("[data-join]");
     if (!b) return;
     const c = joinChoice[b.dataset.join] || {}, g = lobbyGame(b.dataset.join);

@@ -1,5 +1,10 @@
 #include "online/client/profile/konami.h"
 
+#ifdef __APPLE__
+#include "online/client/profile/account.h"
+#include "online/client/social/chat.h"
+#include <thread>
+#endif
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -75,7 +80,15 @@ void Sample(uint32_t user, uint32_t result, const X_INPUT_STATE* state) {
   if (!took || std::memcmp(pad.last.data(), kCode, kLength) != 0) return;
   pad.last.fill(0);
   REXLOG_INFO("[konami] code entered on pad {}", user);
+#ifdef __APPLE__
+  std::thread([] {
+    std::string id;
+    const auto error = nhl::account::UnlockCardSecret(kCode, &id);
+    nhl::chat::PostMatchNotice("Player card", error.empty() ? "Unlocked " + id : error);
+  }).detach();
+#else
   nhl::ui::scorer_backgrounds::UnlockSecret(kCode);
+#endif
 }
 
 }  // namespace nhl::konami

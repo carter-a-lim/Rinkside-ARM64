@@ -10,12 +10,16 @@
 #include "online/client/social/voice.h"
 
 #define WIN32_LEAN_AND_MEAN
+#ifdef __APPLE__
+#include "shared/app/macos/community.h"
+#else
 #include <windows.h>
 #include <wincodec.h>
 #include <winhttp.h>
 #include <wrl/client.h>
 
 #include "online/client/network/http_session.h"
+#endif
 
 #include <algorithm>
 #include <iterator>
@@ -43,7 +47,9 @@ REX_EXTERN(__imp__sub_825AC9D0);
 namespace nhl::lobby_pictures {
 namespace {
 using Clock = std::chrono::steady_clock;
+#ifndef __APPLE__
 using Microsoft::WRL::ComPtr;
+#endif
 
 constexpr auto kPollEvery = std::chrono::seconds(10);
 constexpr auto kShownFor = std::chrono::milliseconds(120);  // a label not drawn for this long is gone
@@ -246,6 +252,15 @@ std::vector<uint8_t> Download(const std::string& url) {
   std::string path = url.substr(std::strlen(kHost) - 1);
   if (const size_t q = path.find('?'); q != std::string::npos) path.resize(q);
   path += "?size=64";
+#ifdef __APPLE__
+  uint32_t status;
+  auto bytes = nhl::mac::PublicGet("https://cdn.discordapp.com" + path, 5000, 2 * 1024 * 1024, status);
+  return {bytes.begin(), bytes.end()};
+}
+std::vector<uint8_t> Decode(const std::vector<uint8_t>& file) {
+  return nhl::mac::DecodeImage(file, kPicturePixels);
+}
+#else
   const std::wstring wpath(path.begin(), path.end());
   const HINTERNET session = HttpSession();
   if (!session) return out;
@@ -300,7 +315,7 @@ std::vector<uint8_t> Decode(const std::vector<uint8_t>& file) {
   if (FAILED(rgba_converter->CopyPixels(nullptr, kPicturePixels * 4, UINT(rgba.size()), rgba.data()))) rgba.clear();
   return rgba;
 }
-
+#endif
 // Who is a player, from NHL_LOBBY_PICTURES_TEST ("[*]label[=url],...", * = verified).
 std::vector<account::OnlinePicture> TestPlayers() {
   std::vector<account::OnlinePicture> out;
@@ -357,7 +372,9 @@ void Fetch(const std::string& url) {
 // The worker: who is online (and their picture addresses), their pictures, and
 // pictures asked for by address (PictureFor, a drawn label).
 void Worker() {
+#ifndef __APPLE__
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
   const auto test = TestPlayers();
   g_test = !test.empty();
   auto wanted = [](const std::string& url) {
@@ -414,7 +431,9 @@ void Worker() {
     for (const std::string& url : asked)
       if (wanted(url)) Fetch(url);
   }
+#ifndef __APPLE__
   if (SUCCEEDED(com)) CoUninitialize();
+#endif
 }
 
 void StartWorker() {
@@ -750,27 +769,6 @@ void SawMenuLayout(uint32_t layout_addr, uint32_t state, uint8_t* base) {
   g_last_card_key = key;
 }
 }  // namespace
-
-// The scorebug's update (sub_829BCC18, its only caller) asks this first whether to hide it. The
-// scorebug object is in r31, with the texts it gives the overlay as C strings, as of its last
-// refresh (sub_829B7060): clock +68, period +76, home score +118, away score +182, home team
-// +452, away team +484; +524 is 1 while it shows.
-REX_EXTERN(__imp__sub_829B3D70);
-extern "C" REX_FUNC(sub_829B3D70) {
-  const uint32_t bug = ctx.r31.u32;
-  __imp__sub_829B3D70(ctx, base);
-  if (!bug || !nhl::live_score::Wanted() || !REX_LOAD_U8(bug + 524)) return;
-  const auto text = [&](uint32_t offset, uint32_t size) {
-    std::string s;
-    for (uint32_t i = 0; i < size; ++i) {
-      const char c = char(REX_LOAD_U8(bug + offset + i));
-      if (!c) break;
-      s += c;
-    }
-    return s;
-  };
-  nhl::live_score::OnScorebug({text(484, 8), text(182, 8), text(452, 8), text(118, 8), text(76, 32), text(68, 8)});
-}
 
 extern "C" REX_FUNC(sub_825AF628) {
   if (ctx.r3.u32 && ctx.r4.u32 && (CardsEnabled() || g_capture_menu))

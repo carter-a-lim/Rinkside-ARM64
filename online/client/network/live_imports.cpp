@@ -10,8 +10,8 @@
 #else
 #include <rex/system/xevent.h>
 #include <rex/kernel/xboxkrnl/threading.h>
-#include "online/client/lobby/lobby_pictures.h"
 #endif
+#include "online/client/lobby/lobby_pictures.h"
 
 using nhl::online::detail::Cfg;
 using nhl::online::detail::TraceCall;
@@ -144,9 +144,7 @@ NHL_SERVICE_HOOK(__imp__NetDll_recv) {
   // (xnet, socket, buffer, length, flags)
   if (ctx.r3.s32 > 0 && uint32_t(ctx.r3.s32) <= a[3] && a[2]) {
     if (ctx.r3.u32 >= 1024 && !(a[4] & MSG_PEEK)) nhl::online::detail::NoteLeagueRead(a[1]);
-#ifndef __APPLE__
     nhl::lobby_pictures::SawNetworkData(base + a[2], ctx.r3.u32);
-#endif
   }
   if (Cfg().trace >= 2) TraceCall("NetDll_recv", a, ctx.r3.u32);
 }
@@ -156,7 +154,6 @@ NHL_SERVICE_HOOK(__imp__NetDll_WSARecv) {
   const uint32_t a[6] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
   TraceCaller("NetDll_WSARecv", uint32_t(ctx.lr));
   CallSdk();
-#ifndef __APPLE__
   // Finished right away: the buffers ({length, address} each) hold *bytes received.
   if (ctx.r3.u32 == 0 && a[2] && a[4] && a[3] && a[3] < 64) {
     uint32_t left = REX_LOAD_U32(a[4]);
@@ -167,7 +164,6 @@ NHL_SERVICE_HOOK(__imp__NetDll_WSARecv) {
       left -= n;
     }
   }
-#endif
   if (Cfg().trace >= 2) TraceCall("NetDll_WSARecv", a, ctx.r3.u32);
 }
 NHL_TRACE_IMPORT(NetDll_XNetDnsRelease, 1)

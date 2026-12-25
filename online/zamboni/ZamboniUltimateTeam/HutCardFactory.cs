@@ -49,7 +49,7 @@ public static class HutCardFactory
             mListTrainingCards = new List<int>(),
             mUsesRemaining = (byte)(CardHouseComponent.TrophyTypes.Contains(cardSubType) ? 1 : 0)
         };
-        HutCoach.Fill(ref card);
+        HutHelper.Complete(ref card);
         return card;
     }
 
@@ -125,7 +125,9 @@ public static class HutCardFactory
     {
         var staticCardData = await UltimateDatabase.GetPlayerCardDataByDbId(dbId);
         if (!staticCardData.HasValue) throw new Exception($"No player card {dbId}");
-        return staticCardData.Value;
+        var card = staticCardData.Value;
+        HutHelper.Complete(ref card);
+        return card;
     }
 
     // Saves a card (a new one when its id is 0), on its own connection or in the caller's

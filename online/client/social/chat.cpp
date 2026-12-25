@@ -18,8 +18,10 @@
 #include "shared/performance/frame_pacing.h"
 #include "offline/mods/mods.h"
 #include "online/client/network/online.h"
-#ifdef NHL_HAVE_VULKAN_BACKEND
+#if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
 #include "online/client/social/voice.h"
+#include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/observer.h"
 #endif
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
@@ -65,6 +67,9 @@ bool Echo() {
   static const bool on = Flag("NHL_CHAT_ECHO", false);
   return on;
 }
+
+// Before the name of one who writes in a match's chat from the stands (the server's, messaging.rs).
+const std::string kSpectator = "(Spectator) ";
 
 // The account name, followed live (online/client/profile/account.h: a rename shows without a restart).
 std::string LocalName() {
@@ -238,11 +243,9 @@ uint64_t PostGame() {
 bool InMatch() {
   if (!g_in_match.load(std::memory_order_relaxed)) return false;
   const int64_t now = NowMs();
-#ifndef __APPLE__
   if (nhl::frame_pacing::InGameplay())
     g_last_play_ms.store(now, std::memory_order_relaxed);
   else
-#endif
   if (now - g_last_play_ms.load(std::memory_order_relaxed) > kNoPlayEndsMatchMs)
     SetInMatch(false, "no gameplay for 5 min");
   return g_in_match.load(std::memory_order_relaxed);
@@ -303,20 +306,9 @@ bool Available() { return CurrentRoom() != Room::kNone; }
 
 void Post(std::string_view typed, Room destination) {
   // "/kick <gamertag>": a vote kick (online/client/match/vote_kick.h), never a chat line.
-#ifndef __APPLE__
   if (nhl::vote_kick::ChatCommand(Clean(typed))) return;
   // "/forfeit": a forfeit vote for this player's team (online/client/match/forfeit.h).
   if (nhl::forfeit::ChatCommand(Clean(typed))) return;
-#else
-  // Never publish a private vote command as a normal message.
-  auto command = Clean(typed);
-  if (auto space = command.find(' '); space != std::string::npos) command.resize(space);
-  for (auto& c : command) c = char(std::tolower(static_cast<unsigned char>(c)));
-  if (command == "/kick" || command == "/votekick" || command == "/forfeit" || command == "/ff") {
-    Add(g_messages, "RinkSide", "Vote commands are unavailable on Mac.", false);
-    return;
-  }
-#endif
   std::string text = Censor(Clean(typed));
   if (text.empty()) return;
   const Room room = CurrentRoom();
@@ -327,7 +319,12 @@ void Post(std::string_view typed, Room destination) {
     return;
   }
   if (room != Room::kGame) return;
-  Add(g_messages, LocalName(), text, true);
+#ifdef NHL_HAVE_VULKAN_BACKEND
+  const bool watching = nhl::observer::On() && !nhl::midjoin::Playing();
+#else
+  const bool watching = false;
+#endif
+  Add(g_messages, (watching ? kSpectator : "") + LocalName(), text, true);
   if (Echo()) {
     std::thread([text] {
       std::this_thread::sleep_for(std::chrono::milliseconds(700));
@@ -343,8 +340,9 @@ void Post(std::string_view typed, Room destination) {
 
 // A line from a player muted in the F1 menu's Match page (online/client/social/voice.h), never one's own.
 static bool Hidden(const Message& m) {
-#ifdef NHL_HAVE_VULKAN_BACKEND
-  return !m.mine && nhl::voice::IsMuted(m.from);
+#if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
+  const bool spectator = m.from.starts_with(kSpectator);
+  return !m.mine && nhl::voice::IsMuted(spectator ? m.from.substr(kSpectator.size()) : m.from);
 #else
   (void)m;
   return false;
@@ -436,7 +434,6 @@ bool Connected() { return Echo() || g_connected.load(std::memory_order_relaxed);
 
 bool CanSend() { return Connected() || CurrentRoom() == Room::kGlobal || (CurrentRoom() == Room::kGame && PostGame()); }
 
-#ifndef __APPLE__  // The Mac launcher owns release checks.
 namespace {
 std::mutex g_notice_mutex;
 std::string g_notice, g_notice_title;
@@ -475,7 +472,6 @@ std::string UpdateNotice(std::string* title) {
   if (title) *title = g_notice_title.empty() ? "New update available" : g_notice_title;
   return g_notice;
 }
-#endif
 
 namespace {
 std::mutex g_match_mutex;

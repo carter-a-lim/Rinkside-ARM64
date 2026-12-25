@@ -597,7 +597,7 @@ fn rosters(c: &Ctx) -> R {
     let mut pack = b"NHLRPAK1".to_vec();
     pack.extend_from_slice(&(header.len() as u32).to_le_bytes());
     pack.extend_from_slice(header);
-    pack.extend_from_slice(&[7u8; 1000]);
+    pack.extend((0..3_000_001u32).map(|i| (i % 251) as u8)); // many pieces, the last one short
     let dir = crate::server::Opts::new();
     let tmp = std::env::temp_dir().join(format!("mh-rosters-{}-{}.nhlpack", std::process::id(), crate::util::free_port()));
     std::fs::write(&tmp, &pack)?;

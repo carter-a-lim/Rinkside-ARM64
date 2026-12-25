@@ -21,7 +21,11 @@
 #include <unordered_map>
 
 #include <rex/logging.h>
+#ifdef __APPLE__
+#include "shared/runtime/guest_memory.h"
+#else
 #include <rex/system/xmemory.h>
+#endif
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/runtime/heap_overflow.h"
@@ -94,12 +98,18 @@ uint32_t Borrow(PPCContext& outer, uint8_t* base, uint32_t category, uint32_t si
 // Outside every pool: a few MB are left there.
 uint32_t Outside(uint32_t size, uint32_t align) {
   const uint32_t bytes = (size + kPage - 1) & ~(kPage - 1);
+#ifdef __APPLE__
+  auto at = REX_GUEST_MEMORY()->Allocate(bytes, std::max(align, kPage),
+      rex::kernel::GuestProtect::kReadWrite, rex::kernel::GuestHeap::kPhysical);
+  return at ? *at : 0;
+#else
   auto* heap = REX_KERNEL_MEMORY()->LookupHeapByType(true, kPage);
   uint32_t at = 0;
   if (!heap || !heap->Alloc(bytes, std::max(align, kPage), rex::memory::kMemoryAllocationReserve | rex::memory::kMemoryAllocationCommit,
                             rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite, true, &at))
     return 0;
   return at;
+#endif
 }
 
 std::string Name(uint8_t* base, uint32_t category) {
@@ -144,7 +154,11 @@ HeapBlock HeapOverflowForget(uint32_t address) {
   g_blocks.erase(it);
   g_count.store(uint32_t(g_blocks.size()), std::memory_order_release);
   if (from) return HeapBlock::kBorrowed;
+#ifdef __APPLE__
+  (void)REX_GUEST_MEMORY()->Free(address);
+#else
   REX_KERNEL_MEMORY()->LookupHeap(address)->Release(address);
+#endif
   return HeapBlock::kFreed;
 }
 

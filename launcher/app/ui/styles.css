@@ -158,6 +158,7 @@ body.booting .app { opacity: 0; }
 
 .activity { display: flex; align-items: center; gap: 10px; padding-right: 14px; font-size: 12px; color: var(--ink-2); max-width: 320px; animation: fade-in .3s var(--ease); }
 .activity span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#activityPct:empty { display: none; }
 .spinbar { position: relative; width: 44px; height: 4px; border-radius: 999px; background: var(--ground-3); overflow: hidden; flex: none; }
 .spinbar::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--red); animation: slide 1.3s var(--ease-io) infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
@@ -934,9 +935,14 @@ h3 { font-size: 20px; font-weight: 800; letter-spacing: -.02em; line-height: 1.2
 .music-edit-grid label .btn { justify-self: start; }
 .music-edit-grid input[type=range] { width: 100%; }
 
-/* Join on a game card (lbJoin in app.js). */
+/* Join and Spectate on a game card (lbJoin in app.js). */
 .lb-join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .lb-join > span { font-size: 12px; font-weight: 600; color: var(--ink-3); margin-right: 4px; }
+.lb-join > div, .lb-access { flex: 1 1 100%; }
+.lb-access { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.lb-pick, .lb-go { display: flex; flex-wrap: wrap; gap: 8px; }
+.lb-pick > * { flex: 1 1 120px; min-width: 0; }
+.lb-go .btn { flex: 1 1 0; }
 .lb-join.no { color: var(--ink-3); font-size: 13px; }
 .lb-join select, .lb-join input { min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1.5px solid var(--rule-2);
   background: transparent; color: var(--ink); font: inherit; font-size: 13px; }

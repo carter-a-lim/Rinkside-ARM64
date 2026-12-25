@@ -12,8 +12,14 @@
 #include <rex/logging.h>
 #include <string>
 #include <thread>
+#ifdef __APPLE__
+#include "shared/app/macos/community.h"
+#include <unistd.h>
+static auto GetCurrentProcessId() { return getpid(); }
+#else
 #include <windows.h>
 #include <winhttp.h>
+#endif
 
 namespace nhl::schedule {
 namespace {
@@ -51,7 +57,11 @@ int64_t ParseTime(const std::string &s) {
   t.tm_hour = h;
   t.tm_min = min;
   t.tm_sec = sec;
+#ifdef __APPLE__
+  const auto result = timegm(&t);
+#else
   const auto result = _mkgmtime64(&t);
+#endif
   // Reject normalization of malformed dates, e.g. February 31.
   if (t.tm_year != y - 1900 || t.tm_mon != m - 1 || t.tm_mday != d)
     return 0;
@@ -86,8 +96,13 @@ std::optional<Game> Select(const Json &json, int favorite, int64_t now) {
   }
   if (best) {
     std::tm local{};
+#ifdef __APPLE__
+    const time_t start = best->start;
+    if (!localtime_r(&start, &local))
+#else
     const __time64_t start = best->start;
     if (_localtime64_s(&local, &start) != 0)
+#endif
       return {};
     // ASCII, bounded; the native setter copies this into its owned guest
     // string.
@@ -95,6 +110,16 @@ std::optional<Game> Select(const Json &json, int favorite, int64_t now) {
   }
   return best;
 }
+#ifdef __APPLE__
+std::optional<Json> Fetch(const std::wstring &path) {
+  uint32_t status;
+  auto body = nhl::mac::PublicGet("https://api-web.nhle.com" + std::string(path.begin(), path.end()),
+                                 3000, kLimit, status);
+  auto json = Json::parse(body, nullptr, false);
+  if (!json.is_object()) return {};
+  return json;
+}
+#else
 struct Internet {
   HINTERNET handle = nullptr;
   explicit Internet(HINTERNET h) : handle(h) {}
@@ -179,10 +204,16 @@ std::optional<Json> Fetch(const std::wstring &path, unsigned redirects = 0) {
     return {};
   return json;
 }
+#endif
 struct Service {
   std::filesystem::path root;
   std::atomic<int> requested{-1};
+#ifdef __APPLE__
+  // libc++ on macOS 15 provides the shared_ptr atomic free functions.
+  std::array<std::shared_ptr<const Game>, kClubs.size()> current;
+#else
   std::array<std::atomic<std::shared_ptr<const Game>>, kClubs.size()> current;
+#endif
   std::mutex mutex;
   std::condition_variable_any wake;
   std::jthread worker;
@@ -196,7 +227,11 @@ struct Service {
   void Publish(const std::optional<Game> &game) {
     if (!game)
       return;
+#ifdef __APPLE__
+    std::atomic_store(&current[game->favorite], std::make_shared<const Game>(*game));
+#else
     current[game->favorite].store(std::make_shared<const Game>(*game));
+#endif
     REXLOG_INFO(
         "[favorite-schedule] ready favorite={} home={} away={} date='{}'",
         game->favorite, game->home, game->away, game->date.data());
@@ -251,8 +286,12 @@ struct Service {
         file << preference << '\n';
         file.close();
         if (file)
+#ifdef __APPLE__
+          std::rename(temporary.c_str(), (root / "favorite-choice.txt").c_str());
+#else
           MoveFileExW(temporary.c_str(), (root / "favorite-choice.txt").c_str(),
                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#endif
         std::filesystem::remove(temporary, error);
       }
       selected = requested.load();
@@ -304,8 +343,12 @@ struct Service {
             file << json->dump();
             file.close();
             if (file)
+#ifdef __APPLE__
+              std::rename(temp.c_str(), cache.c_str());
+#else
               MoveFileExW(temp.c_str(), cache.c_str(),
                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#endif
           }
           std::filesystem::remove(temp, error);
         } else
@@ -337,7 +380,11 @@ std::shared_ptr<const Game> Selected() {
 std::shared_ptr<const Game> Current(int favorite) {
   if (!service || favorite < 0 || favorite >= int(kClubs.size()))
     return {};
+#ifdef __APPLE__
+  auto game = std::atomic_load(&service->current[favorite]);
+#else
   auto game = service->current[favorite].load();
+#endif
   return game && game->favorite == favorite && game->start > Now() ? game
                                                                    : nullptr;
 }

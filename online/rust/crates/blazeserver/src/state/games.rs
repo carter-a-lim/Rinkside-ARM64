@@ -313,6 +313,11 @@ impl Gm {
         self.game_of(p).or_else(|| p.observer().map(|t| t.game_id).filter(|id| self.games.get(id).is_some_and(|g| g.joiners().any(|j| j.id() == p.id()))))
     }
 
+    /// The game the player only watches.
+    pub fn watched_by(&self, p: &Player) -> Option<u64> {
+        p.observer().map(|t| t.game_id).filter(|id| self.games.get(id).is_some_and(|g| g.observers.iter().any(|o| o.player.id() == p.id())))
+    }
+
     pub fn queued(&self, p: &Player) -> Option<&Queued> {
         self.queue.iter().find(|q| std::ptr::eq(&*q.player, p))
     }

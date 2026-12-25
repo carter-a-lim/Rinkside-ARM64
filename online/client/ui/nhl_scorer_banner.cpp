@@ -20,7 +20,8 @@
 namespace nhl::ui {
 namespace {
 
-constexpr float kPopIn = 0.25f, kHold = 5.5f, kFadeOut = 0.6f, kCutPop = 0.18f, kOffScreenFade = 0.15f;
+constexpr float kPopIn = 0.25f, kHold = nhl::scorer_banner::kReadable, kFadeOut = 0.6f, kCutPop = 0.18f, kOffScreenFade = 0.15f;
+constexpr float kLongest = nhl::scorer_banner::kLongest;
 
 using scorer_backgrounds::Color;
 
@@ -195,6 +196,7 @@ void NhlScorerBanner::OnDraw(ImGuiIO& io) {
     cut_at_ = -1;
     cuts_seen_ = shown_->cuts;
     visible_ = 1.0f;
+    hidden_ = 0;
     have_anchor_ = false;
     logged_ = false;
     // Its background, fixed for the card's life ("cycle": the next one each card, for previews).
@@ -210,13 +212,16 @@ void NhlScorerBanner::OnDraw(ImGuiIO& io) {
   if (!shown_) return;
   const auto& b = *shown_;
   const float t = float(ImGui::GetTime() - shown_at_);
-  if (t > kPopIn + kHold + kFadeOut) {
+  // Readable for kHold: time out of the shot does not count, unless the game has moved on.
+  const float end = b.over ? kPopIn + kHold : std::min(kPopIn + kHold + hidden_, kLongest - kFadeOut);
+  if (t > end + kFadeOut) {
+    REXLOG_INFO("[scorer-banner] card gone {:.2f} s after it came, on screen for {:.2f} s", t, t - hidden_);
     shown_.reset();
     return;
   }
   const float in = std::clamp(t / kPopIn, 0.0f, 1.0f);
   const float ease = 1.0f - (1.0f - in) * (1.0f - in);
-  float alpha = t > kPopIn + kHold ? 1.0f - (t - kPopIn - kHold) / kFadeOut : ease;
+  float alpha = t > end ? 1.0f - (t - end) / kFadeOut : ease;
   // A camera cut (a celebration shot): the card jumps to the scorer's new place and pops in
   // again there (kCutPop), as if it had hung over him all along.
   if (b.cuts != cuts_seen_) {
@@ -263,6 +268,7 @@ void NhlScorerBanner::OnDraw(ImGuiIO& io) {
     }
   }
   visible_ = std::clamp(visible_ + (off_screen ? -1.0f : 1.0f) * io.DeltaTime / kOffScreenFade, 0.0f, 1.0f);
+  if (visible_ < 0.5f) hidden_ += io.DeltaTime;
   alpha *= visible_;
   const ImVec2 anchor = have_anchor_ ? anchor_ : ImVec2(io.DisplaySize.x / 2, 0.2f * io.DisplaySize.y + card_h + gap);
   const float margin = 12 * s;

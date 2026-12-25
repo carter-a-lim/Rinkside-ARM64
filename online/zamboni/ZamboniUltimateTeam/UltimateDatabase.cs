@@ -339,7 +339,6 @@ public static class UltimateDatabase
                 mTeamId = (uint)reader.GetInt32(reader.GetOrdinal("teamid")),
                 mListTrainingCards = new List<int>(),
                 mUsesRemaining = UltimateTeam.PlayerContracts,
-                mJerseyNumber = UltimateTeam.JerseyOf(cardDbId),
             };
         }
 

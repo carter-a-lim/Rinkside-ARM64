@@ -66,6 +66,8 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/match/live_score.h"
 #include "online/client/social/chat.h"
+#include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/observer.h"
 #include "shared/input/ps_buttons.h"
 #include "shared/media/vp6_bridge.h"
 #include <atomic>
@@ -290,14 +292,7 @@ int64_t BoardTime() {
       std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Mac uses the stock Xbox prompts and does not have the VP6 broadcast overlay.
-bool SonyPrompts() {
-#ifdef __APPLE__
-  return false;
-#else
-  return nhl::ps_buttons::PlayStationPad();
-#endif
-}
+bool SonyPrompts() { return nhl::ps_buttons::PlayStationPad(); }
 
 void RoomTrace(std::string_view line) {
 #ifdef __APPLE__
@@ -307,6 +302,16 @@ void RoomTrace(std::string_view line) {
   if (line == "?wipe") { g_reply = BroadcastWipeActive(); return; }
 #endif
   if (line == "?sony") { g_reply = SonyPrompts(); return; }
+  if (line == "quit") { nhl::observer::ScriptQuit(); return; }  // Stop Spectating (spectate_ui_assets.inc)
+  if (line.starts_with("watch ")) {  // Spectate, in the room or the game browser (spectate_ui_assets.inc)
+    uint64_t id = 0;
+    std::from_chars(line.data() + 6, line.data() + line.size(), id);
+    nhl::midjoin::WatchOnly();
+    const auto started = nhl::observer::RequestSpectate(id);
+    REXLOG_INFO("[observer] Spectate on game {} in the menus: {}", id,
+                started == nhl::observer::SpectateRequest::Started ? "started" : "not possible now");
+    return;
+  }
   if (line.starts_with("board ")) {
     line.remove_prefix(6);
     int count = 0;
@@ -399,12 +404,12 @@ void RoomTrace(std::string_view line) {
     session.live = words[n-2] == "1";
     for (size_t i = 2; i + 4 < n; ++i) session.state += (session.state.empty() ? "" : " ") + words[i];
     if (session.live) {
-      // Only a match that takes joins says how many positions are open; a full one is left out.
+      // Only a match that takes joins says how many positions are open; the others can be watched.
       if (!(std::istringstream(words[n-1]) >> session.open)) session.open = 0;
     } else {
       session.open = session.capacity - session.players;
     }
-    if (session.open > 0) g_building.push_back(session);
+    if (session.open > 0 || session.live) g_building.push_back(session);
     return;
   }
   if (!line.starts_with("?")) return;

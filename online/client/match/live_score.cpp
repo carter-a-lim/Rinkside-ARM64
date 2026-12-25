@@ -12,8 +12,11 @@
 
 #include <rex/logging.h>
 
+#include "generated/default/nhllegacy_init.h"
 #include "online/client/profile/account.h"
+#ifdef _WIN32
 #include "online/client/social/discord_presence.h"
+#endif
 #include "online/client/network/online.h"
 
 namespace nhl::live_score {
@@ -114,8 +117,12 @@ void Run() {
 bool Wanted() {
   // NHL_RINK_FEED: an observer copy's live rink also sends the board (online/client/spectating/rink_feed.cpp).
   // Discord Rich Presence shows the score too, offline included (online/client/social/discord_presence.h).
+#ifdef __APPLE__
+  static const bool wanted = LogOn() || std::getenv("NHL_RINK_FEED") || account::Available();
+#else
   static const bool wanted = LogOn() || std::getenv("NHL_RINK_FEED") || account::Available() ||
                              discord_presence::Enabled();
+#endif
   return wanted;
 }
 
@@ -159,3 +166,24 @@ std::optional<Board> Parse(const std::vector<std::string>& row) {
 }
 
 }  // namespace nhl::live_score
+
+// The scorebug's update (sub_829BCC18, its only caller) asks this first whether to hide it. The
+// scorebug object is in r31, with the texts it gives the overlay as C strings, as of its last
+// refresh (sub_829B7060): clock +68, period +76, home score +118, away score +182, home team
+// +452, away team +484; +524 is 1 while it shows.
+REX_EXTERN(__imp__sub_829B3D70);
+extern "C" REX_FUNC(sub_829B3D70) {
+  const uint32_t bug = ctx.r31.u32;
+  __imp__sub_829B3D70(ctx, base);
+  if (!bug || !nhl::live_score::Wanted() || !REX_LOAD_U8(bug + 524)) return;
+  const auto text = [&](uint32_t offset, uint32_t size) {
+    std::string s;
+    for (uint32_t i = 0; i < size; ++i) {
+      const char c = char(REX_LOAD_U8(bug + offset + i));
+      if (!c) break;
+      s += c;
+    }
+    return s;
+  };
+  nhl::live_score::OnScorebug({text(484, 8), text(182, 8), text(452, 8), text(118, 8), text(76, 32), text(68, 8)});
+}

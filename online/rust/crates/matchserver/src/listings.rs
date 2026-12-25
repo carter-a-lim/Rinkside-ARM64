@@ -216,6 +216,9 @@ fn lobby_listing(app: &App) -> Result<Value> {
         // Key order as Python's dict: the game's keys, then score, sides, quality, events,
         // watchable, watchers, rink.
         let mut m: Map<String, Value> = g.to_json(&person);
+        if g.join["watch"] == true && app.presence.game_draining(&g.id) {
+            m["join"]["watch"] = json!(false);
+        }
         // Who's on which side, from the players' own scoreboards (newer games send it).
         let sides = app.presence.sides_of(&g.players, score.as_ref());
         m.insert("score".into(), json!(score));

@@ -9,6 +9,7 @@
 //                           in, and the game's own goal code does the rest (scorer, celebration,
 //                           stats, the scorer card). Waits for live play; tried each tick until the
 //                           goal handler runs (at most 120 ticks), then logged.
+//   goal:user               the same for the team whose carrier someone plays, once one is: he is the scorer.
 //   end                     the period's clock (game state 0x83C87508 +426, seconds left) drops to 1 s,
 //                           and so does every later period's: the match runs out within seconds (a tie
 //                           still goes to overtime and a shootout: score first).

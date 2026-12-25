@@ -40,6 +40,7 @@ Source doc: `documentation/online/gmc-32-teams.md` (design notes and history of 
 | Game-side 32-team switch | `online/client/gm-connected/gmc32.h`, `online/client/gm-connected/gmc32.cpp` (`nhl_gmc32`, `GMC32(a,b)`, `nhl_gmc32_enter/leave/series`) |
 | Patched game functions (generated) | `online/client/gm-connected/gmc32_patched.gen.cpp`; generator `tools/codegen/gmc32_gen.py`, change list `tools/codegen/gmc32_sites.py` |
 | Game-side fixes for advance/draft/errors | `online/client/gm-connected/gmc_fixes.cpp` |
+| Schedule periods longer than 2 weeks | `online/client/gm-connected/gmc_period.cpp` (1.8a) |
 | Advance speed, reply lookup and timing | `online/client/gm-connected/gmc_perf.h`, `tools/codegen/gmc32_sites.py` performance stage, `tools/tests/gmc_perf.py` |
 | GM Connected ice logo | `online/client/gm-connected/gmc_ice.cpp` (`GmcIce`, `IceAd`), `nhl::branding::GmcIceLogo`, `shared/assets/branding/gm-connected.png` (3.3b) |
 | Game-side tracing (dev) | `online/client/gm-connected/gmc_trace.cpp`, `NHL_GMC_TRACE=1` |
@@ -350,6 +351,8 @@ the old lines and the other GM's the new ones, but in the match both 38,520-byte
 words of heap addresses (+72, +38508), and no sync record differed. So a GM's own latest reading is what their
 team plays with, and the Starting Lineups screen may show the opponent's older lines. `[match-teams]` in the log has a
 digest of both records for every online match, without the words that always differ (`TEAM_PER_COPY`): it must be the same in both players' logs.
+A spectator's copy reads no team from the league: it gets both finished records from the first player's game
+([spectate-and-drop-in.md](spectate-and-drop-in.md)).
 
 ### 1.6 Collections and the generic route
 
@@ -364,6 +367,11 @@ collections with their own identity in `doc_key`: `arenas`(arenaid), `teams`/`st
 (bio.playerId), `teamstats`, `playerstats`, `gamestats`, `draftOrder`(year); `schedule` is keyed by gameId.
 `COMPACT` = {`rookies`, `scoutvisit`, `draftPick`, `freeagent`}: zero-valued fields are dropped in lists (the game's
 records start at 0; its reply buffer is 200 KB).
+
+`leaguetransaction/list` gives each record its place in the log as `leaguetransactionId`. The game posts them all with
+the id 1000, and sorts what it reads by that id, the highest first (`sub_8312BD00`, compare `sub_83121B38`), with a
+sort that scrambles equal ids: the hub's Transactions tab showed blocks of dates out of order. Harness
+`gmc.transactions_in_order`.
 
 `FILTERS` (`filter_keys` in Rust) names the query keys a list is filtered by; **a key it does not name is ignored**, so a
 new one must be added there. Two matter to the advance:
@@ -477,6 +485,59 @@ saves by other members done again`. `gmc: <name> is <xuid>` ties the numbers to 
 
 Checks: `gmc.advance_*` (harness `gmc_advance.rs`). The game's side of a 409 has not been run in the game.
 
+### 1.8a Length of a schedule period (`gmc_period.cpp`)
+
+"NHL Schedule Period" in the league's settings is `gametimeticklength`: a number into the game's days table {3, 7, 14}
+at `0x8216BF04`. The settings menu takes its choices from the row of setting 247 at `0x82052910` (id, label, type,
+lowest, highest, default, count, labels). RinkSide adds three behind the game's own:
+
+| Stored | Choice | Days | Key dates within the season |
+|---|---|---|---|
+| 0, 1, 2 | 3 Days, 1 Week, 2 Weeks | 3, 7, 14 | end the period (the game's own) |
+| 3 | 4 Weeks | 28 | end the period |
+| 4 | Half Season | 92 | passed |
+| 5 | To Season End | to the season's end | passed |
+
+An advance ends in `sub_8316F098`, which makes the next period: day by day until the length is reached or the day is one
+of the league's key dates. `sub_8316E098` lists them as day number and kind; in the first season
+(and kind 14, the June before it):
+
+| Kind | Day | Kind | Day |
+|---|---|---|---|
+| 19 | 27 September, before the season | 18, 2 | 22 and 23 June, the draft |
+| 15 | 30 November, the signing deadline | 12, 13 | 25 to 28 June, 30 June |
+| 5 | 2 March, the trade deadline | 0 | 1 July |
+| 16 | 11 April, after the regular season | 1, 17 | 31 August, 2 October |
+
+Half Season and To Season End pass kinds 15 and 5 and no others. Playoff periods are a round each, whatever the setting.
+The added lengths count in the regular season only (the next key date is kind 15, 5 or 16); the summer goes date by date
+in steps of two weeks at most. The clubs sign the players they lost on 1 July a few with every advance: after one advance
+of 61 days (1 July to 31 August) some farm clubs still had 11 players, too few for a simulated game (`[gmc] simulation:
+side 0 has nobody on the ice`). In steps of two weeks they are filled up by the season's start. `sub_8316F098` refuses a number above 2: the hook on its settings read
+(`sub_83113590`, lr `0x8316F0E0`) answers 2 with the table's third entry set to the choice's days, and for the last two
+passes a list without those two dates.
+
+The game's code counts on two weeks in more places, each fixed in `gmc_period.cpp`:
+
+| Where | With a longer period | Now |
+|---|---|---|
+| `sub_82A26050`, the task that plays the games, through `sub_82BF2570` | asked for the games by first day, first month and last day, the last month being the same or the next: later games were left without a result, and the next advance failed | with more than 28 days the request (`sub_83114DC8`, lr `0x82BF2AC4`) has the real end; never else: at the turn of the year the game asks for the same days a year ago, where no games are |
+| `sub_82BE3898`, adds to an advance's task list (two a day) | wrote past its 64 places: crash in `sub_82BE38B8` | the list grows |
+| `sub_831C1100`, the hub's last results | read past its own table of days (`0x82174C9C`): the hub stayed on "Preparing Hub Screen" | the last 28 days |
+| `sub_831723B8`, the computer clubs' trades and signings, a round per day of the setting, all on the last day | 92 rounds took 100 s | 14 rounds, the game's most |
+| `sub_83134520`, books the days' pay in the GMs' records: payroll x days / season days | the product passed 32 bits from about 61 days on (69,765,000 x 197 was booked as 4,359,406): clubs seemed to have paid next to nothing, could not reach the lowest payroll, and the next advance failed | what the game's sum is short of is added first (`sub_83131000`, lr `0x83134548`) |
+
+- A new length counts from the next period on: the period under way keeps the end it was given.
+- Trades, waivers, offer sheets and the roster clean-up run once per advance. With a long period they wait that long,
+  and GMs get no notice of the deadlines passed on the way.
+- The league service stores the number as it comes; no server change. A commissioner needs a game with these choices: an
+  older one cannot advance such a league (the advance fails and is undone). An older game of another member shows a wrong
+  text for the setting.
+- The three labels have keys of their own (`TXT_RS_PERIOD_*`). No text database has them, so the hook on the text lookup
+  (`sub_8296B2A8`) gives the English text in every language.
+
+Log: `[gmc] period: ...`. Rig: `gmc_advance.ps1 -Period 3|4|5`.
+
 ### 1.9 Schedule (`schedule_route`)
 
 `schedule/list` (optional `startYear/startMonth/startDay/endYear/...` window): if the league has no games and
@@ -538,6 +599,26 @@ would empty the new season's tabs. The advance asks the same lists (`sub_82B7112
 Game side: draft object, lottery and order for 32 teams (16 non-playoff teams; in GM Connected no team is flagged "in
 the playoffs", so the 16 worst of the standings are the lottery's and the 16 best pick 17-32), 7 x 32 picks, pick keys
 (year mod 6) x 224. See `tools/codegen/gmc32_sites.py` stages K/U and `documentation/online/gmc-32-teams.md` ("The Entry Draft").
+
+View Draft Order lists pick **owners**. Each round has 32 original slots, but a trade can give one club several
+picks and leave another with none. `GetDraftTeamIDsByRound` supplies the owners. At startup
+`shared/frontend/branding_assets.cpp` changes `MudLegacyDraftOrder.MAX_TEAMS_PER_PANEL` from 15 to 16 in
+the generated `mudlegacydraftorder.big`. This sets both the row count and the right column's starting rank (17).
+After launching the client, run `python tools/re/test_gmc_draft_order.py --game-root <game> --cache-root <cache>`
+to check the generated movie.
+
+![GM Connected Round 1 with picks 1 through 16 on the left and 17 through 32 on the right](../images/gmc-draft-order.png)
+
+In this simulated season Seattle held its own pick at 10 and Tampa Bay's at 23. The Rangers won the Cup and picked 32nd.
+
+The 30-to-32 league conversion shifts farm keys by two. A traded pick can already use NHL slot 30 (Seattle)
+or 31 (Vegas) in the source data. Applying the farm shift to the owner put Tampa Bay's traded first-rounder
+under 32 (Utica). Both league services correct unmade picks in memory when loading a 32-team template and
+once per existing league (`pickowners` in `gmc_fixes`, after any active advance). Owners 32 and 33 map back to
+30 and 31. Other out-of-range owners revert to the original NHL club when available. If an old client posts
+a farm owner, an existing NHL owner takes precedence. Completed selections and the roster files stay untouched.
+Run the match harness with `--only gmc.draft_32` to check creation, reopening, a stale order post and the rights
+awarded on all 224 picks.
 
 Service side:
 - `player/draftable/<year>` (year = years since 1900): `draft_class(players, year)` = draftable prospects nobody holds

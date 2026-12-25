@@ -167,8 +167,31 @@ fn records_mut<'a>(tpl: &'a mut J, k: &str) -> impl Iterator<Item = &'a mut J> {
     .flatten()
 }
 
+/// A 30-team template conversion shifted Seattle and Vegas like AHL keys. On
+/// stale order posts, prefer the current NHL owner so a later trade survives.
+pub(super) fn pick_owner(pick: &J, stored: Option<&J>) -> Option<i64> {
+    let owner = pick.g("owner").as_id()?;
+    if owner < 32 || pick.g("playerIndex").as_id().unwrap_or(-1) >= 0 {
+        return None;
+    }
+    if let Some(id @ 0..=31) = stored.and_then(|p| p.g("owner").as_id()) {
+        return Some(id);
+    }
+    match owner {
+        32 | 33 => Some(owner - 2),
+        _ => pick.g("origTeamId").as_id().filter(|id| (0..32).contains(id)),
+    }
+}
+
 /// The template repairs, in place: player 0's new id (None when it has no player 0).
 pub fn template(tpl: &mut J) -> R<Option<i64>> {
+    if eq_i(tpl.g("nhlTeams"), 32) {
+        for pick in records_mut(tpl, "draftpicks") {
+            if let Some(owner) = pick_owner(pick, None) {
+                pick.set("owner", J::Int(owner));
+            }
+        }
+    }
     let mut top = 0;
     let mut zero = false;
     for p in records_mut(tpl, "players") {
@@ -215,9 +238,16 @@ pub fn template(tpl: &mut J) -> R<Option<i64>> {
 
 /// The repairs on league `league`, each once; skipped while an advance is unfinished (its snapshot would bring
 /// the old records back), and done at a later request.
-pub fn league(db: &mut Inner, league: i64) -> R<()> {
+pub fn league(db: &mut Inner, league: i64, expanded: bool) -> R<()> {
     if db.exists("SELECT 1 FROM gmc_tick_info WHERE league = ?", [league])? {
         return Ok(());
+    }
+    if expanded && !done(db, league, "pickowners")? {
+        let fixed = db.docs(league, "draftPick")?.iter()
+            .filter_map(|p| pick_owner(p, None).map(|owner| p.with("owner", J::Int(owner))))
+            .collect();
+        db.put(league, "draftPick", fixed)?;
+        db.exec("INSERT OR IGNORE INTO gmc_fixes VALUES (?, 'pickowners')", [league])?;
     }
     players(db, league)?;
     // before `cap`: a player sent down counts on the payroll as an AHL player

@@ -17,7 +17,7 @@ Crate: `online/rust/crates/datatools` (package `rinkside-datatools`). Build only
 |---|---|---|
 | `ui_patch --game <game>` | `tools/content/ui_patch.py` | all 16 menu patches, icon and kit card copies; replaces a hard-linked `_mods` file instead of writing through it, as the script does |
 | `roster_pack --game <game> --name <name> --out <file>` | `tools/content/roster_pack.py` | same `delta` steps, so the same pack bytes and SHA-256 (the roster version) |
-| `art_pack --game <game> --out <dir> [--option NAME=DIR]...` | `tools/content/art_pack.py` | chunks, `.gz` copies (stock zlib, see below), `index.json`, `option-*.json` (CRLF on Windows and LF elsewhere, as `write_text` writes them) |
+| `art_pack --game <game> --out <dir> [--option NAME=DIR]...` | `tools/content/art_pack.py` | expects a staged commentary bank, then writes chunks, `.gz` copies (stock zlib, see below), `index.json`, `option-*.json` (CRLF on Windows and LF elsewhere, as `write_text` writes them) |
 | `roster_xbox export <save> <out>` / `install <roster> <user_data_root> [--name N]` | `tools/content/roster_xbox.py` | |
 | `gmc_template --db <nhlng.db> --meta <nhlng-meta.xml> --out <file>` | `tools/content/gmc_template.py` | the `--db` path only. `--save` (a Be a GM league save) stops with a message: no such save was available to check it against |
 | `gen_import_trace` | `tools/codegen/gen_import_trace.py` | script-relative: run inside the checkout (it needs `generated/default/nhllegacy_init.cpp`) |
@@ -143,8 +143,8 @@ Nothing has been switched. After a passing golden report, these are the exact ch
 
 | Caller | Today | Change to |
 |---|---|---|
-| `tools/deploy/publish_rosters.ps1:30` | `python (Join-Path $repo "tools\content\roster_pack.py") --game $Game --name $Name --out "$out\latest.nhlpack"` | `& $rd roster_pack --game $Game --name $Name --out "$out\latest.nhlpack"` |
-| `tools/deploy/publish_rosters.ps1:38` | `python (Join-Path $repo "tools\content\art_pack.py") --game $Game --out "$out\art" @options` | `& $rd art_pack --game $Game --out "$out\art" @options` |
+| `tools/deploy/publish_rosters.ps1:32` | `python (Join-Path $repo "tools\content\roster_pack.py") --game $Game --name $Name --out "$out\latest.nhlpack"` | `& $rd roster_pack --game $Game --name $Name --out "$out\latest.nhlpack"` |
+| `tools/deploy/publish_rosters.ps1:40` | `python (Join-Path $repo "tools\content\art_pack.py") --game $Game --out "$out\art" --require-commentary @options` | Keep the Python publisher until the Rust tool also generates the bank and rejects missing inputs. |
 | `tools/e2e/roster_restore_menus.ps1:85` | `& py -3 -I (Join-Path $repo "tools\content\roster_xbox.py") install $Save ... --name RestoreTest` | `& $rd roster_xbox install $Save ... --name RestoreTest` |
 | `tools/tests/test_old_roster_upgrade.ps1:66` | `& py -3 -I (Join-Path $PSScriptRoot 'roster_xbox.py') install $Save $user --name OldRoster` | `& $rd roster_xbox install $Save $user --name OldRoster` |
 | `tools/tests/test_roster_update.ps1:63` | `& py -3 -I (Join-Path $PSScriptRoot 'roster_xbox.py') install $Save $user --name Update` | `& $rd roster_xbox install $Save $user --name Update` |

@@ -21,6 +21,91 @@ HUT or GM Connected**. 2026-12-20: HUT gets the PWHL's logo and jersey cards, st
 | Team ids over 255 keep their uniforms; 12-bit arena ids; team / arena caches of 1104 | same |
 | Saves from before it converted (roster, Season, Be a GM, Be a Pro) | `offline/pwhl/save_convert.cpp` |
 
+## English commentary for women
+
+Windows and Mac use the same English audio bank. Once the content release includes
+`audio-speech`, the launcher downloads it with the community roster's media packs.
+Players do not need Python or a decoder. Classic Rosters skips these packs.
+The client checks the bank directory and clip boundaries at startup and keeps
+the original audio if the bank is missing or invalid.
+
+### Preparing a content release
+
+Ship the client and the [normal community content release](../launcher-and-release.md#roster-and-picture-packs).
+The client identifies the player and switches the recording. The content pack
+supplies the edited audio. The existing launcher handles delivery on both platforms.
+
+`tools/deploy/publish_rosters.ps1` runs `tools/content/art_pack.py --require-commentary`.
+The packer builds `_mods/audio/speech/pbp_women.sbs` from the staging game's
+`_compiled/audio` and the current cut sheet before it lists files or clears old chunks.
+This also refreshes a bank from a previous release. The publisher stops before upload
+if the inputs are missing or decoding fails. A separate bank build is unnecessary.
+
+The packer looks for [vgmstream-cli](https://github.com/vgmstream/vgmstream)
+with MPEG support. Set `RINKSIDE_VGMSTREAM` to the executable or put it on PATH.
+Windows can also fetch the pinned Win64 archive on first use. Its SHA-256 is
+checked before extraction, including when reusing the copy in `out/tools`.
+For a local pack build without publishing, run from the source root with a staging copy.
+
+    python3 tools/content/art_pack.py --game "/path/to/game" --out out/art --require-commentary
+
+Verify the complete release index includes `audio-speech` alongside the existing chunks.
+The launcher checks the player's English sample index before installing the bank.
+Test fresh and updated installs with `tools/e2e/content_release_check.ps1`.
+Publishing a speech-only index would remove other media packs.
+
+For audio editing alone, use `tools/content/womens_commentary.py --game <game> --out <folder>`
+to write a separate `audio/speech` tree. Both packers accept `--decoder <executable>`
+and `--recordings <folder>`. The generator splices sounds from the original speaker
+into each line, preserving the other fragments and player names. No speech is synthesized.
+
+The packer writes streamed PCM16BE SPS clips using the
+[EA audio header](https://github.com/vgmstream/vgmstream/blob/master/src/meta/ea_eaac.c)
+and [sample blocks](https://github.com/vgmstream/vgmstream/blob/master/src/layout/blocked_ea_sns.c).
+
+### How the game selects pronouns
+
+The roster has no separate gender column in the player bio. The game exposes the selected `headid`
+for each live player. `kFemaleHeads` in `shared/media/womens_commentary.cpp` lists both female
+Create Player heads (30100 and 30102) and the 59 additional women's models in the current roster.
+Those custom models cover all 294 PWHL players. Keep the list sorted when adding models.
+Team, league, jersey and player database numbers play no part in the decision. If a roster reuses
+a model for people with different pronouns, the model alone cannot distinguish them.
+
+The host scopes the trigger arguments to the current speech event. On a sample lookup by the
+sentence builder it matches both the trigger and the original English stream offset. The subject
+field identifies the individual being discussed, such as the goalie making a save. The guest
+accessor reads that player's active head. Only a match redirects the file and offset for this
+fragment. All other audio uses the original bank. The English index has no transcripts, so this
+covers selected play-by-play and save replay recordings. Other calls may still use masculine
+pronouns. For example, the board scrum trigger supplies no player ID. Leave those calls alone
+unless the subject can be identified. A single cut sheet row assumes every edit in that clip
+refers to the same player.
+
+### Editing and checking a call
+
+In `tools/content/womens_commentary.csv`, each row has an original sample ID, context trigger,
+subject argument and ordered edits. Each edit has the form `sound:start_ms:end_ms` on the original
+timeline. For play-by-play, `sh` replaces the onset of “he” or a contraction. Choose `her`,
+`her_quick`, `her_mid` or `her_high` to match the pace and pitch of “his” or “him”. Use `her_end`
+for a sentence ending. For “her own”, the `her_own`, `her_own_fast`, `her_own_low` and
+`her_own_soft` variants use a softer “h” and an unstressed vowel from the same speaker. Cut just
+after the preceding consonant and at the start of “own”. The packer blends 18 ms into the first
+join and 32–36 ms into the second. Pickup 2273 uses `her_own_end` instead. It keeps the recorded
+transition from the “r” into “own” from sample 1048 and fades back during the vowel. The edited
+clip has the same frame count as the original.
+
+The save replay analyst has separate `replay_sh`, `replay_her` and
+`replay_her_end` sounds. Listen to the joins in context. For a studio take,
+pass `--recordings <folder>` with the full corrected fragment as `<sample ID>.wav` in mono 16-bit
+44100 Hz PCM. The packer uses that recording in place of the splice. Rebuild after changes.
+
+Use `NHL_WOMENS_COMMENTARY_TRACE=1` and a disposable Play Now roster. Give teammates 30100,
+30102, a custom head such as 11343 and a regular men's head. Trade passes, take shots and test
+saves. Save the log and filter for `[commentary]`. Matched samples log the slot and head. Only a
+matching female head should log a replacement offset. Compare the same player after a trade.
+Check the original call returns when the pack is absent and that player names still play.
+
 ## Engine changes
 
 `tools/codegen/pwhl_sites.py` lists every changed instruction (with the reason); `tools/codegen/pwhl_gen.py` copies
@@ -29,7 +114,7 @@ each function from `generated/default/*.cpp`, applies the changes (checking each
 
     python tools/codegen/pwhl_gen.py
 
-37 changes in 29 functions. Two of them were already wrapped in `shared/gameplay/overtime.cpp` (`sub_83322870`, `sub_83324440`):
+41 changes in 29 functions. Two of them were already wrapped in `shared/gameplay/overtime.cpp` (`sub_83322870`, `sub_83324440`):
 the generator names those copies `pwhl_sub_*` and the wrappers call them in place of `__imp__sub_*`; the generator
 stops if a wrapper does not. The dead team-colour probe on `sub_829BCC18` (`shared/diagnostics/diag_hooks.cpp`) was removed.
 
@@ -50,6 +135,92 @@ Rule details (from the update's x86 helpers):
 - **No Escape**: a penalized player's teammates stay on to the face-off. Mark: each player sent to the box (`sub_83322870` -> `sub_83311140`, side r3, roster index r20). Lock (`sub_83324440` before `mr r3,r23`): per side, the on-ice skaters minus the penalized are written to the side object (+0x124 flag, +0x128 slots) and lineup (0x83C875E4 + 24 side), compacted; at strength 4 or 3 the kept skaters are remembered. Apply (`sub_834096A0`'s start): the remembered skaters go back in the lineup when the strength still matches.
 
 The rule message also clears the No Escape state, so nothing carries from one match to the next.
+
+### Jailbreak celebration
+
+The goal handler `sub_83408820` keeps the type 34 event’s scorer in `r24` through the call at `0x83409638`.
+Save that pointer on entry to `sub_8331AB60` before the register is reused. After a release at `0x8331AF50`,
+publish the scorer’s global index (byte +57) together with the released skater in `r28`. A strength check
+alone would also fire for a major or a stacked penalty where nobody left the box. The rule stays offline. The
+call at the start of `sub_834096A0` cancels any pending shot at face-off.
+
+`offline/pwhl/jailbreak_sequence.h` contains the animation keys. The six `nhl09_nis_pbox_aftergoal_*.cba`
+sequences in `gamedata/nis.big` use a 240-tick exit clip (frames 0 through 120 at 30 fps). Jailbreak uses the
+same 30 Hz presentation clock. Edit the keys in rink metres and radians. The first camera looks diagonally
+across the hinged door to show the recoil. The second looks across the threshold, holds the glove taps and
+pulls wide as the scorer turns. Away games mirror Z and heading and use the other door.
+
+The scorer strikes one side of the hinged pane three times. The second skater arrives later for two heavier
+knocks on the other side. Each track keys the recoil distance, contact height, shoulder rotation and lean.
+Animate the released skater first. Both teammates follow the midpoint of that skater's eyes (joints 33
+and 35) as the player stands and steps down. The neck follows the chest lean while the head (joint 10)
+turns independently of the shoulders. Each skater shifts their gaze toward the bench after their own tap.
+
+The glove targets stay fixed in rink space through contact. The arm solver bends the elbow toward the target while
+preserving the skater's bone lengths. The middle knuckle sets the direction of each punch or tap. The line
+from pinky to index knuckle controls wrist roll, keeping the free thumb up and the carrying thumb aligned
+with the stick regardless of the original grip. Each skater holds the middle of the shaft, measured
+from the butt (joint 160) to the blade heel (joint 163). During the knocks the outside elbow draws back.
+The forearm and middle knuckle point in the same direction, perpendicular to the shaft, so the wrist stays
+straight as the shoulder turns. As the skater turns away, the stick pivots at the glove and stays upright
+with a slight outward tilt through both taps and the first stride toward the bench. The released
+player's lead and trailing ankle tracks use rink coordinates so a planted skate can stay put while the hips
+move. The knee solver supports the weight transfer, then the player pushes off into a glide. The box floor is
+about 27.5 cm above the ice at the top of the kickplate. The pelvis, hands and planted ankles start at that
+elevation. The knee follows the blade heading. Align the boot using the ankle-to-blade vector, and pitch it as
+a rigid unit. The leading boot tips up over the sill, pitches down and settles onto the ice. Between frames 73
+and 81 the rear heel rises around a fixed point on the mat. Blend out of toe contact by frame 84. Keep the
+gate open until the trailing blade clears it.
+
+As each player turns toward the bench, the skate rolls about the runner. The hip position relative to the
+blade sets the lean across the edge. Move the ankle around that contact line before solving the knee so
+the boot and shin lean together. The shin pad faces along the skate through the turn. The pushing skate
+rolls onto its inside edge, lifts heel first and turns forward again as the knee comes back under the hip.
+
+The lead skate lands on frame 81 and the first glove tap follows on frame 86. The trailing skate lands on
+frame 97 and the second tap follows on frame 98. Both wrists aim at a moving midpoint with room for the
+padding. The scorer turns up ice after the first tap and pushes toward the team bench. The released skater
+follows and the last teammate turns in behind them. The camera pans with the scorer and cuts at frame 126
+(4.2 s) as the pushing skate comes back under the body, before the three skaters take matching strides.
+The tracks continue past the cut so the skaters and camera are still moving at the edit.
+
+`offline/pwhl/jailbreak.cpp` plays the sequence after the regular goal reactions. The goal update and its
+transition routine both ask `sub_83315808` when the stoppage will finish. When the time remaining reaches the
+transition lead in `0x83CBA564`, Jailbreak starts and both callers receive the same deadline, the start tick
+plus `kBenchCut`. The director counts its transition lead back from that deadline. A skip (+22) bypasses
+the extension.
+
+Seven ticks before the camera cut, the scorebug update in `sub_829BCC18` requests the native hide path
+after the call to `sub_829B3D70` at `0x829BCC40`. This lets the HUD finish its exit before the opening frame.
+The normal HUD decision resumes on a skip or when the shot ends. The bench goal card uses its own script.
+
+The bench choice happens earlier, on the first stoppage tick. The two calls to `sub_834D3260` from the goal
+handler `sub_834D4188` can request a script that goes directly to replay. Script 16 can even target the
+defending skater on a deflection. With a pending offline release, pass the credited scorer and request script
+13 for home or 18 for away. The game's lookup `sub_834D21C8` maps identifiers 53 and 54 in `nis/scripts.bin`
+to those two scripts. STORYTELLER (state 10) plays the corresponding `GC_NHL11_grp_generic_02` bench
+animation and replay. The game still selects the appropriate skating direction, handles the goal card and
+honors skips. Verify the card visually as well as the script log. In a Mac Play Now capture, script 18
+played the bench animation without a card. A repeat with the same script and scorer displayed both.
+
+The sequence binds the released player, goal scorer and another on-ice teammate to the roles. If the scorer
+has already changed lines or has no usable skater pose, another on-ice teammate takes the lead. Each actor's
+initial skeleton supplies the proportions and handedness. The render pass temporarily replaces pose pointers,
+the door angle and other skaters' visibility, and scopes the camera overrides to the rendering thread.
+Stoppage ticks drive the animation. The skaters and camera continue moving until the cut to the bench. The
+sequence is compiled into both clients. It requires no changes to `nis.big` or to the Play Now helper.
+
+To check it in Play Now, enable Jailbreak and score while serving a single minor. Look for the two teammates
+knocking on the moving panel. Check the far skater in profile as well as the scorer. Both should keep their
+chins up and watch the player through the glass, then follow the step down through the glove taps. Check that
+the thumbs stay up through contact and the scorebug stays hidden throughout the shot. Confirm the
+heel lifts, the front blade clears the kickplate and both knees track with the skates. Watch the scorer's
+extended leg for a continuous line from the shin into the boot. During the knocks, check that the carrying
+glove follows the forearm without a sharp bend at the cuff. Check that each glove stays halfway along
+the shaft as the players fall into single file and the cut precedes the scorer's second push. The scorer
+in the bench log should match the first teammate after `with` in the camera log. Check the lead skater’s jersey number
+against the bench fist bumps and goal card before replay. Switch sides and repeat. Skip during the shot and confirm the face-off camera
+returns. A power-play goal and a shorthanded goal with the rule off must leave the broadcast unchanged.
 
 ## Content
 
@@ -126,7 +297,7 @@ install's, so the Blaze server only pairs players on the same one (release the c
 ## Tests
 
 - `tools/e2e/pwhl_check.ps1`: old saves converted at boot, Play Now with the rules forced on (No Escape at 4 and 3
-  skaters, Jailbreak on a shorthanded test goal), `-Rules 0` as the control. 2026-12-17: PASS both.
+  skaters, Jailbreak and a camera on the penalized roster slot after a shorthanded goal), `-Rules 0` as the control.
 - `tools/tests/test_old_roster_upgrade.ps1 -SaveSize 2697804 [-Pwhl -Save <RosterFile>]`: the converted / upgraded
   roster save loaded by the profile's sign-in, no "damaged" popup. 2026-12-17: PASS both.
 - `tools/e2e/otp_match.ps1 -Versus -GameRoot <PWHL game> -Env NHL_PWHL_RULES=7,...`: an online Versus match on the

@@ -11,12 +11,20 @@ bin="$contents/MacOS"
 icons="$stage/RinkSide.iconset"
 mkdir -p "$bin" "$contents/Resources" "$icons"
 cp launcher/macos/Info.plist "$contents/"
+# Optional local test build with a warm referee animation cache.
+if [[ -n "${NHL_OFFICIALS_STRIDES:-}" ]]; then
+    mkdir -p "$contents/Resources/officials"
+    cp "$NHL_OFFICIALS_STRIDES"/official-{forward,backward}-v1.bin "$contents/Resources/officials/"
+fi
 # Reuse the same numbered resources as the PC client.
 art=shared/assets/branding
 mkdir -p "$contents/Resources/branding"
 while read -r id path; do
     cp "$art/$path" "$contents/Resources/branding/$id"
 done < <(awk '/RCDATA .*\.(png|bc3)"/ {gsub(/"@RINKSIDE_BRANDING@\/|"/, "", $3); print $1, $3}' "$art/branding.rc.in")
+while read -r id path; do
+    cp "shared/assets/modern-teams/$path" "$contents/Resources/branding/$id"
+done < <(awk '/RCDATA .*\.png"/ {gsub(/"@RINKSIDE_MODERN_LOGOS@\/|"/, "", $3); print $1, $3}' shared/assets/modern-teams/logos.rc.in)
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" launcher/app/icons/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
     if ((size < 512)); then

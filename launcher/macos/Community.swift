@@ -80,8 +80,8 @@ private func communityText(height: CGFloat) -> (NSScrollView, NSTextView) {
     return (scroll, text)
 }
 
-// The helper holds the account token. Only chat and the public lobby summary
-// cross the private socket. The game cannot supply a URL or arbitrary request.
+// The helper holds the account token. Chat, live scores and the lobby summary
+// use fixed routes. The game cannot supply a URL or arbitrary request.
 struct CommunityBridge {
     let service: RinkSideService
     let token: String
@@ -91,6 +91,9 @@ struct CommunityBridge {
         let after: UInt64?
         let text: String?
         let lobbies: Bool?
+        let route: String?
+        let method: String?
+        let body: String?
     }
     private struct Reply: Encodable {
         var error: String?
@@ -100,6 +103,10 @@ struct CommunityBridge {
     private func reply(_ data: Data) async throws -> Data {
         let request = try JSONDecoder().decode(Request.self, from: data)
         let encoder = JSONEncoder()
+        if let route = request.route, let method = request.method {
+            return try await service.gameRequest(route: route, method: method,
+                                                 body: request.body ?? "", token: token)
+        }
         if request.lobbies == true {
             let rooms: LobbySnapshot = try await service.get("api/lobbies")
             return try encoder.encode(Reply(summary: rooms.summary))
@@ -121,7 +128,7 @@ struct CommunityBridge {
             var request = Data()
             for try await byte in local.bytes {
                 if byte != 10 {
-                    guard request.count < 2048 else { return }
+                    guard request.count < 4 * 1024 * 1024 else { return }
                     request.append(byte)
                     continue
                 }

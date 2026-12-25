@@ -1,10 +1,18 @@
 #include "online/client/profile/account.h"
 
+#ifdef __APPLE__
+#include "shared/app/macos/community.h"
+#include <strings.h>
+using DWORD = uint32_t;
+using INTERNET_PORT = uint16_t;
+constexpr INTERNET_PORT INTERNET_DEFAULT_HTTPS_PORT = 443, INTERNET_DEFAULT_HTTP_PORT = 80;
+#define _stricmp strcasecmp
+#else
 #include <windows.h>
 #include <winhttp.h>
 
 #include "online/client/network/http_session.h"
-
+#endif
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -34,6 +42,7 @@ struct Server {
   bool secure = true;
 };
 
+#ifndef __APPLE__
 struct Internet {
   HINTERNET handle;
   explicit Internet(HINTERNET h) : handle(h) {}
@@ -43,7 +52,7 @@ struct Internet {
   operator HINTERNET() const { return handle; }
   explicit operator bool() const { return handle != nullptr; }
 };
-
+#endif
 std::optional<Server> ParseServer(std::string url) {
   Server server;
   if (url.starts_with("https://")) {
@@ -86,6 +95,14 @@ struct Reply {
 Reply Request(const Server& server, const std::string& token, const wchar_t* method,
               const std::wstring& path, const std::string& body = "", DWORD timeout_ms = kTimeoutMs) {
   Reply reply;
+#ifdef __APPLE__
+  std::string text;
+  reply.status = nhl::mac::CommunityRequest(method, path, body, text);
+  reply.body = Json::parse(text, nullptr, false);
+  if (reply.body.is_discarded()) reply.body = Json();
+  return reply;
+}
+#else
   const HINTERNET session = HttpSession();
   if (!session) return reply;
   Internet connection(WinHttpConnect(session, server.host.c_str(), server.port, 0));
@@ -123,7 +140,7 @@ Reply Request(const Server& server, const std::string& token, const wchar_t* met
   if (reply.body.is_discarded()) reply.body = Json();
   return reply;
 }
-
+#endif
 int IntOr(const Json& j, const char* key, int fallback = 0) {
   auto it = j.find(key);
   return it != j.end() && it->is_number() ? it->get<int>() : fallback;
@@ -204,6 +221,12 @@ Friends ParseFriends(const Json& j) {
 class Client {
  public:
   Client() {
+#ifdef __APPLE__
+    const char* url = std::getenv("NHL_MATCH_SERVER");
+    const char* name = std::getenv("NHL_PROFILE_NAME");
+    if (url && *url && std::getenv("RINKSIDE_CHAT_SOCKET") && !std::getenv("NHL_VPAD_STDIN"))
+      server_ = ParseServer(url);
+#else
     const char* token = std::getenv("NHL_ACCOUNT_TOKEN");
     const char* url = std::getenv("NHL_MATCH_SERVER");
     const char* name = std::getenv("NHL_PROFILE_NAME");
@@ -211,6 +234,7 @@ class Client {
       server_ = ParseServer(url);
       token_ = token;
     }
+#endif
     if (name) username_ = name;
     // The account name can change while the game runs (a rename on the site or by an admin):
     // ask /api/me every minute and follow it.
@@ -302,7 +326,11 @@ class Client {
         }
         if (was != now) {
           // Readers that take the name from the environment (shared/profile/profile.cpp's online name) see it too.
+#ifdef __APPLE__
+          setenv("NHL_PROFILE_NAME", now.c_str(), 1);
+#else
           _putenv_s("NHL_PROFILE_NAME", now.c_str());
+#endif
           if (!was.empty()) REXLOG_INFO("[account] renamed: {} is now {}", was, now);
         }
       }
@@ -434,9 +462,11 @@ LiveGame ParseLiveGame(const Json& g) {
     const std::string when = StringOr(*s, "period") + " " + StringOr(*s, "clock");
     if (when.size() > 1) out.board += ", " + when;
   }
+  if (const auto w = g.find("watchers"); w != g.end() && w->is_array()) out.watchers = int(w->size());
   if (const auto j = g.find("join"); j != g.end() && j->is_object()) {
     out.joinable = j->value("ok", false);
     out.in_progress = j->value("in_progress", false);
+    out.watchable = j->value("watch", false);
     out.why = StringOr(*j, "why");
     out.access = StringOr(*j, "access");
     if (const auto o = j->find("open"); o != j->end() && o->is_array())
@@ -469,27 +499,35 @@ LiveGames GetLiveGames() {
   return c.live_;
 }
 
-void JoinLiveGame(const std::string& game_id, const std::string& seat, const std::string& password) {
+static void AskForGame(const std::string& game_id, const std::string& seat, const std::string& password, bool watch) {
   Client& c = TheClient();
   {
     std::lock_guard lock(c.mutex_);
-    c.join_status_ = "Joining...";
+    c.join_status_ = watch ? "Opening the match..." : "Joining...";
     c.join_game_ = game_id;
     c.join_status_at_ = std::chrono::steady_clock::now();
   }
-  c.Post([&c, game_id, seat, password] {
-    Json body{{"gameId", game_id}, {"seat", seat}};
+  c.Post([&c, game_id, seat, password, watch] {
+    Json body{{"gameId", game_id}};
+    if (!watch) body["seat"] = seat;
     if (!password.empty()) body["password"] = password;
-    Reply r = c.Call(L"POST", L"/api/join", body.dump());
+    Reply r = c.Call(L"POST", watch ? L"/api/spectate" : L"/api/join", body.dump());
     const std::string status = StringOr(r.body, "status");
-    REXLOG_INFO("[join] game {} seat '{}': {} {}", game_id, seat, r.status, r.status == 200 ? status : StringOr(r.body, "error"));
+    REXLOG_INFO("[join] {} game {} seat '{}': {} {}", watch ? "watch" : "join", game_id, seat, r.status, r.status == 200 ? status : StringOr(r.body, "error"));
     std::lock_guard lock(c.mutex_);
-    c.join_status_ = r.status == 200 ? (status == "no_client" ? "Your game isn't online yet: it joins once it is." : "Joining the game...")
+    c.join_status_ = r.status == 200 ? (status == "no_client" ? (watch ? "Your game isn't online yet: you'll watch once it is." : "Your game isn't online yet: it joins once it is.")
+                                                                   : watch ? "Opening the match..." : "Joining the game...")
                      : r.status == 0 ? "Can't reach the RinkSide server."
                                      : StringOr(r.body, "error", "The server said no.");
     c.join_status_at_ = std::chrono::steady_clock::now();
   });
 }
+
+void JoinLiveGame(const std::string& game_id, const std::string& seat, const std::string& password) {
+  AskForGame(game_id, seat, password, false);
+}
+
+void WatchLiveGame(const std::string& game_id, const std::string& password) { AskForGame(game_id, "", password, true); }
 
 std::string JoinStatus() {
   Client& c = TheClient();

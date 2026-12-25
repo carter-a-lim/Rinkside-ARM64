@@ -516,8 +516,10 @@ public static class EashlStats
             Kind.Xp => $"COALESCE(SUM({GameXp(Col)}) FILTER (WHERE created_at >= TIMESTAMP '{LevelSince()}'), 0)",
             Kind.LastXp => $"COALESCE((SELECT {GameXpPart(Col, s.Column)} FROM reports_otp WHERE user_id = {user} AND {played} " +
                            $"AND {AtPosition(pos)} AND created_at >= TIMESTAMP '{LevelSince()}' ORDER BY created_at DESC, game_id DESC LIMIT 1), 0)",
+            // A grade outside 0..100 is left out: the game reports one that is no number as 0x80000000,
+            // and crashes on an average made from it (#538).
             _ => $"COALESCE(ROUND((SELECT AVG({Col(s.Column)}) FROM (SELECT {Col(s.Column)} FROM reports_otp " +
-                 $"WHERE user_id = {user} AND {played} AND {AtPosition(s.Pos)} ORDER BY created_at DESC LIMIT 10) w)), 0)"
+                 $"WHERE user_id = {user} AND {played} AND {AtPosition(s.Pos)} AND COALESCE({Col(s.Column)}, 0) BETWEEN 0 AND 100 ORDER BY created_at DESC LIMIT 10) w)), 0)"
         });
         return $"SELECT {string.Join(", ", select.Select(x => $"CAST({x} AS BIGINT)"))} FROM reports_otp " +
                $"WHERE user_id = {user} AND {played} AND {AtPosition(pos)}";

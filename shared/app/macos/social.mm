@@ -12,8 +12,22 @@
 #include "shared/performance/perf_mode.h"
 #include "shared/renderer/core/nhl_settings.h"
 #include "online/client/network/online.h"
+#include "online/client/lobby/lobby_pictures.h"
+#include "online/client/match/scorer_banner.h"
+#include "online/client/profile/level_card.h"
+#include "online/client/spectating/spectate_ui.h"
+#include "online/client/match/attention.h"
+
+namespace nhl::attention {
+void Request(const char*) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!NSApp.active) [NSApp requestUserAttention:NSInformationalRequest];
+  });
+}
+}
 #include "online/client/profile/account.h"
 #include "online/client/social/chat.h"
+#include "online/client/social/voice.h"
 #include "online/client/social/chat_filter.h"
 #include "online/client/social/friends_invites.h"
 
@@ -33,6 +47,7 @@ struct Event {
   bool down = false;
 };
 std::atomic_bool captured{false};
+std::atomic<bool> talkHeld{false};
 std::mutex input_mutex;
 std::vector<Event> events;
 
@@ -50,7 +65,15 @@ bool Watch(void*, SDL_Event* e) {
       item.button = e->gbutton.button;
       item.down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
       break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      talkHeld.store(false);
+      return true;
+    case SDL_EVENT_KEY_UP:
+      if (e->key.key == SDLK_V) talkHeld.store(false);
+      return true;
     case SDL_EVENT_KEY_DOWN:
+      if (e->key.key == SDLK_V && !e->key.repeat)
+        talkHeld.store(!captured.load() && !(e->key.mod & SDL_KMOD_GUI));
       if (e->key.repeat && e->key.key != SDLK_BACKSPACE && e->key.key != SDLK_UP && e->key.key != SDLK_DOWN) return true;
       item.key = e->key.key;
       if (e->key.mod & SDL_KMOD_GUI) {
@@ -92,6 +115,47 @@ void Label(NSString* text, NSRect r, CGFloat size, unsigned color = white,
   [text drawInRect:r withAttributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:Color(color),
                                        NSParagraphStyleAttributeName:style}];
 }
+// The guest has already moved each name to leave a gap for its picture.
+// Map the title's 720p coordinates into Metal's aspect-fit viewport.
+void DrawLobbyPictures(const std::vector<lobby_pictures::Label>& labels, CGFloat w, CGFloat h) {
+  const CGFloat scale = std::min(w / 1280, h / 720);
+  const CGFloat left = (w - 1280 * scale) / 2, top = (h - 720 * scale) / 2;
+  constexpr int side = lobby_pictures::kPicturePixels;
+  for (const auto& item : labels) {
+    const CGFloat d = item.size * scale, cy = top + item.y * scale;
+    const NSRect box = NSMakeRect(left + item.x * scale, cy - d / 2, d, d);
+    [NSGraphicsContext saveGraphicsState];
+    auto context = NSGraphicsContext.currentContext.CGContext;
+    CGContextSetAlpha(context, item.alpha);
+    CGContextBeginTransparencyLayer(context, nullptr);
+    if (item.verified) {
+      const CGFloat badge = item.badge_size * scale;
+      const NSRect mark = NSMakeRect(left + item.badge_x * scale, cy - badge / 2, badge, badge);
+      Fill(mark, ice, 1, badge / 2);
+      Label(@"✓", mark, badge * .76, dark, NSFontWeightHeavy, NSTextAlignmentCenter);
+    }
+    [[NSBezierPath bezierPathWithOvalInRect:box] addClip];
+    Fill(box, dark, 1, 0);
+    if (item.picture && item.picture->rgba.size() == side * side * 4) {
+      NSBitmapImageRep* image = [[NSBitmapImageRep alloc]
+          initWithBitmapDataPlanes:nullptr pixelsWide:side pixelsHigh:side bitsPerSample:8 samplesPerPixel:4
+          hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+          bytesPerRow:side * 4 bitsPerPixel:32];
+      if (image.bitmapData) {
+        std::copy(item.picture->rgba.begin(), item.picture->rgba.end(), image.bitmapData);
+        [image drawInRect:box fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                 fraction:1 respectFlipped:YES hints:nil];
+      }
+    } else {
+      NSString* name = Text(item.name);
+      if (name.length)
+        Label([name substringWithRange:[name rangeOfComposedCharacterSequenceAtIndex:0]], box, d * .68,
+              white, NSFontWeightBold, NSTextAlignmentCenter);
+    }
+    CGContextEndTransparencyLayer(context);
+    [NSGraphicsContext restoreGraphicsState];
+  }
+}
 constexpr int rows = 7;
 struct Effect { NSString* __unsafe_unretained label; uint32_t mask; };
 constexpr Effect effects[] = {
@@ -99,8 +163,11 @@ constexpr Effect effects[] = {
     {@"Glass reflections", perf::kHideGlassReflection}, {@"Shadows", perf::kHideShadows},
     {@"Coaches", perf::kHideCoaches}, {@"Camera flashes", perf::kHideCrowdFlashes},
     {@"Skate spray and particles", perf::kHideParticles},
+    {@"Four officials", perf::kHideExtraOfficials},
 };
-constexpr int resetRow = 1 + int(std::size(effects));
+constexpr int goalCardRow = 1 + int(std::size(effects));
+constexpr int voiceRow = goalCardRow + 1;
+constexpr int resetRow = voiceRow + 1;
 
 constexpr char keys[] = "QWERTYUIOPASDFGHJKL!ZXCVBNM.,?1234567890";
 constexpr int columns = 10;
@@ -122,7 +189,12 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   bool loaded, session, league, padKeys, hideChat, waitRelease;
   std::string sender, invitation, draft;
   int selected, first, letter, scroll, frameRate;
-  bool socialEnabled;
+  bool socialEnabled, showGoals, joining;
+  Uint64 nextCards, goalUntil, lastGoal;
+  std::optional<scorer_banner::Banner> goal;
+  std::optional<level_card::Card> level;
+  spectate_ui::JoinCard join;
+  std::vector<lobby_pictures::Label> pictures;
   Uint64 nextPerformanceRefresh;
   Uint64 nextRefresh, nextLobby, lastRevision, nextToast;
   std::vector<Hit> hits;
@@ -210,13 +282,22 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
     if (selected == resetRow) {
       if (action != Action::Accept) return;
       perf::SetCrowdMode(perf::kCrowdFull);
-      perf::SetHidden(0);
+      perf::SetHidden(perf::GetHidden() & perf::kHideExtraOfficials);
       SaveCrowdMode(perf::kCrowdFull);
       SavePerfHide(0);
     } else if (selected == 0) {
       const int mode = (perf::GetCrowdMode() + (action == Action::Left ? 2 : 1)) % 3;
       perf::SetCrowdMode(mode);
       SaveCrowdMode(mode);
+    } else if (selected == voiceRow) {
+      const int current = !voice::Enabled() ? 0 : voice::GetMode() == voice::Mode::kPushToTalk ? 1 : 2;
+      const int next = (current + (action == Action::Left ? 2 : 1)) % 3;
+      if (next) voice::SetMode(next == 1 ? voice::Mode::kPushToTalk : voice::Mode::kOpenMic);
+      voice::SetEnabled(next != 0);
+    } else if (selected == goalCardRow) {
+      showGoals = action == Action::Left ? false : action == Action::Right ? true : !showGoals;
+      SaveGoalCards(showGoals);
+      if (!showGoals) goal.reset();
     } else {
       const auto bit = effects[selected - 1].mask;
       const auto current = perf::GetHidden();
@@ -224,7 +305,10 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
                         action == Action::Right ? current & ~bit : current ^ bit;
       if (next != current) {
         perf::SetHidden(next);
-        SavePerfHide(next & ~perf::kHideExtraOfficials);
+        if (bit == perf::kHideExtraOfficials)
+          SaveFourOfficials(!(next & bit));
+        else
+          SavePerfHide(next & ~perf::kHideExtraOfficials);
       }
     }
     return;
@@ -295,6 +379,12 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   }
 }
 - (void)key:(SDL_Keycode)key {
+  if (key == SDLK_F7 && voice::Enabled()) {
+    voice::SetMicMuted(!voice::MicMuted());
+    chat::PostMatchNotice("Voice", voice::MicMuted() ? "Microphone muted" : "Microphone unmuted");
+    self.needsDisplay = YES;
+    return;
+  }
   if (key == SDLK_F6) { hideChat = !hideChat; self.needsDisplay = YES; return; }
   if (panel == Panel::Invite && chat::InMatch()) {
     if (key == SDLK_F3) [self act:Action::Accept];
@@ -361,6 +451,25 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
 - (void)tick {
   const auto now = SDL_GetTicks();
   const bool playing = socialEnabled && chat::InMatch();
+  // Read the shared Windows/Mac presentation state without guest work on the AppKit thread.
+  if (now >= nextCards) {
+    const bool visible = goal || level || joining || !pictures.empty();
+    if (socialEnabled && !playing) pictures = lobby_pictures::Current();
+    else pictures.clear();
+    if (auto latest = scorer_banner::Latest()) {
+      if (lastGoal != latest->serial) {
+        lastGoal = latest->serial;
+        goalUntil = showGoals ? now + 6350 : 0;
+      }
+      if (showGoals && now < goalUntil) goal = std::move(latest);
+    }
+    if (now >= goalUntil) goal.reset();
+    level = level_card::Current();
+    join = {};
+    joining = socialEnabled && spectate_ui::JoinCardNow(&join);
+    if (visible || goal || level || joining || !pictures.empty()) self.needsDisplay = YES;
+    nextCards = now + (goal ? 16 : pictures.empty() ? 100 : 33);
+  }
   const auto current = socialEnabled ? chat::CurrentRoom() : Room::kNone;
   if (current != room) {
     room = current;
@@ -473,9 +582,62 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
     Label(title,box,15,primary ? dark : white,NSFontWeightBold,NSTextAlignmentCenter);
     hits.push_back({box,action,-1});
   };
+  if (!pictures.empty()) DrawLobbyPictures(pictures, w, h);
+  if (panel == Panel::None && joining) {
+    if (join.cover) Fill(NSMakeRect(0,0,w,h),dark,1,0);
+    const auto& c = join.chooser;
+    const CGFloat x = (w-510)/2, y = (h-320)/2;
+    card(NSMakeRect(x,y,510,320),Text(join.title));
+    if (c.on) {
+      static NSString* positions[] = {@"G",@"LD",@"RD",@"LW",@"C",@"RW"};
+      for (int column = 0; column < 2; ++column) {
+        const CGFloat left = x+14+245*column;
+        Label(Text(column ? c.home : c.away),NSMakeRect(left,y+40,235,29),16,ice,NSFontWeightBold);
+        for (int row = 0; row < 6; ++row) {
+          const int i = (1-column)*6+row;
+          const CGFloat top = y+70+row*33;
+          const bool pick = i == c.pick;
+          Fill(NSMakeRect(left,top,235,30),pick ? ice : 0x15314b);
+          Label(positions[row],NSMakeRect(left+9,top,38,30),14,pick ? dark : ice,NSFontWeightBold);
+          Label(c.open[i] ? @"Open" : c.names[i].empty() ? @"CPU" : Text(c.names[i]),
+                NSMakeRect(left+49,top,178,30),14,pick ? dark : white);
+        }
+      }
+      Label(@"A   Join      B   Cancel",NSMakeRect(x+18,y+275,470,30),14,muted);
+    } else {
+      CGFloat top = y+52;
+      for (const auto& line : join.lines) {
+        Label(Text(line),NSMakeRect(x+18,top,474,30),16);
+        if ((top += 32) > y+285) break;
+      }
+    }
+  } else if (panel == Panel::None && level) {
+    const CGFloat x = (w-360)/2, y = h-160;
+    card(NSMakeRect(x,y,360,112),Text(level->gamertag));
+    if (level->after) {
+      const auto& line = *level->after;
+      Label([NSString stringWithFormat:@"LEVEL %d    ·    %lld XP",line.level,line.xp],
+            NSMakeRect(x+18,y+40,325,26),16,ice,NSFontWeightBold);
+      Fill(NSMakeRect(x+18,y+79,324,7),0x28465f);
+      if (line.level_next > 0) Fill(NSMakeRect(x+18,y+79,324*std::clamp(double(line.level_xp)/line.level_next,0.,1.),7),ice);
+    } else {
+      Label(level->gave_up ? @"Results unavailable" : @"Waiting for match results…",NSMakeRect(x+18,y+46,320,42),15,muted);
+    }
+  } else if (panel == Panel::None && goal && !goal->off_scorer) {
+    const auto& b = *goal;
+    const auto at = scorer_banner::PlayerScreen(b.player);
+    const CGFloat x = std::clamp(at ? (1.+at->x)*w/2-145 : (w-290)/2, 12., std::max(12.,w-302));
+    const CGFloat y = std::clamp(at ? (1.-at->y)*h/2-116 : h-132, 12., std::max(12.,h-106));
+    card(NSMakeRect(x,y,290,92),Text(b.gamertag));
+    Label([NSString stringWithFormat:@"GOAL  ·  %d",b.goals_this_game],NSMakeRect(x+18,y+42,140,20),14,ice,NSFontWeightBold);
+    if (b.level > 0) Label([NSString stringWithFormat:@"LVL  %d",b.level],NSMakeRect(x+175,y+42,96,20),14,ice,NSFontWeightBold,NSTextAlignmentRight);
+    if (b.goals >= 0 && b.assists >= 0) Label([NSString stringWithFormat:@"%d G     %d A     %d PTS     %d GP",
+         b.goals,b.assists,b.points,b.games],NSMakeRect(x+18,y+62,255,23),13,muted);
+  }
   if (panel == Panel::Performance) {
-    const CGFloat x = 22, y = (h - 458) / 2, width = 396;
-    card(NSMakeRect(x,y,width,458), @"PERFORMANCE");
+    constexpr CGFloat footer = 79 + 38 * resetRow, height = footer + 75;
+    const CGFloat x = 22, y = (h - height) / 2, width = 396;
+    card(NSMakeRect(x,y,width,height), @"PERFORMANCE");
     Label(frameRate ? [NSString stringWithFormat:@"%d FPS",frameRate] : @"— FPS",
           NSMakeRect(x+260,y+5,116,38),17,ice,NSFontWeightBold,NSTextAlignmentRight);
     NSString* thermal = @"Normal";
@@ -495,7 +657,7 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
       const bool active = i == selected;
       Fill(line,active ? 0x184161 : 0x10253b);
       if (active) Fill(NSMakeRect(x+10,top+5,3,25),ice,1,1);
-      Label(i ? effects[i-1].label : @"Crowd",NSMakeRect(x+21,top,217,35),15,white,
+      Label(i == voiceRow ? @"Voice chat  ·  F7 mute" : i == goalCardRow ? @"Goal cards" : i ? effects[i-1].label : @"Crowd",NSMakeRect(x+21,top,217,35),15,white,
             active ? NSFontWeightBold : NSFontWeightMedium);
       if (!i) {
         Label(crowds[perf::GetCrowdMode()],NSMakeRect(x+238,top,119,35),15,ice,NSFontWeightSemibold,NSTextAlignmentCenter);
@@ -503,20 +665,27 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
         Label(@"›",NSMakeRect(x+356,top,22,34),23,ice,NSFontWeightBold,NSTextAlignmentCenter);
         hits.push_back({NSMakeRect(x+207,top,36,35),Action::Left,i});
       } else {
-        const bool on = !(hidden & effects[i-1].mask);
+        if (i == voiceRow) {
+          NSString* mode = !voice::Enabled() ? @"Off" : voice::MicMuted() ? @"Muted" :
+              voice::GetMode() == voice::Mode::kPushToTalk ? @"Hold V" : @"Open mic";
+          Label(mode,NSMakeRect(x+238,top,130,35),15,ice,NSFontWeightSemibold,NSTextAlignmentRight);
+          hits.push_back({line,Action::Accept,i});
+          continue;
+        }
+        const bool on = i == goalCardRow ? showGoals : !(hidden & effects[i-1].mask);
         Label(on ? @"On" : @"Off",NSMakeRect(x+277,top,49,35),14,on ? ice : muted,NSFontWeightSemibold,NSTextAlignmentRight);
         Fill(NSMakeRect(x+336,top+8,36,19),on ? ice : 0x496076,1,10);
         Fill(NSMakeRect(x+(on ? 355 : 339),top+11,13,13),on ? dark : white,1,7);
       }
       hits.push_back({line,Action::Accept,i});
     }
-    NSRect reset = NSMakeRect(x+10,y+383,246,36);
+    NSRect reset = NSMakeRect(x+10,y+footer,246,36);
     Fill(reset,selected == resetRow ? ice : 0x213b55);
     Label(@"Restore full quality",reset,15,selected == resetRow ? dark : white,NSFontWeightBold,NSTextAlignmentCenter);
     hits.push_back({reset,Action::Accept,resetRow});
-    button(NSMakeRect(x+264,y+383,122,36),@"Done",Action::Back);
+    button(NSMakeRect(x+264,y+footer,122,36),@"Done",Action::Back);
     Label(@"↑ ↓  Select      ← →  Adjust      A  Toggle      B / Esc  Close",
-          NSMakeRect(x+12,y+423,width-24,30),13,muted,NSFontWeightMedium,NSTextAlignmentCenter);
+          NSMakeRect(x+12,y+footer+40,width-24,30),13,muted,NSFontWeightMedium,NSTextAlignmentCenter);
   } else if (panel == Panel::Invite) {
     bool playing = chat::InMatch();
     CGFloat x = playing ? w-398 : (w-458)/2, y = playing ? 16 : (h-162)/2;
@@ -616,6 +785,7 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
 @end
 
 namespace nhl::social {
+bool PushToTalkHeld() { return talkHeld.load() && !captured.load(); }
 bool Capturing() { return captured.load(); }
 void Tick(int fps) {
   static RSSocialView* overlay;
@@ -636,6 +806,10 @@ void Tick(int fps) {
       if (!overlay) SDL_AddEventWatch(Watch,nullptr);
       overlay = [[RSSocialView alloc] initWithFrame:native.contentView.bounds];
       overlay->gameWindow = window;
+      overlay->showGoals = LoadGoalCards();
+      // Offline loopback has no network pump to start the shared mixer.
+      if (std::getenv("NHL_VOICE_LOOPBACK") && voice::Enabled()) (void)voice::GetStatus();
+      scorer_banner::Enabled();
       overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
       overlay.wantsLayer = YES;
       [native.contentView addSubview:overlay positioned:NSWindowAbove relativeTo:nil];

@@ -6,12 +6,16 @@
 // to +458 or its inverse. sub_834665C0 copies the getter into camera state +833
 // ([0x83C9152C]) every frame, and the follow cameras mirror their target when it is 1.
 // The probe logs the setter, cut-in creations, +833 changes and the +833 readers that
-// ran since the last change.
+// ran since the last change, and once a second in play how far off the puck the main camera looks.
 
+#include <bit>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <string>
 
 #include <rex/hook.h>
@@ -19,6 +23,8 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/diagnostics/trajectory_body.h"
+#include "online/client/netplay/sim_pass.h"
 
 REX_EXTERN(__imp__sub_83463060);
 REX_EXTERN(__imp__sub_83463040);
@@ -85,6 +91,24 @@ void Report(uint8_t* base) {
   g_seen = 0;
 }
 
+// The main camera's heading against the puck's direction from it: a follow camera at the wrong end looks
+// at the puck's mirror image. Cut-ins (ids above 0x17) frame something else.
+void ReportAim(uint8_t* base) {
+  static auto last = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  const uint32_t dir = REX_LOAD_U32(kDirector), puck = REX_LOAD_U32(0x83C1D274);
+  if (now - last < std::chrono::seconds(1) || !dir || !puck || !ReadPlayState(base).live()) return;
+  const uint32_t id = REX_LOAD_U32(dir + 0x1C0), camera = REX_LOAD_U32(dir + 584), body = REX_LOAD_U32(puck + 0x20);
+  if (id > 0x17 || REX_LOAD_U8(dir + 461) || !camera || !body || !nhl::trajectory::BodySize(REX_LOAD_U32(body))) return;
+  last = now;
+  const auto f = [&](uint32_t at) { return std::bit_cast<float>(uint32_t(REX_LOAD_U32(at))); };
+  const float x = f(camera + 16), z = f(camera + 24), px = f(body + nhl::trajectory::kPosition), pz = f(body + nhl::trajectory::kPosition + 8);
+  const float off = std::remainder(f(camera + 36) - std::atan2(px - x, pz - z), 2 * std::numbers::pi_v<float>);
+  REXLOG_INFO("[cam-probe] aim: id {} end {} ends swapped {} camera ({:.1f},{:.1f}) puck ({:.1f},{:.1f}) off {:.0f} deg", id,
+              uint8_t(REX_LOAD_U8(dir + 458)), uint8_t(REX_LOAD_U8(0x83C87508 + 424)), x, z, px, pz,
+              std::abs(off) * 180 / std::numbers::pi_v<float>);
+}
+
 }  // namespace
 
 void CamProbeSeenShootout(int which) { Seen(11 + which); }
@@ -139,7 +163,9 @@ void CamProbeCutIn(PPCContext& ctx, uint8_t* base) {
 
 // After sub_834665C0.
 void CamProbeRefreshed(uint8_t* base) {
-  if (g_on) Report(base);
+  if (!g_on) return;
+  Report(base);
+  ReportAim(base);
 }
 
 // Experiment: NHL_CAM_FORCE=0|1 makes the director's end orientation that value.

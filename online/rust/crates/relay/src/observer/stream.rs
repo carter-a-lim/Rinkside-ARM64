@@ -41,6 +41,8 @@ const MEMORY_BLOCKS: usize = (32 << 20) / BLOCK;
 // At most this much of one observer's log per send, so one joiner's catch-up cannot hold the others.
 const SEND_CHUNK: u64 = 256 * 1024;
 const SNAP_LIMIT: i32 = 64 * 1024;
+/// Both team records are 77,040 bytes, and packed at worst a little more.
+const TEAMS_LIMIT: usize = 80 * 1024;
 pub const TICK: u8 = 1;
 pub const LIVE: u8 = 2;
 pub const LOBBY: u8 = 3;
@@ -50,8 +52,10 @@ const TOKEN_LIFE_S: i64 = 6 * 3600;
 
 /// u8 relay slot, then the join it is ("<team>:<lineup entry>:<gamertag>"): before the slot's first input.
 pub const OWNER: u8 = 5;
-/// u8 length, the same join text, then the joiner's own player (CreatedPlayer's 556 bytes): right before its OWNER.
+/// u8 length, the same join text, then the joiner's own player (CreatedPlayer's 556 bytes, then his six control settings): right before its OWNER.
 pub const PRO: u8 = 6;
+/// The two team records of a HUT or GM Connected match (online/client/spectating/team_records.cpp), as a player sent them.
+pub const TEAMS: u8 = 7;
 /// A player as the joiner's game sends it ('P'), at most.
 const PRO_LIMIT: usize = 1024;
 /// A copy that asks for a joiner's player waits this long for the joiner's game to play live, then asks again.
@@ -126,6 +130,8 @@ pub struct Game {
     pub ignored: i32,
     pub packet_second: i64,
     pub packets_this_second: i32,
+    /// Its packets over the limit so far, each allowed as an answer to one of ours.
+    pub answers: i32,
     lobby_sent: usize,
 }
 
@@ -241,6 +247,9 @@ pub struct ObserverStream {
     wake: (Mutex<bool>, Condvar),
     snaps: Mutex<VecDeque<(Vec<u8>, String)>>,
     latest_snap: Mutex<Option<(u32, Arc<Vec<u8>>)>>,
+    /// The TEAMS frame, and whether the log has it yet (a frame there before the first round would say
+    /// that the match has begun: `ticking`).
+    teams: Mutex<(Option<Arc<Vec<u8>>>, bool)>,
     agreements: Mutex<Vec<Arc<Mutex<Agreement>>>>,
     compare: Mutex<Compare>,
     spill_path: PathBuf,
@@ -261,7 +270,6 @@ impl ObserverStream {
                 return None;
             }
         };
-        let _ = listener.set_nonblocking(true);
         let mut rnd = [0u8; 16];
         let _ = getrandom::fill(&mut rnd);
         let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
@@ -289,6 +297,7 @@ impl ObserverStream {
             wake: (Mutex::new(false), Condvar::new()),
             snaps: Mutex::default(),
             latest_snap: Mutex::new(None),
+            teams: Mutex::default(),
             agreements: Mutex::default(),
             compare: Mutex::default(),
             spill_path,
@@ -364,6 +373,13 @@ impl ObserverStream {
     /// Tick thread, once per tick after the round's frames.
     pub fn kick(&self) {
         self.release_lineup();
+        if self.ticking() {
+            let mut t = self.teams.lock().unwrap();
+            if let (Some(frame), false) = (t.0.clone(), t.1) {
+                t.1 = true;
+                self.append(&frame);
+            }
+        }
         let now = self.clock.ms();
         let snaps: Vec<_> = self.snaps.lock().unwrap().drain(..).collect();
         {
@@ -493,6 +509,13 @@ impl ObserverStream {
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.set_wake();
+        // The accept thread sleeps until someone connects.
+        if let Ok(mut to) = self.listener.local_addr() {
+            if to.ip().is_unspecified() {
+                to.set_ip(if to.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+            }
+            let _ = TcpStream::connect_timeout(&to, Duration::from_millis(200));
+        }
         if let Some(h) = self.fan_out.lock().unwrap().take() {
             let deadline = Instant::now() + Duration::from_secs(3);
             while !h.is_finished() && Instant::now() < deadline {
@@ -510,11 +533,11 @@ impl ObserverStream {
         crate::log!(Level::Info, "Observers: listening on TCP {}", self.listener.local_addr().map(|a| a.to_string()).unwrap_or_default());
         while !self.closing.load(Ordering::SeqCst) {
             match self.listener.accept() {
+                Ok(_) if self.closing.load(Ordering::SeqCst) => return,
                 Ok((tcp, peer)) => {
                     let me = self.clone();
                     thread::spawn(move || me.serve(tcp, peer.ip().to_canonical()));
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }
@@ -575,6 +598,10 @@ impl ObserverStream {
             let early = buf[end + 1..len].to_vec();
             return self.take_snap(&mut tcp, peer, early, hello == "RSC1 2");
         }
+        if hello == "RSTD 1" {
+            let early = buf[end + 1..len].to_vec();
+            return self.take_teams(&mut tcp, peer, early);
+        }
         if hello == "RSLU 1" {
             let early = buf[end + 1..len].to_vec();
             return self.take_lineup(&mut tcp, peer, early);
@@ -607,8 +634,12 @@ impl ObserverStream {
         if let Some(why) = why {
             return refuse(&mut tcp, peer, why);
         }
-        // OK first on the stream, then the newest checkpoint, so a joiner knows where to start.
+        // OK first on the stream, then the teams and the newest checkpoint, so a joiner knows where to start.
         let _ = tcp.write_all(b"OK\n");
+        let teams = self.teams.lock().unwrap().0.clone();
+        if let Some(teams) = teams {
+            let _ = tcp.write_all(&teams);
+        }
         let snap = self.latest_snap.lock().unwrap().as_ref().map(|s| s.1.clone());
         if let Some(snap) = snap {
             let _ = tcp.write_all(&snap);
@@ -733,7 +764,11 @@ impl ObserverStream {
 
     /// The text after a player's "RSLU 1" or "RSJR 2" hello: u32 length, then it.
     fn take_text(&self, tcp: &mut TcpStream, peer: IpAddr, early: Vec<u8>) -> Option<String> {
-        const TEXT_LIMIT: usize = 1024;
+        self.take_body(tcp, peer, early, 1024).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// What a player's game sends after its hello: u32 length, then that much.
+    fn take_body(&self, tcp: &mut TcpStream, peer: IpAddr, early: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
         if !self.dir.is_player(peer) {
             refuse(tcp, peer, "not-a-player");
             return None;
@@ -756,7 +791,7 @@ impl ObserverStream {
             return None;
         }
         let size = u32::from_le_bytes(have[..4].try_into().unwrap()) as usize;
-        if size > TEXT_LIMIT {
+        if size > limit {
             refuse(tcp, peer, "bad-size");
             return None;
         }
@@ -764,7 +799,24 @@ impl ObserverStream {
             return None;
         }
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
-        Some(String::from_utf8_lossy(&have[4..4 + size]).into_owned())
+        Some(have[4..4 + size].to_vec())
+    }
+
+    /// A match's two team records from a player's game ("RSTD 1"): to who watches now, in the log, and to who comes
+    /// later, ahead of it.
+    fn take_teams(&self, tcp: &mut TcpStream, peer: IpAddr, early: Vec<u8>) {
+        let Some(body) = self.take_body(tcp, peer, early, TEAMS_LIMIT) else { return };
+        if !body.starts_with(b"RSTD") {
+            return refuse(tcp, peer, "bad-teams");
+        }
+        let mut frame = Vec::with_capacity(5 + body.len());
+        frame.extend_from_slice(&(1 + body.len() as u32).to_le_bytes());
+        frame.push(TEAMS);
+        frame.extend_from_slice(&body);
+        *self.teams.lock().unwrap() = (Some(Arc::new(frame)), false);
+        crate::log!(Level::Info, "Observers: the match's team records ({} bytes)", body.len());
+        let _ = tcp.write_all(b"OK\n");
+        let _ = tcp.shutdown(Shutdown::Write);
     }
 
     /// The player the joiner of `join` brings, once its game plays live ('J').

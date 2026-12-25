@@ -165,8 +165,13 @@ pub fn checkpoint(x: u32, ordinal: u32, take_tick: u32, archive: &[u8], seq: u32
 /// Uploads a checkpoint ("RSC1 1" store or "RSC1 2" agree) and returns the answer: the line,
 /// and for "C1 <n>" the n bytes after it.
 pub fn upload(from: IpAddr, port: u16, agree: bool, size: u32, body: &[u8]) -> (String, Vec<u8>) {
+    send(from, port, if agree { "RSC1 2" } else { "RSC1 1" }, size, body)
+}
+
+/// A player's upload with that hello.
+pub fn send(from: IpAddr, port: u16, hello: &str, size: u32, body: &[u8]) -> (String, Vec<u8>) {
     let Ok(mut s) = tcp_from(from, port) else { return ("connect failed".into(), vec![]) };
-    let mut msg = format!("RSC1 {}\n", if agree { 2 } else { 1 }).into_bytes();
+    let mut msg = format!("{hello}\n").into_bytes();
     msg.extend_from_slice(&size.to_le_bytes());
     msg.extend_from_slice(body);
     let _ = s.write_all(&msg);

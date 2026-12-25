@@ -9,6 +9,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/logging.h>
 #include "shared/app/macos/frame_trace.h"
+#include "shared/app/macos/netplay.h"
 
 namespace {
 int RenderCap() {
@@ -42,6 +43,12 @@ REX_EXTERN(__imp__sub_827F0F38);
 REX_HOOK_RAW(sub_827F0F38) {
   using Clock = std::chrono::steady_clock;
   static const auto period = [] {
+    // Metal can present twice as fast as the Direct Play guest clock.
+    // Pace the game thread without changing the time exchanged with peers.
+    if (const auto intervals = nhl::netplay::FrameVBlanks()) {
+      REXLOG_INFO("[macOS] Direct Play pacing: {} refreshes per swap at 60 Hz", intervals);
+      return std::chrono::nanoseconds(1'000'000'000LL * intervals / 60);
+    }
     const int fps = RenderCap();
     if (fps <= 0)
       return std::chrono::nanoseconds::zero();
@@ -136,4 +143,10 @@ REX_HOOK_RAW(sub_826FE828) {
     rex::kernel::KernelThread::CheckStop();
   }
   __imp__sub_826FE828(ctx, base);
+}
+
+namespace nhl::frame_pacing {
+bool InGameplay() {
+  return nhl::mac::frame_trace::live_play.load(std::memory_order_relaxed);
+}
 }

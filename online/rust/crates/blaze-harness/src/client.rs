@@ -254,10 +254,15 @@ pub fn network_info(xuid: u64) -> Struct {
 
 /// A Versus (mode 1) quick match search as test_versus_afk.cs makes it.
 pub fn versus_search(roster: &str) -> Struct {
+    search("1", roster)
+}
+
+/// A two-player search of `mode`.
+pub fn search(mode: &str, roster: &str) -> Struct {
     Struct::new()
         .with("CRIT", Struct::new()
             .with("RLST", structs(vec![
-                Struct::new().with("NAME", "OSDK_gameMode").with("THLD", "").with("VALU", strings(&["1"])),
+                Struct::new().with("NAME", "OSDK_gameMode").with("THLD", "").with("VALU", strings(&[mode])),
                 Struct::new().with("NAME", "OSDK_rosterVersion").with("THLD", "").with("VALU", strings(&[roster])),
             ]))
             .with("SIZE", Struct::new().with("PCAP", 2u16).with("PMIN", 2u16).with("THLD", "")))

@@ -28,7 +28,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef __APPLE__
+#include <SDL3/SDL.h>
+#else
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <cctype>
@@ -47,6 +51,7 @@
 namespace nhl::ps_buttons {
 namespace {
 
+#ifndef __APPLE__
 constexpr USHORT kSony = 0x054C;
 
 // The Sony controller's name by product id, for the log.
@@ -59,6 +64,7 @@ const char *SonyModel(DWORD product) {
     default: return "Sony controller";
   }
 }
+#endif
 
 enum class ForcedSet { Auto, Xbox, PlayStation, Switch };
 
@@ -100,6 +106,24 @@ bool PlayStationPad() {
   const ForcedSet forced = Forced();
   if (forced != ForcedSet::Auto) return forced == ForcedSet::PlayStation;
   // A screen opens dozens of icon files at once: list the devices at most once a second.
+#ifdef __APPLE__
+  static std::atomic<uint64_t> checked{0};
+  static std::atomic<bool> sony{false};
+  const auto now = SDL_GetTicks();
+  if (now >= checked.load()) {
+    int count = 0;
+    auto* pads = SDL_GetGamepads(&count);
+    bool found = false;
+    for (int i = 0; pads && i < count; ++i) {
+      const auto type = SDL_GetGamepadTypeForID(pads[i]);
+      found |= type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
+    }
+    SDL_free(pads);
+    sony.store(found);
+    checked.store(now + 1000);
+  }
+  return sony.load();
+#else
   static std::atomic<ULONGLONG> checked_at{0};
   static std::atomic<bool> last{false};
   const ULONGLONG now = GetTickCount64();
@@ -130,6 +154,8 @@ bool PlayStationPad() {
   last.store(ps);
   checked_at.store(now);
   return ps;
+#endif
+
 }
 
 Icons ActiveIcons() {

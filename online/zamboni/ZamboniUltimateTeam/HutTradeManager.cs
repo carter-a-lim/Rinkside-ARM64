@@ -396,7 +396,8 @@ public static class HutTradeManager
     }
 
     // A bid or a card offer: the offer, its cards put up for trade, its coins taken and, for a bid,
-    // the new high bid (and a buy-out's settlement) in one transaction.
+    // the new high bid (and a buy-out's settlement) in one transaction. Each refusal has its own code: the game shows
+    // that code's text (tools/content/roster_default.py HUT_TRADE_ERRORS).
     public static async Task<(long OfferId, BlazeRpcException? Exception)> InsertOffer(ISOfferTradeRequest request, long userId)
     {
         bool containsCards = request.mCardList != null && request.mCardList.Count > 0;
@@ -408,24 +409,30 @@ public static class HutTradeManager
         await using var tx = await conn.BeginTransactionAsync();
 
         long seller, listedCard;
+        int listedPrice;
         await using (var lockCmd = new NpgsqlCommand(
-                         "SELECT user_id, card_id FROM hut_trade_info WHERE trade_id = @t AND trade_state = 1 FOR UPDATE", conn, tx))
+                         "SELECT user_id, card_id, GREATEST(starting_price, buy_out_price, 0) FROM hut_trade_info WHERE trade_id = @t AND trade_state = 1 " +
+                         "AND created_at_seconds + duration_seconds > EXTRACT(EPOCH FROM NOW()) FOR UPDATE", conn, tx))
         {
             lockCmd.Parameters.AddWithValue("t", request.mTradeId);
             await using var r = await lockCmd.ExecuteReaderAsync();
+            // Bought, ended, or its time ran out and nobody's search has settled it yet.
             if (!await r.ReadAsync())
-                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
-            (seller, listedCard) = (r.GetInt64(0), r.GetInt64(1));
+                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_CLOSED));
+            (seller, listedCard, listedPrice) = (r.GetInt64(0), r.GetInt64(1), r.GetInt32(2));
         }
 
         // Not one's own listing; no more coins than the card can be listed for; a few buys a day
         // from one seller (coins moved between two accounts of one player).
+        if (seller == userId) return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_YOUR_CARD));
+        // The listing's own prices were held to the ceiling when it went up: a new card set that rates
+        // the player lower since must not make its Buy Now an error until it runs out.
         var listedCards = await HutManager.GetCards(new[] { listedCard }, seller);
-        var ceiling = listedCards.Count > 0 ? PriceCeiling(listedCards[0]) : 0;
-        if (seller == userId || request.mCredits > ceiling)
+        var ceiling = Math.Max(listedPrice, listedCards.Count > 0 ? PriceCeiling(listedCards[0]) : 0);
+        if (request.mCredits > ceiling)
         {
             Logger.Warn($"HUT: {userId} offer of {request.mCredits} on trade {request.mTradeId} refused (seller {seller}, ceiling {ceiling})");
-            return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
+            return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_CARD_MISMATCH));
         }
         await using (var pairCmd = new NpgsqlCommand(
                          "SELECT COUNT(*) FROM hut_sales WHERE seller_id = @seller AND buyer_id = @buyer AND credits > 0 AND sold_at_seconds > @since",
@@ -438,7 +445,7 @@ public static class HutTradeManager
             if (bought >= PairBuysPerDay)
             {
                 Logger.Warn($"HUT: {userId} offer on trade {request.mTradeId} refused: {bought} buys from {seller} today");
-                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
+                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_PERMISSION_DENIED));
             }
         }
 
@@ -472,9 +479,26 @@ public static class HutTradeManager
         foreach (var offeredCardId in cards)
         {
             if (!await LockCard(offeredCardId, userId, conn, tx))
-                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_MISMATCH));
+                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_CARD_ALREADY_TRADED));
         }
         if (containsCards) bumps.Add((userId, HutManager.VersionType.Escrow));
+
+        // The buyer's own standing bid comes back first: its coins are part of what he can pay.
+        if (!containsCards)
+        {
+            var own = new List<int>();
+            await using (var ownCmd = new NpgsqlCommand(
+                             "UPDATE hut_offer_info SET offer_state = 5 WHERE trade_id = @t AND user_id = @u AND offer_id <> @o AND offer_state = 7 RETURNING credits",
+                             conn, tx))
+            {
+                ownCmd.Parameters.AddWithValue("t", request.mTradeId);
+                ownCmd.Parameters.AddWithValue("u", userId);
+                ownCmd.Parameters.AddWithValue("o", offerId);
+                await using var r = await ownCmd.ExecuteReaderAsync();
+                while (await r.ReadAsync()) own.Add(r.GetInt32(0));
+            }
+            foreach (var credits in own) await AddCoins(userId, credits, conn, tx, bumps);
+        }
 
         if (!await AddCoins(userId, -request.mCredits, conn, tx, bumps))
             return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_NOT_ENOUGH_CREDITS));

@@ -107,6 +107,15 @@ struct Page {
 
 }  // namespace
 
+float DrawButtonIcon(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const char* button, float x, float middle, float size) {
+  const Logo* icon = LogoFor(drawer, std::string("external/ion_sports07/platform/proxy/art/") + button + ".big",
+                             nhl::ps_buttons::PlayStationPad());
+  if (!icon) return 0;
+  const float w = size * icon->aspect;
+  if (d) d->AddImage(reinterpret_cast<ImTextureID>(icon->texture.get()), {x, middle - size / 2}, {x + w, middle + size / 2});
+  return w;
+}
+
 void DrawJoinChooser(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const ImGuiIO& io,
                      const nhl::spectate_ui::JoinCard::Chooser& c, const char* catching) {
   const float s = std::min(io.DisplaySize.x / 1900.f, io.DisplaySize.y / 1013.f);
@@ -136,7 +145,7 @@ void DrawJoinChooser(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const ImGuiIO&
     const std::string logo = TeamLogoPath(abbreviation);
     p.Picture(logo, right ? 1592 : 305, 202, 88);
     p.Text(right ? 1533 : 371, 185, 34, kText, name, false, right ? 1 : -1, 290);
-    p.Text(right ? 1533 : 371, 228, 31, kText, fmt::format("Players: {}", c.humans[team]), false, right ? 1 : -1);
+    if (c.humans[team] >= 0) p.Text(right ? 1533 : 371, 228, 31, kText, fmt::format("Players: {}", c.humans[team]), false, right ? 1 : -1);
 
     // The six positions over the team's logo.
     const float x0 = right ? 1218.f : 251.f, x1 = x0 + 420, y0 = 284, row = 97;

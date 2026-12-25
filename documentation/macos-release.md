@@ -8,11 +8,19 @@ to the shared server and the Linux job uploads to the release.
 
 ## How the jobs fit together
 
-- **Mac checks** runs on a hosted Apple Silicon runner on branch pushes,
-  pull requests and manual runs. It builds native Rust programs, runs the
+- **Mac checks** runs on pushes to `master`, `staging` and `macos-apple-silicon`
+  and on manual dispatch. Pull requests do not schedule a hosted Mac. Keep
+  this workflow out of required PR checks. The runner uses the same
+  `macos-26` image as the release. It type-checks the Swift helper, builds
+  the native Rust programs, runs the
   launcher, core and ISO builder test suites and checks signed packaging
   with a stand-in game. It also tests the attachment script against a fake
   GitHub CLI. No private build inputs or Apple account are involved.
+  If a job ends with “not acquired by Runner” and no steps, GitHub did
+  not allocate a machine. Retry with manual dispatch. Increasing the
+  build timeout or caching compilation cannot affect that queue.
+  The signed game's `nhllegacy` executable uses the audio input entitlement
+  for opt-in voice chat. Both bundles declare microphone usage.
 - [Release Mac](../.github/workflows/release-macos.yml) runs only in
   `rinkside15/Rinkside`, on a version tag whose GitHub release already exists.
   It does not depend on the Windows job, so it also serves releases cut by hand.
@@ -28,6 +36,14 @@ to the shared server and the Linux job uploads to the release.
   compares the numeric bundle build (`Release Mac` run number × 1000 + attempt).
   Preserve that sequence when replacing the workflow. Only release newer
   gameplay versions with fresh tags. Do not republish old versions.
+- Two things carry over between runs, through GitHub's cache: the game's code as C++
+  (about ten minutes on one core to make; `generated/default`) and the compiled objects
+  (ccache). Only runs on master save them, so a trial there makes the next release's build
+  fast. The first is reused only with the same private inputs, manifests and SDK patches.
+  Both are stored encrypted with `MAC_INPUTS_URL`, because any pull request can read a public
+  repository's caches and they are made from the game. GitHub drops a cache unused for 7 days; the build is then only slower.
+  Measured on an 8-job Mac, game and SDK: 973 s without them, 36 s with both, the same program
+  as with the compiled objects alone.
 - Mac updates use a single ZIP containing the launcher, native installer
   and Metal game. No changes to the community service, match servers, other
   platforms' update channels, roster sync or picture packs are needed.

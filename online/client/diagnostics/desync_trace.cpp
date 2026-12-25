@@ -314,7 +314,7 @@ static void LogMatchTeams(uint8_t* base) {
   for (uint32_t t = 0; t < 2; ++t) {
     std::vector<uint8_t> data(kTeamBytes);
     std::memcpy(data.data(), REX_RAW_ADDR(teams + t * kTeamBytes), kTeamBytes);
-    for (const size_t per_copy : {72, 1228, 38032, 38508}) std::memset(data.data() + per_copy, 0, 4);
+    for (const size_t per_copy : {72, 76, 1228, 38032, 38504, 38508}) std::memset(data.data() + per_copy, 0, 4);
     hash[t] = Fnv(data.data(), data.size());
   }
   REXLOG_INFO("[match-teams] game id {} slot {} team data {:016x} {:016x}", game, REX_LOAD_U8(kLocalSlot), hash[0],

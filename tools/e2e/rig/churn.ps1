@@ -8,16 +8,35 @@
 #   leave <n>[, <n>...]                leaves by the pause menu, together; each must be back in the menus
 #   kill <n>                           its game is killed; boot <n> starts it again, to the main menu
 #   menu <n>                           that copy must get back to the menus by itself (A for popups)
+#   lobby <n>                          from the main menu to the Team Play Lobby (the menus take buttons)
 #   repause <n>                        opens the pause menu, resumes, and must open it again
 #   chat <n>                           says a line, which everybody else who plays must get
 #   pause <n>                          START right after the next goal (NHL_TEST_GOALS), and leaves the pause open
 #   break <seconds>                    the next intermission must begin within that long
+#   skip <n>                           the players press A through the next intermission; its screen must be gone from
+#                                      spectator <n> once play goes on
 #   live <seconds>                     play must go on within that long for everybody who plays
+#   watch <n>[, <n>...]                those copies press Spectate at once; each must come level with the match
+#   ask <n>                            Spectate with its game closed (kill <n> before); boot <n> and seen <n>
+#                                      then expect the match on its screen by itself
+#   cameras <n>                        goes through every camera with RB, each photographed; the game must use it and draw a match
+#   aim <n> <seconds>                  its main camera must look at the puck for that long (needs -Env "NHL_CAM_PROBE=1")
+#   dropin <n> <seat>                  a spectator opens the chooser (BACK), takes that position and must play
+#   menudrop <n> <seat>                as dropin, by the spectator menu's Drop In row
+#   unwatch <n>                        Stop Spectating in the spectator's menu (START); must be back in the menus
+#   room <n> row|watch|full|drop [<seat>]   in the game's own menus: the Team Play Lobby, Player1 in the match >
+#                                      Spectate Game Session (row), or Join Game Session and its question
+#                                      (full: the question of a full match, whose first answer is Spectate)
 #   won <n>                            every opponent left: the win card with the XP, closed with A
 #   wait <seconds>
-#   finish <seconds>                   plays the match to its end, then photographs every window for that long (XP cards)
+#   finish <seconds>                   plays the match to its end, then photographs every window for that long (XP cards);
+#                                      menu <n> then takes a spectator back to the menus
 # A step fails the run at once: a copy out of step, a join that never comes in, a black screen.
 $script:churnLeft = @{}
+$script:churnBoot = @{}   # each log's size at the last boot
+$script:churnPress = 0   # when a booting copy gets its next A
+$script:churnEnd = @{}   # each log's size as "finish" began: the menus after it, not before
+$script:churnBeen = @{}   # in a match before
 $script:churnLive = @{}
 function CopyProcess([int]$n) {
     Get-CimInstance Win32_Process -Filter "Name='nhllegacy.exe'" | Where-Object { $_.CommandLine -like "*nhllegacy_p$n.log*" }
@@ -72,10 +91,13 @@ function ChurnUntil([string]$what, [int]$max, [scriptblock]$cond) {
 # The front end draws its menus' background again once a match is really left; a copy on a black screen
 # never does. A clears the popups on the way ("lost connection").
 function ChurnMenu([int]$n, [long]$from, [string[]]$press = @("A")) {
+    $script:churnBeen[$n] = $true
     $script:churnTap = $clock.Elapsed.TotalSeconds + 6
     ChurnUntil "menus on Player$n" 60 {
         if ($clock.Elapsed.TotalSeconds -ge $churnTap) { Send $n $press; $script:churnTap = $clock.Elapsed.TotalSeconds + 5 }
-        (LogFrom $n $from) -match "nhlmainmenubackground\.big"
+        # The menu itself, or the Team Play room a player came from: the background alone also loads on a
+        # screen that stays black (run uw1).
+        (LogFrom $n $from) -match "(?s)^(?=.*nhlmainmenubackground\.big)(?=.*(loadMenuData mainMenuItems|lobby\\room\.big)).*nhlmainmenubackground\.big.*\[ion\.state\.MenuState\] ::Activate"
     }
     Say "Player$n is back in the menus"
 }
@@ -127,6 +149,78 @@ function ChurnLeave([int[]]$who) {
     Say "Player$($who -join ' and Player') left by the pause menu"
     foreach ($n in $who) { ChurnMenu $n $from[$n] @("UP", "wait 400", "A") }
 }
+function ChurnCameras([int]$n) {
+    foreach ($k in 1..4) {
+        $at = LogSize $n
+        Send $n @("RB")
+        # The last one: a replay or cut-in may show between.
+        $is = "(?s).*\[observer\] camera: ([^\r\n]+?) is id (\d+), asked \2\b"
+        ChurnUntil "camera change $k on Player$n (the id it asked for)" 15 { (LogFrom $n $at) -match $is }
+        $null = (LogFrom $n $at) -match $is
+        $name, $id = $Matches[1], $Matches[2]
+        $at = LogSize $n
+        $until = $clock.Elapsed.TotalSeconds + 3.5
+        while ($clock.Elapsed.TotalSeconds -lt $until) { ChurnTick; Start-Sleep -Milliseconds 250 }
+        WindowShot $n ("camera_{0}_{1}" -f $k, ($name -replace "\W", ""))
+        # A camera at a player who is not on the ice draws an empty picture (about 80 draws a frame).
+        $draws = @([regex]::Matches((LogFrom $n $at), "draws/frame=(\d+)") | ForEach-Object { [int]$_.Groups[1].Value })
+        if ($draws.Count -and $draws[-1] -lt 300) { throw "Player$n's $name camera shows nothing ($($draws -join ', ') draws a frame)" }
+        Say "Player$n's camera: $name (id $id, $($draws -join ', ') draws a frame)"
+    }
+}
+# Opens the spectator menu and presses the row above Stop Spectating, which must be $row.
+function ChurnMenuRow([int]$n, [string]$row) {
+    $at = LogSize $n
+    Send $n @("START")
+    ChurnUntil "spectator menu on Player$n" 10 { (LogFrom $n $at) -match "\[spectator-menu\] open" }
+    Start-Sleep -Milliseconds 600
+    Send $n @("UP", "wait 500", "UP", "wait 500")
+    Start-Sleep -Milliseconds 1400; WindowShot $n ("spectator_menu_" + ($row -replace " ", "_"))
+    Send $n @("A")
+    ChurnUntil "$row on Player$n" 10 { (LogFrom $n $at) -match "\[spectator-menu\] $row" }
+}
+function ChurnUnwatch([int]$n) {
+    $at = LogSize $n
+    Send $n @("START")
+    ChurnUntil "spectator menu on Player$n" 10 { (LogFrom $n $at) -match "\[spectator-menu\] open" }
+    Start-Sleep -Milliseconds 600; WindowShot $n "spectator_menu"
+    Send $n @("UP", "wait 500")   # the last row, from the first
+    Start-Sleep -Milliseconds 900; WindowShot $n "spectator_menu_stop"
+    Send $n @("A")
+    ChurnUntil "Stop Spectating on Player$n" 10 { (LogFrom $n $at) -match "\[spectator-menu\] Stop Spectating" }
+    ChurnMenu $n $at
+}
+function ChurnRoom([int]$n, [string]$how, [string]$seat, [int]$i) {
+    # A Y while the main menu still comes up after a match is lost.
+    $until = $clock.Elapsed.TotalSeconds + 8
+    while ($clock.Elapsed.TotalSeconds -lt $until) { ChurnTick; Start-Sleep -Milliseconds 250 }
+    ToRoom $n
+    Start-Sleep 2; WindowShot $n "room$($i)_1"   # the row's label is the room script's, every 500 ms
+    # Once he has been in a match his own row comes first (a club tag before his name).
+    if ($churnBeen[$n]) { Send $n @("DOWN"); Start-Sleep -Milliseconds 700 }
+    $script:churnBeen[$n] = $true
+    Go "Player$n's game menu" $n @("A") "\[asset-open\] \S*\\actionpopup\.big"
+    Start-Sleep 1; WindowShot $n "room$($i)_2_member"
+    $from = LogSize $n
+    if ($how -eq "row") {
+        Send $n @("DOWN", "wait 600", "A")
+    } else {
+        Go "Player$n's question" $n @("A") "Flow popup change: true"
+        Start-Sleep 1; WindowShot $n "room$($i)_3_question"
+        # Drop In, Spectate, Cancel; with no open position (RINKSIDE_TEST_FULL=1) Spectate comes first.
+        if ($how -eq "watch") { Send $n @("DOWN", "wait 600", "A") } else { Send $n @("A") }
+    }
+    if ($how -eq "drop") {
+        ChurnUntil "position chooser on Player$n" 90 { (LogFrom $n $from) -match "\[seat\] choosing|\[seat\] joined from the game browser" }
+        Start-Sleep 2
+        if (-not (PickSeat $n $seat "p$($n)_room$i")) { throw "Player$n's chooser never reached $seat" }
+        ChurnUntil "hand-over to Player$n" 150 { ChurnPlays $n $from }
+        $script:churnIn[$n] = $true; $script:churnJoins++
+    } else {
+        ChurnUntil "match on Player$n's screen" 120 { (LogFrom $n $from) -match "\[observer\] caught up" }
+        if ((LogFrom $n $from) -match "\[seat\] choosing") { throw "Player$n asked to watch and was shown the position chooser" }
+    }
+}
 function Churn {
     $script:churnIn = @{ 1 = $true; 2 = $true }; $script:churnHold = @{}
     $script:churnFrom = @{}; $script:churnLook = 0
@@ -166,6 +260,75 @@ function Churn {
                     Say ("in after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
                 }
             }
+            "watch" {
+                $asked = @{}
+                foreach ($n in $rest -split "," | ForEach-Object { [int]$_ }) {
+                    $asked[$n] = LogSize $n
+                    $answer = JoinAs "Player$n" $game -Watch
+                    if ($answer -notlike "ok*") { throw "Player$n's Spectate was refused: $answer" }
+                }
+                foreach ($n in @($asked.Keys)) {
+                    ChurnUntil "match on Player$n's screen" 120 { (LogFrom $n $asked[$n]) -match "\[observer\] caught up" }
+                }
+                Say ("watching after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "skip" {
+                $n = [int]$rest; $from = LogSize $n; $screens = "coachFeedback|GameScoutingReportScreen|[pP]auseMenu"
+                $top = { $m = [regex]::Matches((LogFrom $n $from), "Screen Stack = (\S+)"); if ($m.Count) { $m[$m.Count - 1].Groups[1].Value } }
+                ChurnUntil "intermission screen on Player$n" 260 { (& $top) -match $screens }
+                WindowShot $n "skip$($i)_up"
+                $players = @(PlayingNow); $at = 0
+                foreach ($p in $players) { $script:churnHold[$p] = $true }
+                ChurnUntil "end of the intermission on Player$n" 60 {
+                    if ($clock.Elapsed.TotalSeconds -ge $at) { foreach ($p in $players) { Send $p @("A") }; Set-Variable at ($clock.Elapsed.TotalSeconds + 1) -Scope 1 }
+                    (LogFrom $n $from) -match "tapping A[\s\S]*SITCOM 10 -> 1 "
+                }
+                foreach ($p in $players) { $script:churnHold[$p] = $false }
+                Say ("the players were back after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+                try { ChurnUntil "intermission screen closed on Player$n" 6 { (& $top) -notmatch $screens } }
+                finally { WindowShot $n "skip$($i)_play" }
+            }
+            "ask" {
+                $answer = JoinAs "Player$rest" $game -Watch
+                if ($answer -notlike "ok*") { throw "Player$rest's Spectate with no game open: $answer" }
+            }
+            "seen" { ChurnUntil "match on Player$rest's screen" 120 { (LogFrom ([int]$rest) $churnBoot[[int]$rest]) -match "\[observer\] caught up" } }
+            "cameras" { ChurnCameras ([int]$rest) }
+            "aim" {
+                $n, $seconds = $rest -split "\s+"; $at = LogSize ([int]$n)
+                $aim = { ,@([regex]::Matches((LogFrom ([int]$n) $at), "\[cam-probe\] aim: .* off (\d+) deg") | ForEach-Object { [int]$_.Groups[1].Value }) }
+                ChurnUntil "$seconds s of play on Player$n's camera" ([int]$seconds + 120) { (& $aim).Count -ge [int]$seconds }
+                WindowShot ([int]$n) "aim$i"
+                $off = & $aim; $median = @($off | Sort-Object)[[int][Math]::Floor($off.Count / 2)]
+                Say "Player$n's camera is $median deg off the puck (each second: $($off -join ' '))"
+                if ($median -gt 30) { throw "Player$n's camera does not look at the puck: $median deg off" }
+            }
+            "dropin" {
+                $n, $seat = $rest -split "\s+"; $n = [int]$n; $from = LogSize $n
+                Send $n @("BACK")
+                ChurnUntil "position chooser on Player$n" 10 { (LogFrom $n $from) -match "\[seat\] choosing" }
+                if (-not (PickSeat $n $seat "p$($n)_drop$i")) { throw "Player$n's chooser never reached $seat" }
+                ChurnUntil "hand-over to Player$n" 150 { ChurnPlays $n $from }
+                $script:churnIn[$n] = $true
+                $script:churnJoins++
+                Say ("dropped in after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "menudrop" {
+                $n, $seat = $rest -split "\s+"; $n = [int]$n; $from = LogSize $n
+                ChurnMenuRow $n "Drop In"
+                ChurnUntil "position chooser on Player$n" 10 { (LogFrom $n $from) -match "\[seat\] choosing" }
+                if (-not (PickSeat $n $seat "p$($n)_menudrop$i")) { throw "Player$n's chooser never reached $seat" }
+                ChurnUntil "hand-over to Player$n" 150 { ChurnPlays $n $from }
+                $script:churnIn[$n] = $true
+                $script:churnJoins++
+                Say ("dropped in by the menu after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "room" {
+                $who, $how, $seat = $rest -split "\s+"
+                ChurnRoom ([int]$who) $how $seat $i
+                Say ("in after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "unwatch" { ChurnUnwatch ([int]$rest) }
             "leave" { ChurnLeave @($rest -split "," | ForEach-Object { [int]$_ }) }
             "kill" {
                 CopyProcess $rest | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -177,9 +340,15 @@ function Churn {
                 $token = (Invoke-RestMethod "http://127.0.0.1:8470/api/login" -Method Post -ContentType "application/json" -TimeoutSec 10 `
                     -Body (@{ username = "Player$n"; password = "online-test" } | ConvertTo-Json)).token
                 Remove-Item (LogOf $n) -ErrorAction SilentlyContinue
+                $from = LogSize $n   # not 0: a game killed just now still holds its log, and the next one adds to it
                 & (Join-Path $PSScriptRoot "..\online_local.ps1") -GameRoot $GameRoot -Exe $Exe -Count $n -Only $n -DevPad -Accounts (("," * ($n - 1)) + $token) | Out-Null
-                $script:churnFrom[$n] = 0
-                ChurnUntil "main menu on Player$n" 90 { (LogFrom $n 0) -match "nhlmainmenubackground\.big" }
+                $script:churnFrom[$n] = $from; $script:churnBoot[$n] = $from
+                ChurnUntil "main menu on Player$n" 90 {
+                    # The title, a new profile's questions. One at a time: the pad plays them in order, so any
+                    # left over would hold back the next step's buttons.
+                    if ($clock.Elapsed.TotalSeconds -ge $script:churnPress) { Send $n @("A"); $script:churnPress = $clock.Elapsed.TotalSeconds + 3 }
+                    (LogFrom $n $from) -match "\[ion\.state\.MenuState\] ::Activate"
+                }
                 $until = $clock.Elapsed.TotalSeconds + 8
                 while ($clock.Elapsed.TotalSeconds -lt $until) { ChurnTick; Start-Sleep -Milliseconds 250 }
             }
@@ -187,6 +356,7 @@ function Churn {
             "finish" {
                 $playing = PlayingNow
                 $from = @{}; foreach ($n in $playing) { $from[$n] = LogSize $n }
+                $over = @{}; foreach ($n in $copyList) { $over[$n] = LogSize $n }
                 foreach ($n in $copyList) { $script:churnIn[$n] = $false }
                 ChurnUntil "end of the match" 1500 {
                     foreach ($n in $playing) {
@@ -195,8 +365,9 @@ function Churn {
                     }
                     @($playing | Where-Object { (LogFrom $_ $from[$_]) -notmatch "\[chat\] match over" }).Count -eq 0
                 }
+                foreach ($n in $copyList) { $script:churnEnd[$n] = $over[$n] }
                 for ($k = 0; $k -lt [int]$rest / 4; $k++) {
-                    foreach ($n in $playing) { WindowShot $n ("finish_{0:00}" -f $k) }
+                    foreach ($n in $copyList) { WindowShot $n ("finish_{0:00}" -f $k) }
                     if ($k % 3 -eq 2) { foreach ($n in $playing) { Send $n @("A") } }   # the end screens, one by one
                     Start-Sleep -Seconds 4
                 }
@@ -216,7 +387,22 @@ function Churn {
                 if ($answer -notmatch "refused.*$([regex]::Escape($why))") { throw "Player$n's join was not refused with '$why': $answer" }
                 Say "Player$n's join was refused: $answer"
             }
-            "menu" { ChurnMenu ([int]$rest) 0 }
+            "menu" {
+                $n = [int]$rest
+                ChurnMenu $n $(if ($churnEnd[$n]) { $churnEnd[$n] } else { 0 })
+                # The match's last message ("Your opponent has left the match") stays up over the main menu until A.
+                Start-Sleep 3; WindowShot $n "menu$i"
+                ChurnUntil "message closed on Player$n's main menu" 20 {
+                    $open = [regex]::Matches((LogFrom $n 0), "Flow popup change: (true|false)")
+                    if (-not $open.Count -or $open[$open.Count - 1].Groups[1].Value -eq "false") { return $true }
+                    Send $n @("A"); Start-Sleep 2; $false
+                }
+            }
+            "lobby" {   # the menus take the pad: up to the Team Play Lobby
+                $until = $clock.Elapsed.TotalSeconds + 8
+                while ($clock.Elapsed.TotalSeconds -lt $until) { ChurnTick; Start-Sleep -Milliseconds 250 }
+                ToRoom ([int]$rest)
+            }
             "chat" {   # a player's line reaches everybody else who plays
                 $n = [int]$rest; $from = @{}
                 $others = @(PlayingNow | Where-Object { $_ -ne $n }); foreach ($m in $others) { $from[$m] = LogSize $m }

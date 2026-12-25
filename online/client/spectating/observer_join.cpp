@@ -7,7 +7,7 @@
 // checkpoint (online/client/spectating/c1.h; the relay stream's SNAP, or the players' files in NHL_C1_DIR) it
 // drops every record before that faceoff's X and pushes X. Then, on this copy:
 // - X's first frame (the skip check): the frame-skip counter and staged flags are set to the
-//   capturing player's, so this copy skips the same frames and R comes on the same record;
+//   capturing player's until its A tick, so this copy skips the same frames and R comes on the same record;
 // - X's A tick: when the milestone driver returns, the clock stops (AD+0xC9 = 1); at the SITCOM
 //   driver a busy script is flushed and the state is forced into SYNCHING, whose update sees X's
 //   all-valid 0x10 and runs the stock exit into FACEOFF, which requests the restore (f5 finding 8);
@@ -41,6 +41,7 @@
 #include "online/client/spectating/midjoin.h"
 #include "shared/diagnostics/test_events.h"
 #include "online/client/spectating/midjoin_pro.h"
+#include "online/client/spectating/ai_agents.h"
 #include "online/client/spectating/c1.h"
 #include "online/client/spectating/observer.h"
 #include "online/client/diagnostics/probe.h"
@@ -236,6 +237,7 @@ namespace nhl::observer {
 bool JoinSettled() { return !g_on || (g_step == Step::kLive && !g_join_restore); }
 
 void JoinReset() {
+  g_match_runs = false;
   if (!g_on) return;
   g_step = Step::kPreGame;
   g_n_first = g_hold_logged = 0;
@@ -300,7 +302,11 @@ JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
   if (queued) return JoinAct::kHold;  // X must be the next record the sim takes
   g_window.clear();
   REXLOG_INFO("[join] X at relay tick {} (record {} here, the players' {}): sequence {}", n, at, g_c1->x, seq);
+#ifdef __APPLE__
+  REXLOG_INFO("{}", fmt::format("[join] X {}, records up to it: {:08x}", g_c1->x, fmt::join(g_trail, " ")));
+#else
   REXLOG_INFO("[join] X {}, records up to it: {:08x}", g_c1->x, fmt::join(g_trail, " "));
+#endif
   g_step = Step::kAtX;
   g_entry_pending = true;
   return JoinAct::kPush;
@@ -310,16 +316,20 @@ JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
 // sub_8330D1E0 and parks (S+0x3C = 2); the FE runs it (S+0x3C = 3), shows the intermission
 // screens and holds the intermission (sub-state 3) until every player's input shows 0x4, which
 // a spectator's FE takes as its own too (observer_alias.cpp). Its screens wait for A, so they
-// get A taps (shared/input/input_block.cpp). Taps stop 2 s after the last A tick that saw the
-// intermission (a match that ended).
+// get A taps (shared/input/input_block.cpp), until they are gone. Taps stop 2 s after the last A tick
+// that saw the intermission (a match that ended).
 void SpectatorATick(uint8_t* base) {
   if (!On()) return;
+  g_match_runs = true;
   const bool intermission = REX_LOAD_U32(kSitcom) == 10 && REX_LOAD_U32(kSitcom + 0x3C) >= 2;
   const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   if (intermission && g_confirm_until.exchange(now + 2000) < now)
     REXLOG_INFO("[observer] intermission screens: tapping A (record {})", nhl::probe::StreamIndex());
-  if (!intermission) g_confirm_until = 0;
+  // The players may be back before this copy's screens are through.
+  static int64_t last = 0;
+  if (intermission) last = now;
+  else g_confirm_until = nhl::midjoin::ScreenUp() && now - last < 15000 ? now + 500 : 0;
 }
 
 bool AutoConfirm() {
@@ -331,11 +341,16 @@ bool AutoConfirm() {
 }
 
 bool JoinApplyXEntry(uint8_t* base, uint32_t skip_object) {
-  if (!g_entry_pending.exchange(false)) return false;
+  // Every frame until X's A tick, whose own check the players' counter was read at. Set at X's first frame only, it
+  // was one frame ahead when the A tick came on the second: this copy then skipped other frames than theirs for as
+  // long as every slot's 0x200 stayed up, and ran a tick apart from them (run lw1 2026-12-23).
+  const bool first = g_entry_pending.exchange(false);
+  if (!first && !g_force_pending.load()) return false;
   const nhl::c1::Checkpoint& c = *g_c1;
   REX_STORE_U32(skip_object + 0x1C, c.skip_counter);
   if (const uint32_t input = REX_LOAD_U32(kInputSystem))
     std::memcpy(REX_RAW_ADDR(input + 0x14), c.staged.data(), c.staged.size());
+  if (!first) return true;
   g_x_index = nhl::probe::StreamIndex();
   g_force_pending = true;
   REXLOG_INFO("[join] X's first frame: skip counter {} and staged flags set (record index here {})", c.skip_counter,
@@ -373,5 +388,9 @@ extern "C" REX_FUNC(sub_83426430) {
   g_join_restore = loaded;
   __imp__sub_83426430(ctx, base);
   g_join_restore = false;
+  if (nhl::observer::On() || nhl::observer::RelayPort()) {
+    nhl::observer::RenewAiAgents(ctx, base);
+    nhl::observer::ForgetEvents(base);
+  }
   nhl::probe::DumpStatics(base);
 }

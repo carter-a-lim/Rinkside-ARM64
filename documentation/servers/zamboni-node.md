@@ -158,7 +158,7 @@ in `tests/golden/` are produced from the real `ZProtocol.cs` and must round-trip
 when tick-log shipping is configured. `NHL_DEDICATED_OBSERVER_KEY` is not set by the node: relays inherit the
 node's environment (so it is the same value Blaze signs observer tokens with, if set on the node).
 `watch` starts a stderr thread (each line becomes a `relay_log` event) and a stdout thread parsing `ev`:
-`ready`, `join_result`, `player_leaving`, `play_started`, `observer_hello`, `stopped` (no-op), anything else is
+`ready`, `join_result`, `player_leaving`, `play_started`, `observer_hello`, `telemetry` (to Blaze as `{"t":"telemetry","uuid","line"}`, not logged), `stopped` (no-op), anything else is
 logged as a warn `relay_log`; when stdout closes it polls `try_wait` (20 ms) and calls `on_exit`.
 `stop`: starts a 5 s kill timer (`KILL_AFTER`), writes `{"cmd":"stop"}` and closes stdin (EOF also stops the
 relay). `kill` forces termination. Stdin EOF as stop means relays never outlive the node.

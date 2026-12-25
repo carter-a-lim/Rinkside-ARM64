@@ -28,6 +28,7 @@
 #include "online/client/profile/name_tags.h"
 #include "online/client/spectating/spectate_ui.h"
 #include "online/client/ui/nhl_join_chooser.h"
+#include "online/client/ui/nhl_spectator_menu.h"
 #include "online/client/social/voice.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
@@ -697,6 +698,7 @@ float DrawJoinCard(ImGuiIO& io, rex::ui::ImGuiDrawer* drawer, float top) {
 void NhlChatDialog::OnDraw(ImGuiIO& io) {
   const float top = DrawUpdateNotice(io);
   DrawMatchNotices(io, DrawJoinCard(io, imgui_drawer(), top));
+  nhl::spectator_menu::Draw(ImGui::GetForegroundDrawList(), imgui_drawer(), io);
   DrawVoteKick(io);
   DrawWaiting(io);
   DrawForfeit(io);

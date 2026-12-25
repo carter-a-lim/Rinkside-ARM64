@@ -61,7 +61,7 @@ void PrepareSpectateAssets(const std::filesystem::path &root, const std::filesys
     const SpectateState none;
     Write(dir / "rsstate.big", StateMovie(base, &none));
     Write(dir / "rshud.big", StateMovie(base, &none));
-    for (const char *cmd : {"cam0", "cam1", "cam2", "next", "prev", "leave", "notice", "forfeit", "seatx"})
+    for (const char *cmd : {"cam0", "cam1", "cam2", "cam3", "next", "prev", "leave", "notice", "forfeit", "seatx"})
       Write(dir / (std::string("rscmd_") + cmd + ".big"), StateMovie(base, nullptr));
     for (int i = 0; i < 12; ++i)  // a spectator asks for position i (seat_request.cpp)
       Write(dir / ("rscmd_seat" + std::to_string(i) + ".big"), StateMovie(base, nullptr));

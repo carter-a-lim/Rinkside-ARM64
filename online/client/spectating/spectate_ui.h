@@ -43,7 +43,7 @@ struct JoinCard {
     int away_score = -1, home_score = -1;
     std::array<bool, 12> open{};  // home 0..5, away 6..11: G, LD, RD, LW, C, RW
     int pick = -1;
-    std::array<int, 2> humans{};  // home, away
+    std::array<int, 2> humans{};  // home, away; -1 not known yet
     std::array<std::string, 12> names;  // who plays there, as `open`; "" nobody
     std::string self;                   // this player
   } chooser;

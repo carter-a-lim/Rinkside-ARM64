@@ -312,7 +312,9 @@ extern "C" REX_FUNC(sub_83665BC0) {
   // A mid-match joiner's copy: its teammates' and opponents' arrow colours (online/client/spectating/midjoin.cpp).
   nhl::midjoin::DrawArrows(ctx, base, __imp__sub_83665BC0);
   nhl::scorer_banner::NoteIndicators(ctx, base, self, view);  // where players are on screen, for the scorer card
+#ifndef __APPLE__
   nhl::hang::TestStall();  // NHL_HANG_TEST only: a frozen render thread for the freeze report rig
+#endif
   const int hold_ms = HoldMs();
   if (!hold_ms || !self) return;
   static std::mutex mutex;

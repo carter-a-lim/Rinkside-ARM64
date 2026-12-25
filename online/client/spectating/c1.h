@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "online/client/netplay/sim_pass.h"
+#include "online/client/spectating/midjoin_controls.h"
 #include "online/client/spectating/midjoin_pro.h"
 #include "online/client/spectating/midjoin_teams.h"
 
@@ -30,6 +31,8 @@ struct Controller {
 struct HumanEntry {
   uint8_t team = 0, entry = 0, slot = 0, roster = 0;
   std::string name;
+  // Their control settings (midjoin_controls.h), behind the tag "CTL1" at the very end of the checkpoint.
+  std::optional<nhl::midjoin::Controls> controls = std::nullopt;
 };
 struct Checkpoint {
   uint32_t x = 0, r = 0;        // the capturing copy's record indices of X and R (NHL_PROBE's)
@@ -79,6 +82,10 @@ struct Checkpoint {
   // What the stoppages leave behind in globals the archive does not hold (kStoppage), behind the tag "STP1".
   std::array<uint32_t, 6> stoppage{};
   bool has_stoppage = false;
+  // Ultimate Team: what each skater's line chemistry adds to his 29 ratings (-17 to 7), as {object index, values},
+  // behind the tag "CHM1" at the very end. The game works it out only now and then, from the strength on the ice at
+  // that moment, so a copy that starts here may not have what the others still play with.
+  std::vector<std::pair<uint32_t, std::array<int8_t, 29>>> chemistry;
   // The match's teams and jerseys, behind the tag "TMS1" at the end (midjoin_teams.h).
   nhl::midjoin::MatchTeams teams;
   // The main RNG at R, behind the tag "RNG1" at the end (online/client/netplay/sim_rng.cpp).
@@ -97,6 +104,8 @@ std::optional<Checkpoint> Parse(const std::vector<uint8_t>& bytes);
 // at each faceoff; the relay takes it from players only. After a mid-match hand-over, so Blaze
 // sees the joiner seated and the next join can go out at the next faceoff, not the one after.
 void SendLineup(uint8_t* base, const char* why);
+// "RSTD 1": the match's two team records, packed (team_records.cpp), for its spectators.
+void SendTeams(std::vector<uint8_t> packed);
 // Tells the relay this copy knows who joins next (RSJOIN's text) and is ready for their slot: the
 // relay lets them in once every player's copy has said so.
 void SendJoinKnown(const std::string& join);

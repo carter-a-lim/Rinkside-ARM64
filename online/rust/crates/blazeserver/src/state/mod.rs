@@ -11,6 +11,7 @@ pub mod midmatch;
 pub mod midmatch_flow;
 pub mod midmatch_results;
 pub mod observers;
+pub mod patch_notes;
 pub mod presence;
 pub mod ranked;
 pub mod result_queue;
@@ -98,11 +99,14 @@ pub struct Server {
     pub observers: observers::Observers,
     /// Players allowed to take a position in a private or friends' match in progress.
     pub join_grants: join_access::Grants,
+    /// The news popup's text: NewsText, then the newest release's notes once read.
+    pub news_text: Mutex<String>,
 }
 
 impl Server {
     pub fn new(cfg: Config, game_server_ip: String, db: Option<Arc<crate::db::Db>>) -> Server {
         Server {
+            news_text: Mutex::new(cfg.news_text.clone()),
             cfg,
             game_server_ip,
             db,

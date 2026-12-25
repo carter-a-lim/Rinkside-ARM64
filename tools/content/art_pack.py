@@ -1,7 +1,7 @@
 """The menu pictures in <game>/_mods/fe/ion/artassets (tools/content/art_x360.py), the 3D
-textures in <game>/_mods/rendering (tools/content/looks_x360.py) and the soundtrack in
-<game>/_mods/audio (tools/content/music_pack.py: chunks "music" and "loadloops") as
-picture packs: chunks, each a roster-pack-format pack (tools/content/roster_pack.py)
+textures in <game>/_mods/rendering (tools/content/looks_x360.py) and audio in
+<game>/_mods/audio (music_pack.py for music and loadloops, womens_commentary.py
+for audio-speech) as picture packs: chunks, each a roster-pack-format pack (tools/content/roster_pack.py)
 of the files of one kind and id range (the jerseys, pants and socks: of one kind and team),
 and an index. Launchers download the
 chunks they don't have yet (launcher/core/src/packs.rs, sync_art_packs), so a
@@ -26,8 +26,10 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 
 import roster_pack
+import womens_commentary
 
 PORTRAITS_PER_CHUNK = 400
 
@@ -60,8 +62,24 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--option", action="append", default=[], metavar="NAME=DIR",
                     help="an option's files (under DIR as under _mods), packed apart (option-NAME.json)")
+    ap.add_argument("--require-commentary", action="store_true",
+                    help="fail on a release staging folder without the English commentary inputs")
+    ap.add_argument("--decoder", help="path to vgmstream-cli with MPEG support")
+    ap.add_argument("--recordings", type=pathlib.Path, help="replacement WAVs named by sample ID")
     args = ap.parse_args()
     game, out = pathlib.Path(args.game), pathlib.Path(args.out)
+    # Full releases always rebuild the bank before enumerating _mods or
+    # deleting previous chunks. Allow art-only fixtures with no speech data.
+    audio = game / "_compiled/audio"
+    if (args.require_commentary or args.recordings or args.decoder
+            or (audio / "speech/pbp_eng_samples.sbr").exists()
+            or (audio / "speech/pbp_eng_samples.sbs").exists()
+            or (audio / "context/pbp_eng_contexteventsubscr.bin").exists()):
+        try:
+            womens_commentary.build(game, decoder=args.decoder, recordings=args.recordings)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise SystemExit(f"English commentary generation failed: {error}") from error
+
     out.mkdir(parents=True, exist_ok=True)
     # Also an option a previous run packed: published, it would list chunks no longer here.
     for old in [*out.glob("*.nhlpack*"), *out.glob("option-*.json")]:

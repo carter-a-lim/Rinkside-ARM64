@@ -83,6 +83,9 @@ KIT_CARD_PICTURES = {
 
 # Files the game has no kind of: made whole (one DATA step) from a game file of the folder.
 NEW_FILES = {
+    # Validate the English play-by-play index used by womens_commentary.py.
+    # The generic .sbs fallback would hash a much larger, unrelated announcer bank.
+    "audio/speech/pbp_women.sbs": "audio/speech/pbp_eng_samples.sbr",
     "db/teams32.txt": "db/nhlng-meta.xml",  # the 32-team roster's marker (tools/content/bagm32_roster.py)
 }
 

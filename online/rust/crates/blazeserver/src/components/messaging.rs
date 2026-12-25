@@ -3,8 +3,8 @@
 //! the users it names; never stored, its text never logged (it does go to the match server's
 //! Discord webhook feed, state/events.rs, which only the webhook keeps). Chat is held to one line per 400 ms and 200
 //! characters. A playgroup or room hears only from its own members (C# let anyone message any of
-//! them). Vote kick lines ('vkck') go to vote_kick.rs and forfeit lines ('frft') to forfeit_vote.rs, never to anyone; an observer reaches only
-//! itself (its echo). A chat line from a player an admin muted or banned (the match server's
+//! them). Vote kick lines ('vkck') go to vote_kick.rs and forfeit lines ('frft') to forfeit_vote.rs, never to anyone. A spectator
+//! reads its match's chat and writes in it as "(Spectator) <name>"; nothing else it sends reaches anyone. A chat line from a player an admin muted or banned (the match server's
 //! Moderation, through the presence answer) goes to no one; they get a RinkSide line saying so, at
 //! most every 30 s.
 
@@ -71,7 +71,7 @@ fn place_of(srv: &Server, r: &ChatClientMessage, sender: &Player) -> (&'static s
         ROOMS => ("room", first, ""),
         _ => {
             let gm = srv.gm.lock().unwrap();
-            match gm.playing_in(sender).and_then(|g| gm.games.get(&g)) {
+            match gm.playing_in(sender).or_else(|| gm.watched_by(sender)).and_then(|g| gm.games.get(&g)) {
                 Some(g) => ("game", g.id(), crate::state::presence::mode_of(g)),
                 None => ("game", 0, ""),
             }
@@ -143,15 +143,16 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
     let Some(sender) = srv.player_of(conn) else { return Ok(response) };
     // One who came in during the match plays in it as the others do; an observer only watches.
     let observer = sender.observer().is_some() && srv.gm.lock().unwrap().playing_in(&sender).is_none();
-    // A player's chat line, for the webhook (an observer's reaches no one but itself).
-    let logged = (r.r#type == CHAT && !observer).then(|| place_of(srv, &r, &sender));
+    // A chat line, for the webhook.
+    let logged = (r.r#type == CHAT).then(|| place_of(srv, &r, &sender));
     if r.r#type == CONTROL {
         let attrs: Vec<String> = r.attr_map.iter().flatten().map(|(k, v)| format!("{k:X}={v}")).collect();
         log_info!("MessagingComponent", "room control from {} to {:X}/{} [{}]: {}", sender.name, r.target_type.component, r.target_type.ty, targets(), attrs.join(" "));
     }
     let Some(attrs) = r.attr_map.as_mut() else { return Ok(response) };
-    // Security fix 11: nothing an observer sends reaches anyone else; it gets its own echo.
-    if observer && r.flags & ECHO == 0 {
+    // Security fix 11: nothing an observer sends reaches anyone else but its lines in the match's chat.
+    let spectator_line = observer && r.r#type == CHAT && !matches!(r.target_type.component, PLAYGROUPS | ROOMS);
+    if observer && !spectator_line && r.flags & ECHO == 0 {
         return Ok(response);
     }
     if r.r#type == 0x72666D74 { // 'rfmt', Side Select only
@@ -195,7 +196,7 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         }
         return Ok(response);
     }
-    let mut to: Vec<Arc<Player>> = if observer { vec![sender.clone()] } else { match r.target_type.component {
+    let mut to: Vec<Arc<Player>> = if observer && !spectator_line { vec![sender.clone()] } else { match r.target_type.component {
         // A playgroup's members (EASHL's club lobby: its chat and the 'pctl' lineup messages the
         // room's arbitrator answers), or a lobby room's: only a group or room the sender is in.
         PLAYGROUPS | ROOMS => r.target_ids.iter().flatten().flat_map(|&id| {
@@ -206,7 +207,8 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         USER_SESSIONS if r.r#type != CHAT => r.target_ids.iter().flatten().filter_map(|&u| srv.player_by_id(u as i64)).collect(),
         _ => {
             let gm = srv.gm.lock().unwrap();
-            match gm.playing_in(&sender).and_then(|g| gm.games.get(&g)) {
+            match gm.playing_in(&sender).or_else(|| gm.watched_by(&sender)).and_then(|g| gm.games.get(&g)) {
+                Some(g) if r.r#type == CHAT => g.watchers().cloned().collect(),
                 Some(g) => g.humans().cloned().collect(),
                 None => return Ok(response),
             }
@@ -239,7 +241,7 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         flags: r.flags,
         message_id: id,
         source: ObjectId { ty: ObjectType { component: USER_SESSIONS, ty: 1 }, id: me },
-        source_name: Some(sender.name.clone()),
+        source_name: Some(if spectator_line { format!("(Spectator) {}", sender.name) } else { sender.name.clone() }),
         timestamp: crate::state::games::now_s() as u32,
         payload: r,
     };

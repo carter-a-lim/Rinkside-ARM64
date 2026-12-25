@@ -87,6 +87,7 @@ struct Fonts {
   ImFont* semibold = nullptr;
   ImFont* bold = nullptr;  // ExtraBold: headings and big numbers
   ImFont* display = nullptr;  // Barlow Condensed Bold: the scorer card, scoreboards
+  ImFont* display_large = nullptr;  // the same baked at 88 pixels, for big lettering (nhl_progress_kit.cpp)
 };
 inline Fonts& GetFonts() {
   static Fonts fonts;

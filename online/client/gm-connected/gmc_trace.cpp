@@ -116,6 +116,18 @@ extern "C" REX_FUNC(sub_82A22028) {
   __imp__sub_82A22028(ctx, base);
 }
 
+// Club 0's money (sub_82B5F478's record, see sub_82B57CC0 below), logged at every traced call that finds it changed.
+static void TraceMoney(uint8_t* base, const char* where) {
+  static uint32_t last[3] = {};
+  const uint32_t logic = REX_LOAD_U32(0x83BDC414);
+  if (!Tracing() || logic < 0x40000000) return;
+  const uint32_t now[3] = {REX_LOAD_U32(logic), REX_LOAD_U32(logic + 4), REX_LOAD_U32(logic + 8)};
+  if (!std::memcmp(now, last, sizeof(now))) return;
+  REXLOG_INFO("[gmc] money of club 0 is now: day {}, payroll {}, spent {} (was day {}, {}, {}) seen {} | {}", now[0], now[1],
+              now[2], last[0], last[1], last[2], where, nhl::dev::GuestCallers(8));
+  std::memcpy(last, now, sizeof(now));
+}
+
 // sub_82A243E8(r3 = path, ..., r5 = reply handler, ...): one blocking league request. Logs the
 // path and the outcome (false = failed; inside an advance, a failure restores the league).
 REX_EXTERN(__imp__sub_82A243E8);
@@ -131,6 +143,7 @@ extern "C" REX_FUNC(sub_82A243E8) {
     path += c;
   }
   const uint32_t lr = uint32_t(ctx.lr);
+  TraceMoney(base, path.c_str());
   __imp__sub_82A243E8(ctx, base);
   REXLOG_INFO("[gmc] request {} -> {} (lr {:08X})", path, int32_t(ctx.r3.u32), lr);
 }
@@ -152,7 +165,9 @@ extern "C" REX_FUNC(sub_83111F18) {
   extern "C" REX_FUNC(fn) {                                                                       \
     const uint32_t lr = uint32_t(ctx.lr);                                                         \
     const std::string chain = Tracing() ? nhl::dev::GuestCallers(8) : std::string();              \
+    TraceMoney(base, "before " what);                                                             \
     original(ctx, base);                                                                          \
+    TraceMoney(base, "after " what);                                                              \
     if (Tracing())                                                                                \
       REXLOG_INFO("[gmc] " what " -> {} (lr {:08X}) {}", int32_t(ctx.r3.u32), lr, chain);         \
   }
@@ -187,7 +202,7 @@ void GmcTraceAdvance(uint8_t* base, uint32_t info, bool after) {
 // (sub_82E27EC0 is hooked by gmc_fixes.cpp.)
 GMC_TRACE_CALL(sub_8316F098, "advance step A (settings, schedule)")
 GMC_TRACE_CALL(sub_831739E0, "advance step B")
-GMC_TRACE_CALL(sub_83113590, "settings/info read")
+// (sub_83113590, the settings read, is hooked by gmc_period.cpp.)
 // Every step of an advance (sub_831746E0 runs each only when the ones before succeeded).
 GMC_TRACE_CALL(sub_83135B28, "advance step: team strategies")
 GMC_TRACE_CALL(sub_83179868, "advance step 83179868")
@@ -198,7 +213,23 @@ GMC_TRACE_CALL(sub_83171070, "advance step 83171070")
 GMC_TRACE_CALL(sub_83174250, "advance step 83174250")
 GMC_TRACE_CALL32(sub_83171778, "advance step 83171778 (RFA offers)")
 GMC_TRACE_CALL32(sub_831726F8, "advance step 831726F8")
-GMC_TRACE_CALL(sub_82A17038, "advance step 82A17038")
+// The save of changed players (r3: +40, +44 the list of {player index, ?}, +16 index -> record, +8 the records, 556
+// bytes each, +123 the team).
+REX_EXTERN(__imp__sub_82A17038);
+extern "C" REX_FUNC(sub_82A17038) {
+  if (Tracing()) {
+    const uint32_t org = ctx.r3.u32, begin = REX_LOAD_U32(org + 40), end = REX_LOAD_U32(org + 44);
+    std::string who;
+    for (uint32_t at = begin; at < end && at < begin + 8 * 12; at += 8) {
+      const uint32_t i = REX_LOAD_U32(at);
+      const int16_t row = i < 32768 ? int16_t(REX_LOAD_U16(REX_LOAD_U32(org + 16) + 2 * i)) : int16_t(-1);
+      const int team = row < 0 ? -1 : int8_t(REX_LOAD_U8(REX_LOAD_U32(org + 8) + 556u * uint32_t(row) + 123));
+      who += fmt::format(" {}@{}", i, team);
+    }
+    REXLOG_INFO("[gmc] save of {} changed players (team {}):{} | {}", (end - begin) / 8, ctx.r4.s32, who, nhl::dev::GuestCallers(6));
+  }
+  __imp__sub_82A17038(ctx, base);
+}
 GMC_TRACE_CALL(sub_83159710, "advance step 83159710")
 GMC_TRACE_CALL(sub_8316F7B0, "advance step 8316F7B0")
 // The roster clean-up step's parts.
@@ -417,4 +448,17 @@ extern "C" REX_FUNC(sub_82B7D790) {
 void GmcLogFailureCallback(uint8_t* base, const char* name, uint32_t self, uint32_t lr) {
   REXLOG_WARN("[gmc] {} (connection error shown): this {:08X} vtable {:08X} lr {:08X} {}", name, self,
               self ? REX_LOAD_U32(self) : 0, lr, nhl::dev::GuestCallers(12));
+}
+
+// A club's money this season: the record (sub_82B5F478(salary logic, club), 332 bytes a club: +0 the day it is booked up
+// to, +4 its payroll, +8 spent so far) is brought up to a day by sub_82B57CC0(r4 = record, r5 -> day).
+// The first two clubs' are logged.
+REX_EXTERN(__imp__sub_82B57CC0);
+extern "C" REX_FUNC(sub_82B57CC0) {
+  const uint32_t record = ctx.r4.u32, day = REX_LOAD_U32(ctx.r5.u32), logic = REX_LOAD_U32(0x83BDC414);
+  const uint32_t from = REX_LOAD_U32(record), spent = REX_LOAD_U32(record + 8);
+  __imp__sub_82B57CC0(ctx, base);
+  if (Tracing() && day != from && record - logic < 2 * 332)
+    REXLOG_INFO("[gmc] money of club {}: day {} to {}, payroll {}, spent {} to {} | {}", (record - logic) / 332, from, day,
+                REX_LOAD_U32(record + 4), spent, REX_LOAD_U32(record + 8), nhl::dev::GuestCallers(6));
 }

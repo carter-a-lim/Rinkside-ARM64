@@ -1,0 +1,143 @@
+RinkSide native Apple Silicon title build investigation
+upstream/master 7beb5939c7b7c00192c611580bf6e09b30364745
+mac-arm64, AppleClang 21.0.0.21000503, C++23, CMake Release, Ninja, deployment target 15.0
+Local patched ReXGlue Metal SDK, pre-generated Apple Silicon title sources, verified game input.
+
+Reproducing the compile check
+Use tools/build/macos/build.sh's configure command with the same prerequisites and
+-DCMAKE_EXPORT_COMPILE_COMMANDS=ON. Generate the guest code and reconfigure if needed.
+For a full build without installing or packaging, use
+  cmake --build out/macos --target nhllegacy
+For this investigation I isolated the game client to collect all errors independently.
+I generated the two build-directory sources using
+  python3 tools/codegen/goalie_interference_gen.py --out out/macos/goalie_interference.gen.cpp
+  python3 tools/codegen/macos_replay_gen.py --out out/macos/macos_replay.gen.cpp
+I ran each command in out/macos/compile_commands.json containing CMakeFiles/nhllegacy.dir/
+in its specified working directory. Total 65 = 62 listed files + 2 generated + 1 SDK stub.
+This omits the separate recompiled guest target. 63 passed and 2 failed.
+
+Compiler errors with repository-relative paths
+online/client/netplay/sim_rng.cpp:67:70: error: use of undeclared identifier 'REX_LOAD_U32'
+online/client/netplay/sim_rng.cpp:74:53: error: use of undeclared identifier 'REX_STORE_U32'
+online/client/diagnostics/probe_digest.cpp:110:73: error: use of undeclared identifier '_getpid'; did you mean 'getpid'?
+online/client/diagnostics/probe_digest.cpp:173:60: error: use of undeclared identifier '_getpid'; did you mean 'getpid'?
+
+Additional diagnostic with -include generated/default/nhllegacy_init.h for sim_rng.cpp
+online/client/netplay/sim_rng.cpp:67:70: error: reinterpret_cast from 'const uint8_t *' (aka 'const unsigned char *') to 'volatile u32 *' (aka 'volatile unsigned int *') casts away qualifiers
+   67 |   for (uint32_t i = 0; i < state.words.size(); ++i) state.words[i] = REX_LOAD_U32(kMainRng + 4 * i);
+      |                                                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+generated/default/nhllegacy_pch.h:106:22: note: expanded from macro 'REX_LOAD_U32'
+  106 |   __builtin_bswap32(*reinterpret_cast<volatile u32*>(base + static_cast<u32>(x) + REX_PHYS_HOST_OFFSET(x)))
+      |                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+
+Diagnostic link only
+Two replacement objects in ignored output, built with these changes to the compiler commands
+  probe_digest.cpp    -D_getpid=getpid
+  sim_rng.cpp         -include <absolute path to diagnostic.h>
+The temporary diagnostic.h contained
+#include "generated/default/nhllegacy_init.h"
+#undef REX_LOAD_U32
+#define REX_LOAD_U32(x) __builtin_bswap32(*reinterpret_cast<const volatile u32*>(base + static_cast<u32>(x) + REX_PHYS_HOST_OFFSET(x)))
+
+I used the link command from ninja -C out/macos -t commands nhllegacy, redirected the
+output, substituted those two objects and reused cached nhllegacy_macos_recompiled.dir
+guest objects from the existing Apple Silicon build and the local SDK libraries.
+All client objects were built against the audited source. No linking stubs were added.
+This exposes unresolved client references. It does not validate a clean guest rebuild.
+No title was produced or installed.
+
+Linker output
+Undefined symbols for architecture arm64:
+  "nhl::live_score::SetPosition(char const*)", referenced from:
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+  "nhl::live_score::PositionKnown()", referenced from:
+      nhl::online::NotePosition(unsigned char*) in lobby_positions.cpp.o
+  "nhl::midjoin::OnSeats(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)", referenced from:
+      nhl::online::UpdateMatchRules(PPCContext&, unsigned char*, unsigned int) in match_rules.cpp.o
+  "nhl::midjoin::Playing()", referenced from:
+      _sub_83462E58 in sim_camera_gate.cpp.o
+      (anonymous namespace)::Leave(unsigned char*, (anonymous namespace)::Gate&) in story_barrier.cpp.o
+      _sub_834D52F8 in story_barrier.cpp.o
+  "nhl::midjoin::Announce(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)", referenced from:
+      nhl::online::UpdateMatchRules(PPCContext&, unsigned char*, unsigned int) in match_rules.cpp.o
+  "nhl::midjoin::AnyJoined()", referenced from:
+      _sub_8320E8C0 in sync_vote.cpp.o
+      nhl::team_play::HoldFirstLine(unsigned char*) in team_play_lines.cpp.o
+  "nhl::observer::Active()", referenced from:
+      _sub_82E268C0 in story_barrier.cpp.o
+      _sub_834D52F8 in story_barrier.cpp.o
+ld: symbol(s) not found for architecture arm64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+
+Client compilation results before temporary adjustments
+PASS offline/franchise/bagm32.cpp
+PASS offline/franchise/career_init_guard.cpp
+PASS offline/franchise/list_guard.cpp
+PASS offline/mods/mods.cpp
+PASS offline/rosters/player_type_guard.cpp
+PASS offline/rosters/roster_upgrade.cpp
+FAIL online/client/diagnostics/probe_digest.cpp
+PASS online/client/gm-connected/gmc32.cpp
+PASS online/client/gm-connected/gmc_ice.cpp
+PASS online/client/gm-connected/league_transport.cpp
+PASS online/client/lobby/lobby_positions.cpp
+PASS online/client/match/match_rules.cpp
+PASS online/client/match/roster_sync.cpp
+PASS online/client/match/team_play_lines.cpp
+PASS online/client/match/three_on_three.cpp
+PASS online/client/match/tuner_check.cpp
+PASS online/client/match/waiting_players.cpp
+PASS online/client/netplay/det_clock.cpp
+PASS online/client/netplay/input_queue_room.cpp
+PASS online/client/netplay/netplay.cpp
+PASS online/client/netplay/netplay_hooks.cpp
+PASS online/client/netplay/sim_camera_gate.cpp
+FAIL online/client/netplay/sim_rng.cpp
+PASS online/client/netplay/story_barrier.cpp
+PASS online/client/netplay/sync_vote.cpp
+PASS online/client/netplay/versus_pace.cpp
+PASS online/client/netplay/versus_phase.cpp
+PASS online/client/netplay/versus_repeat.cpp
+PASS online/client/network/datagrams.cpp
+PASS online/client/network/direct_path.cpp
+PASS online/client/network/live_imports.cpp
+PASS online/client/network/online.cpp
+PASS online/client/network/tunnel_reuse.cpp
+PASS online/client/network/xnet.cpp
+PASS online/client/profile/sign_in.cpp
+PASS online/client/social/chat.cpp
+PASS online/client/social/chat_filter.cpp
+PASS online/client/social/chat_hooks.cpp
+PASS online/client/social/friends_invites.cpp
+PASS online/client/social/local_guests.cpp
+PASS out/macos/goalie_interference.gen.cpp
+PASS out/macos/macos_replay.gen.cpp
+PASS sdk-host
+PASS shared/app/language.cpp
+PASS shared/app/macos/chat_account.mm
+PASS shared/app/macos/frame_pacing.cpp
+PASS shared/app/macos/league.cpp
+PASS shared/app/macos/main.cpp
+PASS shared/app/macos/match.cpp
+PASS shared/app/macos/social.mm
+PASS shared/diagnostics/camera_probe.cpp
+PASS shared/diagnostics/dev_bench_seed.cpp
+PASS shared/frontend/apt_trace.cpp
+PASS shared/frontend/branding_assets.cpp
+PASS shared/frontend/ice_partners.cpp
+PASS shared/frontend/service_guard.cpp
+PASS shared/gameplay/goalie_interference.cpp
+PASS shared/gameplay/hybrid_icing.cpp
+PASS shared/gameplay/overtime.cpp
+PASS shared/gameplay/pro_unlocks.cpp
+PASS shared/gameplay/shootout_camera.cpp
+PASS shared/input/pad_tuning.cpp
+PASS shared/performance/perf_mode.cpp
+PASS shared/profile/profile.cpp
+PASS shared/rosters/guest_roster.cpp

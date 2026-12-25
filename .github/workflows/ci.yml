@@ -34,14 +34,14 @@ jobs:
       - name: Match server tests
         run: python -m unittest discover -s online/matchserver -v
       - name: Python tools compile
-        run: python -m py_compile tools/content/roster_xbox.py tools/content/roster_default.py tools/content/roster_pack.py tools/codegen/gen_import_trace.py tools/content/ui_patch.py tools/content/xpr2.py tools/content/art_x360.py tools/content/art_pack.py
+        run: python -m py_compile tools/content/roster_xbox.py tools/content/roster_default.py tools/content/roster_pack.py tools/codegen/gen_import_trace.py tools/content/ui_patch.py tools/content/xpr2.py tools/content/art_x360.py tools/content/art_pack.py tools/content/womens_commentary.py
       - name: Deploy script syntax
         run: bash -n tools/deploy/setup.sh
       # The tools' tests that need no game files (the rest take --game/--game-root).
       - name: Tools tests
         run: |
           (cd tools/analysis && python -m unittest test_bench_pair test_rig_report test_digest_compare test_probe_ticks)
-          (cd tools/content && python -m unittest test_spectate_texts)
+          (cd tools/content && python -m unittest test_spectate_texts test_art_pack)
 
   # Windows-only test drivers (C#: csc + .NET 8). test_favorite_schedule.ps1 is not
   # here: it compiles against a header from the SDK checkout (third_party/rexglue-sdk).

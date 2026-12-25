@@ -854,7 +854,7 @@ its coins, credit grants across resetUser, squads, trades between two players (b
 settlement of expired auctions, an expiry with no bid and one under the reserve), card offers (reject, accept, a
 non-seller refused), watching, tournaments, ownership refusals, discardCard's price, Online Seasons and cups, the
 ClubsGeneration reset; dbcompat writes a HUT club, squad and listing with one server and reads them with the other.
-Every HUT section but `dbchecks::hut` seeds `hut_reset` at generation 1, as a production database has it.
+Every HUT section but `dbchecks::hut` seeds `hut_reset` at the current generation (2), as a production database has it.
 
 | Run | C# (blaze-port-hut build, C# unchanged) | Rust |
 |---|---|---|
@@ -879,8 +879,8 @@ Results: `online/rust/out/hut/final/` (`{rs,cs}-{db,nodb}`, `dbcompat`) in the w
 | getFriendGameList's played time is the report's timestamp as UTC | `DateTime` of kind Unspecified as local time | host independent |
 | The CardHouse commands that do not name a player answer ERR_AUTHENTICATION_REQUIRED without sign-in | answered | the 4.2 rule for every game component |
 
-Kept as C# does it (reported, not changed): the generation reset keeps `hut_credit_grants`, so a returning player's new
-club starts at 0 credits; a late bid extends a listing by 30 s; createPack falls back from the store id to the pack id.
+Kept as C# does it (reported, not changed): the generation reset kept `hut_credit_grants`, so a returning player's new
+club started at 0 credits (changed with generation 2); a late bid extends a listing by 30 s; createPack falls back from the store id to the pack id.
 
 ### Bench, database on (2026-11-28, provisional)
 

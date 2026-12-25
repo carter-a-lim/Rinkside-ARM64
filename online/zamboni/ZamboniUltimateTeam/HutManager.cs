@@ -347,14 +347,34 @@ public static class HutManager
         return null;
     }
 
+    // A squad `s` of hut_squad_info that can take the ice. Its first 20 places are the game's lineup (18 skaters, then
+    // the 2 goalies; the rest are scratches), and a card sold, quick sold or put on the Trade Pile stays there by its id:
+    // the game gives such a place no player (guest sub_82F82DE0), so a club that sold its goalie played with six skaters.
+    private const string FullLineup = @"(SELECT COUNT(DISTINCT c.card_id) FROM unnest(s.players[1:20]) WITH ORDINALITY AS p (card_id, place)
+        JOIN hut_cards c ON c.card_id = p.card_id AND c.user_id = s.user_id AND c.deck_type = 7
+        AND c.sub_type BETWEEN 0 AND 5 AND (c.sub_type = 5) = (p.place > 18)) = 20";
+
+    // Whether a squad can take the ice (FullLineup).
+    public static async Task<bool> HasFullLineup(long userId, int squadId)
+    {
+        await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("SELECT 1 FROM hut_squad_info s WHERE s.user_id = @u AND s.squad_id = @s AND " + FullLineup, conn);
+        cmd.Parameters.AddWithValue("u", userId);
+        cmd.Parameters.AddWithValue("s", squadId);
+        return await cmd.ExecuteScalarAsync() != null;
+    }
+
     public static async Task<List<OfflineOpponentTeam>> GetAllSquadsAsOfflineOpponents(long excludedUserId)
     {
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
 
-        // Ten other clubs at random, each with its active squad (or its first, if none is active).
-        const string sql = "SELECT * FROM (SELECT DISTINCT ON (user_id) * FROM hut_squad_info WHERE user_id <> @user_id " +
-                           "ORDER BY user_id, active DESC, squad_id) s ORDER BY RANDOM() LIMIT 10;";
+        // Ten other clubs at random, each with its active squad (or its first, if none is active) of those
+        // that can take the ice (FullLineup). The clubs are shuffled first, so only the first few lineups are looked at.
+        const string sql = "SELECT s.* FROM (SELECT user_id FROM (SELECT DISTINCT user_id FROM hut_squad_info WHERE user_id <> @user_id) d ORDER BY RANDOM()) u " +
+                           "CROSS JOIN LATERAL (SELECT s.* FROM hut_squad_info s WHERE s.user_id = u.user_id AND " + FullLineup +
+                           " ORDER BY s.active DESC, s.squad_id LIMIT 1) s LIMIT 10;";
 
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("user_id", excludedUserId);

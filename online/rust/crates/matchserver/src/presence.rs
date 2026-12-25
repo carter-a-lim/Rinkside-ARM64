@@ -54,7 +54,7 @@ pub struct Game {
 
 const SEAT_NAMES: [&str; 12] = ["H:G", "H:LD", "H:RD", "H:LW", "H:C", "H:RW", "A:G", "A:LD", "A:RD", "A:LW", "A:C", "A:RW"];
 
-/// Blaze's join info for a game, kept to its known shape: {ok, why, access, in_progress, open,
+/// Blaze's join info for a game, kept to its known shape: {ok, why, access, in_progress, watch, open,
 /// waiting, spectators}; Null when it sent none.
 fn join(v: Option<&Value>) -> Value {
     let Some(j) = v.and_then(Value::as_object) else { return Value::Null };
@@ -66,6 +66,7 @@ fn join(v: Option<&Value>) -> Value {
         "why": str_or(j.get("why"), "", 80),
         "access": access,
         "in_progress": j.get("in_progress") == Some(&Value::Bool(true)),
+        "watch": j.get("watch") == Some(&Value::Bool(true)),
         "open": open,
         "waiting": j.get("waiting").and_then(py::as_int).filter(|w| (0..=12).contains(w)).unwrap_or(0),
         "spectators": names(j.get("spectators"), 64),
@@ -633,6 +634,12 @@ impl Presence {
             Some(a) if matches!(status.as_deref(), None | Some("In menus")) && now() - a.1 <= ACTIVITY_TTL => Some(a.0.clone()),
             _ => status,
         }
+    }
+
+    /// The game is on a slot that is draining: the account's game reaches only the other one.
+    pub fn game_draining(&self, game_id: &str) -> bool {
+        let st = self.0.lock().unwrap();
+        st.fresh().into_iter().rev().find(|s| s.games.iter().any(|g| g.id == game_id)).is_some_and(|s| s.draining)
     }
 
     pub fn slot_draining(&self, slot: &str) -> bool {

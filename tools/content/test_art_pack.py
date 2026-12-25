@@ -1,6 +1,6 @@
 """tools/content/art_pack.py on a made-up game folder.
 
-    cd tools; python -B -m unittest test_art_pack
+    cd tools/content; python -B -m unittest test_art_pack
 """
 import gzip
 import hashlib
@@ -65,6 +65,39 @@ class ArtPackTest(unittest.TestCase):
             data = (self.out / c["file"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), c["sha256"])
             self.assertEqual(gzip.decompress((self.out / (c["file"] + ".gz")).read_bytes()), data)
+
+    def test_english_bank_is_built_before_scanning_and_packed_once(self):
+        index = "audio/speech/pbp_eng_samples.sbr"
+        bank = "audio/speech/pbp_women.sbs"
+        write(self.game / "_compiled" / index, b"English sample index")
+        target = self.game / "_mods" / bank
+
+        def generate(game, **kwargs):
+            self.assertEqual(game, self.game)
+            write(target, b"generated recording")
+
+        with mock.patch("womens_commentary.build", side_effect=generate) as build:
+            chunks = self.run_pack()
+            build.assert_called_once()
+        [speech] = [c for c in chunks if c["name"] == "audio-speech"]
+        data = (self.out / speech["file"]).read_bytes()
+        header = json.loads(data[12:12 + int.from_bytes(data[8:12], "little")])
+        [entry] = header["files"]
+        self.assertEqual((entry["path"], entry["source"]), (bank, index))
+        self.assertEqual(entry["target_sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+
+    def test_failed_generation_keeps_previous_release(self):
+        self.run_pack()
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        write(self.game / "_compiled/audio/speech/pbp_eng_samples.sbs", b"partial inputs")
+        with self.assertRaises(SystemExit):
+            self.run_pack()
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+
+    def test_publisher_requires_english_inputs(self):
+        with self.assertRaises(SystemExit):
+            self.run_pack("--require-commentary")
+        self.assertFalse((self.out / "index.json").exists())
 
     def test_option_replaces_the_team_chunk_it_touches(self):
         self.run_pack("--option", f"jerseys2627={self.option}")

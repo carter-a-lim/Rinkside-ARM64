@@ -57,7 +57,7 @@ $match = Join-Path $Out "match"
 try {
     $matchArgs = @("-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "otp_match.ps1"),
         "-Out", $match, "-Exe", $Exe, "-Database", $connection, "-BlazeApi", "-ToEnd", "-PeriodMinutes", "1",
-        "-Seconds", "240", "-Budget", "560", "-PostGame", "4",
+        "-Seconds", "240", "-Budget", "560", "-PostGame", "4", "-Picks", "LD,LD", "-Lock", (& "$PSScriptRoot\rig\default_lock.ps1"),
         "-Env", "NHL_APT_TRACE=1,NHL_TEST_EVENTS=$Events")
     if ($GameRoot) { $matchArgs += @("-GameRoot", $GameRoot) }
     & powershell @matchArgs
@@ -82,8 +82,12 @@ foreach ($n in 1, 2) {
     Check ([bool]$shown) "Player${n}: our card shown over the game's progress screen"
     $counted = $text | Select-String "\[level-card\] Player${n}: game \d+ counted after \d+ asks: \+(\d+) XP" | Select-Object -First 1
     Check ($counted -and [int]$counted.Matches[0].Groups[1].Value -gt 0) "Player${n}: the card counted this game's XP ($(if ($counted) { $counted.Line -replace '^.*\[level-card\] ', '' } else { 'no line' }))"
-    $closed = $text | Select-String "\[level-card\] closed \(screen game/screens/pause/PauseMenuScreen\)" | Select-Object -First 1
-    Check ([bool]$closed) "Player${n}: A took the game to the post-game menu and closed the card"
+    # The next screen is the pucks award (fcc_AwardedCreditsTickets) when the match gave some, then the menu; else the menu.
+    $closed = $text | Select-String "\[level-card\] closed \(screen game/screens/(pause/PauseMenuScreen|cards/fcc_AwardedCreditsTickets)\)" | Select-Object -First 1
+    $menu = $text | Select-String "changeMainScreen\(\) \[sScreenId, objContextData\] game/screens/pause/PauseMenuScreen" | Select-Object -Last 1
+    Check ($closed -and $menu -and (LogTime $menu.Line) -ge (LogTime $closed.Line).AddMilliseconds(-50)) "Player${n}: A took the game to the post-game menu and closed the card"
+    $faded = $text | Select-String "\[level-card\] faded out" | Select-Object -First 1
+    Check ([bool]$faded) "Player${n}: the card faded out after it closed"
     $season = $text | Select-String "SeasonalPlayPostGameProgress,undefined|POPUP_SEASONS_DATA_FAILED" | Select-Object -First 1
     Check (-not $season) "Player${n}: no seasons progress screen and no season data pop-up ($(if ($season) { $season.Line.Substring(0, [Math]::Min(160, $season.Line.Length)) } else { 'none' }))"
     # The window capture taken while the card was up, against the game's own frame of the same round.

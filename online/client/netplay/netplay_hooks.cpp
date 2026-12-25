@@ -28,6 +28,7 @@
 #ifdef __APPLE__
 #include "online/client/netplay/netplay.h"
 #include "shared/app/macos/netplay_imports.inc"
+#include "online/client/diagnostics/probe.h"
 #else
 #include <rex/input/input_system.h>
 #include <rex/runtime.h>
@@ -268,8 +269,8 @@ REX_HOOK_RAW(__imp__VdSwap) {
   nhl::netplay::OnFrame();
 #ifndef __APPLE__
   nhl::ScoreProbeOnFrame();
-  nhl::probe::OnPresent();
 #endif
+  nhl::probe::OnPresent();
   if (nhl::netplay::Active()) {
     if (uint32_t mgr = g_input_manager.load(std::memory_order_relaxed)) {
       rex::CallFrame frame(ctx);

@@ -5,6 +5,8 @@
 //!   whoever gives the password (the launcher's and the in-game list's Join, `grant`);
 //! - any other game (friends or invite only): friends of a player in it (the match server knows
 //!   friends and grants them), and players who reached it from a friend's invite or session.
+//! - a GM Connected league's: anyone, to watch. The game always makes it invite only, and only the league's members
+//!   can play in it (observers::takes_players).
 //! A grant is for one game and lasts GRANT_TTL.
 
 use std::collections::HashMap;
@@ -63,7 +65,7 @@ pub fn access(g: &Game) -> Access {
         return Access::Password;
     }
     let open = GameSettings::OpenToBrowsing.0 | GameSettings::OpenToMatchmaking.0;
-    if g.matchmade || g.lobby_settings.0 & open != 0 { Access::Public } else { Access::Friends }
+    if g.matchmade || super::observers::league(g) || g.lobby_settings.0 & open != 0 { Access::Public } else { Access::Friends }
 }
 
 pub fn may_join(srv: &Server, g: &Game, p: &Player) -> bool {

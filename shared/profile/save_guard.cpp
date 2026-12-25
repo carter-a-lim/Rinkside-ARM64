@@ -30,6 +30,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include <rex/hook.h>
@@ -92,6 +95,13 @@ bool Flush(const fs::path& path) {
   if (h == INVALID_HANDLE_VALUE) return false;
   const bool ok = FlushFileBuffers(h) != 0;
   CloseHandle(h);
+  return ok;
+#elif defined(__APPLE__)
+  const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  // Request a drive flush where supported, with a fallback for other volumes.
+  const bool ok = ::fcntl(fd, F_FULLFSYNC) == 0 || ::fsync(fd) == 0;
+  ::close(fd);
   return ok;
 #else
   return true;

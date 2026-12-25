@@ -373,7 +373,6 @@ new or changed ones, so the roster pack carries only the new text), and re-reads
 | `invite_footer_texts` | `OSDK_USER_LIST` ("LS List members") shows the language's `OSDK_INVITE_FRIENDS` (the left stick opens RinkSide's invite list, `shared/input/input_block.cpp`) |
 | `rinkside_texts(text, rinkside_keys(english))` | "EA servers / signed in to EA" style texts say RinkSide instead of EA (regexes `EA_SERVER_TEXT`, `BARE_EA`, ...; `EA SPORTS`, `EA(R)`, `EA Access`, TOS / account keys stay) |
 | `server_error_texts` | each `TXT_MUD_SERVER_ERROR_*` (sub_8316D6B8 shows one for GM Connected) gets ` (error: sign-in|reply|request|connection|cache)` |
-| `beta_texts(text, beta_keys(english))` | texts that are only "Hockey Ultimate Team" or "GM Connected" get ` (Beta)` / ` (BETA)` |
 | `renamed_texts` | `RENAMED_TEXTS`: Create Game Session's OTP Club Rules row (`TXT_OTP_CLUB_RULES_HEADER`) reads "Use EASHL Player" (English everywhere); the setting, its values and its help text are unchanged |
 
 ## 5. C++ asset generation at launch: `shared/frontend/branding_assets.cpp` (+ `.inc` files)

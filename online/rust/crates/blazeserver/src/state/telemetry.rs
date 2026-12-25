@@ -47,11 +47,19 @@ impl Telemetry {
         if let Some(r) = reason {
             line["reason"] = json!(r);
         }
+        self.line(line.to_string());
+    }
+
+    /// A finished line: ours, or one from a relay of the provider in this process.
+    pub fn line(&self, line: String) {
+        if !self.enabled() || line.is_empty() {
+            return;
+        }
         let mut q = self.lines.lock().unwrap();
         if q.len() >= MAX_QUEUED {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         } else {
-            q.push_back(line.to_string());
+            q.push_back(line);
         }
     }
 
@@ -91,9 +99,14 @@ pub fn event_line(src: &str, game: u64, evt: &str, detail: Option<Json>) -> Json
     line
 }
 
+/// Telemetry on, and a match server and its key to post it with.
+pub fn configured(cfg: &crate::config::Config) -> bool {
+    cfg.telemetry && !cfg.match_server_url.is_empty() && !cfg.match_server_key.is_empty()
+}
+
 pub async fn run(srv: Arc<Server>) {
     let cfg = &srv.cfg;
-    if !cfg.telemetry || cfg.match_server_url.is_empty() || cfg.match_server_key.is_empty() {
+    if !configured(cfg) {
         return;
     }
     let t = &srv.telemetry;

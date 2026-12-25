@@ -4,7 +4,7 @@
 //! set (conformance --db); the helpers are also what `dbchecks` (dbcompat) and `bench` (--hut) use.
 //!
 //! Every section signs in players of its own, so one failing section leaves the rest running on
-//! the same server. The database is seeded with `hut_reset` at generation 1 (dbchecks::seed_hut):
+//! the same server. The database is seeded with `hut_reset` at generation 2 (dbchecks::seed_hut):
 //! C# turns HUT off on a database that never had its tables.
 
 use std::path::Path;
@@ -26,6 +26,13 @@ pub const NOT_ENOUGH_CREDITS: u32 = 329828;
 pub const NOT_IMPLEMENTED: u32 = 6162532;
 pub const UNKNOWN: u32 = 6490212;
 pub const NO_SUCH_TRADE: u32 = 1050724;
+// What a refused bid, buy-out or card offer answers: the game shows each code's own text.
+pub const PERMISSION_DENIED: u32 = 198756; // 3 buys of this seller today
+pub const CARD_MISMATCH: u32 = 919652; // over the card's price ceiling
+pub const TRADE_CLOSED: u32 = 1181796;
+pub const TRADE_YOUR_CARD: u32 = 1247332;
+pub const CARD_ALREADY_OFFERED: u32 = 1640548;
+pub const TRADE_MISMATCH: u32 = 1706084; // not over the standing bid
 pub const NO_TOURNAMENT_DATA: u32 = 6293604;
 
 /// The HutStartingCredits the HUT set's server runs with, so its clubs can buy packs and bid (the
@@ -53,6 +60,12 @@ pub fn err(code: u32) -> String {
         NOT_IMPLEMENTED => "CARDHOUSE_ERR_NOT_IMPLEMENTED".into(),
         UNKNOWN => "CARDHOUSE_ERR_UNKNOWN".into(),
         NO_SUCH_TRADE => "CARDHOUSE_ERR_NO_SUCH_TRADE".into(),
+        PERMISSION_DENIED => "CARDHOUSE_ERR_PERMISSION_DENIED".into(),
+        CARD_MISMATCH => "CARDHOUSE_ERR_CARD_MISMATCH".into(),
+        TRADE_CLOSED => "CARDHOUSE_ERR_TRADE_CLOSED".into(),
+        TRADE_YOUR_CARD => "CARDHOUSE_ERR_TRADE_YOUR_CARD".into(),
+        CARD_ALREADY_OFFERED => "CARDHOUSE_ERR_TRADE_CARD_ALREADY_OFFERED".into(),
+        TRADE_MISMATCH => "CARDHOUSE_ERR_TRADE_MISMATCH".into(),
         NO_TOURNAMENT_DATA => "CARDHOUSE_ERR_NO_TOURNAMENT_DATA".into(),
         c => error_name(c),
     }
@@ -238,6 +251,7 @@ pub fn packs_only(exe: &Path, out: &Path) -> serde_json::Value {
         pg.reset().and_then(|_| dbchecks::seed_hut(&pg))?;
         let srv = dbchecks::start(exe, &out.join("main"), &pg, &fake, &[format!("HutStartingCredits: {}", STARTING_CREDITS - DAY_1).as_str()])?;
         packs(&report, &srv, &pg)?;
+        report.section("HUT: jerseys with no picture", || undrawable_jerseys(&report, &srv, &pg, exe, &out.join("jerseys"), &fake));
         odds(&report, &srv, &pg)
     });
     crate::conformance::finish(report, started, serde_json::json!({}))
@@ -255,7 +269,38 @@ pub fn cards_only(exe: &Path, out: &Path) -> serde_json::Value {
         report.section("HUT: training", || training(&report, &srv, &pg));
         report.section("HUT: the head coach", || coach(&report, &srv, &pg));
         report.section("HUT: coach cards", || coach_cards(&report, &srv, &pg, exe, &out.join("coach"), &fake));
+        report.section("HUT: whole cards", || whole_cards(&report, &srv, &pg));
         report.section("HUT: Change Team cards", || change_team(&report, &srv, &pg, exe, &out.join("team"), &fake));
+        Ok(())
+    });
+    crate::conformance::finish(report, started, serde_json::json!({}))
+}
+
+/// `hutreset`: only the reset of every club at a server start, under a minute.
+pub fn reset_only(exe: &Path, out: &Path) -> serde_json::Value {
+    let report = Report::default();
+    let started = std::time::Instant::now();
+    let fake = FakeMatch::start().expect("fake match server");
+    report.section("HUT: clubs reset", || {
+        let pg = Pg::start("hutreset")?;
+        reset(&report, exe, &out.join("reset"), &pg, &fake)
+    });
+    crate::conformance::finish(report, started, serde_json::json!({}))
+}
+
+/// `hutmarket`: only the auction house and Single Player's opponents, under a minute.
+pub fn market_only(exe: &Path, out: &Path) -> serde_json::Value {
+    let report = Report::default();
+    let started = std::time::Instant::now();
+    let fake = FakeMatch::start().expect("fake match server");
+    report.section("HUT: market only", || {
+        let pg = Pg::start("market")?;
+        pg.reset().and_then(|_| dbchecks::seed_hut(&pg))?;
+        let srv = dbchecks::start(exe, &out.join("main"), &pg, &fake, &[format!("HutStartingCredits: {}", STARTING_CREDITS - DAY_1).as_str()])?;
+        report.section("HUT: opponents", || opponents(&report, &srv, &pg));
+        report.section("HUT: trades", || trades(&report, &srv, &pg));
+        report.section("HUT: refused purchases", || purchases(&report, &srv, &pg));
+        report.section("HUT: offers", || offers(&report, &srv, &pg));
         Ok(())
     });
     crate::conformance::finish(report, started, serde_json::json!({}))
@@ -281,11 +326,14 @@ pub fn run(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) {
         report.section("HUT: before sign-in", || unauthenticated(report, &srv));
         report.section("HUT: pack opening", || packs(report, &srv, pg));
         report.section("HUT: pack odds", || odds(report, &srv, pg));
+        report.section("HUT: jerseys with no picture", || undrawable_jerseys(report, &srv, pg, exe, &dir.join("jerseys"), fake));
         report.section("HUT: credit grants", || credits(report, &srv, pg));
         report.section("HUT: daily reward", || daily(report, &srv, pg));
         report.section("HUT: coins earned in other modes", || outside(report, &srv, pg));
         report.section("HUT: squads", || squads(report, &srv, pg));
+        report.section("HUT: opponents", || opponents(report, &srv, pg));
         report.section("HUT: trades", || trades(report, &srv, pg));
+        report.section("HUT: refused purchases", || purchases(report, &srv, pg));
         report.section("HUT: offers", || offers(report, &srv, pg));
         report.section("HUT: watching", || watching(report, &srv, pg));
         report.section("HUT: tournaments", || tournaments(report, &srv, pg));
@@ -295,6 +343,7 @@ pub fn run(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) {
         report.section("HUT: training", || training(report, &srv, pg));
         report.section("HUT: the head coach", || coach(report, &srv, pg));
         report.section("HUT: coach cards", || coach_cards(report, &srv, pg, exe, &dir.join("coach"), fake));
+        report.section("HUT: whole cards", || whole_cards(report, &srv, pg));
         report.section("HUT: Change Team cards", || change_team(report, &srv, pg, exe, &dir.join("team"), fake));
         report.section("HUT: no contracts", || contracts(report, &srv, pg));
         report.section("HUT: the favourite team's logo and jerseys", || favourite(report, &srv, pg));
@@ -615,7 +664,7 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     let low = bid(&mut b, tid, 250)?;
     let seen = search(&mut b, false)?;
     report.check("HUT: trades: an outbid bidder is refunded, the new high bid is taken, a bid under it is refused",
-        r.error == 0 && pucks(pg, cb) == STARTING_CREDITS && pucks(pg, cc) == 19_700 && low.error != 0
+        r.error == 0 && pucks(pg, cb) == STARTING_CREDITS && pucks(pg, cc) == 19_700 && low.error == TRADE_MISMATCH
             && trade(&seen, tid).is_some_and(|t| t.int("HBID") == Some(300) && t.int("YBID") == Some(1)),
         format!("B {} C {} low bid {}", pucks(pg, cb), pucks(pg, cc), err(low.error)));
     let r = bid(&mut b, tid, 1000)?;
@@ -625,7 +674,7 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
             && pucks(pg, cb) == STARTING_CREDITS - 1000 && pucks(pg, cc) == STARTING_CREDITS,
         format!("{} card {} trade state {state}, coins A {} B {} C {}", err(r.error), card_row(pg, x), pucks(pg, ca), pucks(pg, cb), pucks(pg, cc)));
     let late = bid(&mut c, tid, 1200)?;
-    report.check("HUT: trades: a bid on a closed trade is refused and takes no coins", late.error != 0 && pucks(pg, cc) == STARTING_CREDITS, err(late.error));
+    report.check("HUT: trades: a bid on a closed trade is refused and takes no coins", late.error == TRADE_CLOSED && pucks(pg, cc) == STARTING_CREDITS, err(late.error));
 
     // The Auction Assistant: the sale's price on the card's type, by any reply that shows the card;
     // kept when a side clears the closed trade (the game does so once it has shown it).
@@ -646,14 +695,14 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     let mine = bid(&mut a, own, 50)?;
     let over = bid(&mut b, own, 900_000)?;
     report.check("HUT: trades: a buy-out over the card's ceiling is listed at the ceiling; a bid over it and a bid on one's own listing are refused",
-        (1_500..=225_000).contains(&at) && mine.error != 0 && over.error != 0 && n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {own}")) == 1,
+        (1_500..=225_000).contains(&at) && mine.error == TRADE_YOUR_CARD && over.error == CARD_MISMATCH && n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {own}")) == 1,
         format!("listed at {at} own {} bid {}", err(mine.error), err(over.error)));
     pg.sql(&format!("INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) \
         SELECT {zdb}, 100, 0, {ca}, {cc}, EXTRACT(EPOCH FROM now())::bigint FROM generate_series(1, 3)"))?;
     let fourth = bid(&mut c, own, 50)?;
     let other = bid(&mut b, own, 50)?;
     report.check("HUT: trades: a club that bought 3 cards of one seller today cannot buy a fourth, another club can",
-        fourth.error != 0 && other.error == 0, format!("{} {}", err(fourth.error), err(other.error)));
+        fourth.error == PERMISSION_DENIED && other.error == 0, format!("{} {}", err(fourth.error), err(other.error)));
     pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 5000 WHERE trade_id = {own}"))?;
     search(&mut c, false)?;
 
@@ -686,6 +735,185 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
         held == before_b - 100 && n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {t4}")) == 3
             && card_row(pg, w).starts_with(&format!("{ca}|1|")) && pucks(pg, cb) == before_b,
         format!("coins while held {held}, after {} (want {before_b}), card {}", pucks(pg, cb), card_row(pg, w)));
+    Ok(())
+}
+
+/// A squad's 31 places as the game saves them: 18 skaters, the 2 goalies at 18 and 19, then the scratches (0: none).
+fn lineup(c: &mut Client, cards: &[i64]) -> Result<(Vec<i64>, [i64; 2]), String> {
+    let r = must(c, "viewCards", Struct::new().with("CARD", ids_value(cards)))?;
+    let of = |goalie: bool| -> Vec<i64> {
+        r.body.list("CDAT").unwrap_or(&[]).iter().filter_map(|c| c.as_struct())
+            .filter(|c| c.int("SUB").is_some_and(|s| if goalie { s == 5 } else { (0..5).contains(&s) }))
+            .filter_map(|c| c.int("CID")).map(|v| v as i64).collect()
+    };
+    let (skaters, goalies) = (of(false), of(true));
+    if skaters.len() < 18 || goalies.len() < 2 {
+        return Err(format!("the starter pack has {} skaters and {} goalies", skaters.len(), goalies.len()));
+    }
+    let mut team = skaters[..18].to_vec();
+    team.extend(&goalies[..2]);
+    team.resize(31, 0);
+    Ok((team, [goalies[0], goalies[1]]))
+}
+
+/// squadSearch as Single Player's opponent list asks it, `times` over (it draws ten clubs at random): (club, squad).
+fn search_opponents(c: &mut Client, times: usize) -> Result<Vec<(i64, i64)>, String> {
+    let mut seen = Vec::new();
+    for _ in 0..times {
+        let r = must(c, "squadSearch", Struct::new().with("NAME", "").with("MAXN", 10))?;
+        for t in r.body.list("RTLT").unwrap_or(&[]).iter().filter_map(|t| t.as_struct()) {
+            // OID the club, SQID its squad.
+            let id = (t.int("OID").unwrap_or(0) as i64, t.int("SQID").unwrap_or(0) as i64);
+            if !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// What is wrong with an opponent as the game would load it (squadLoad): "" for a full lineup.
+fn lineup_fault(c: &mut Client, club: i64, squad: i64) -> Result<String, String> {
+    let r = ch(c, "squadLoad", Struct::new().with("UID", club).with("SQID", squad))?;
+    if r.error != 0 {
+        return Ok(err(r.error));
+    }
+    let sub: Vec<i128> = r.body.list("PLRS").unwrap_or(&[]).iter().filter_map(|p| p.as_struct())
+        .map(|p| if p.int("CID").unwrap_or(0) == 0 { -1 } else { p.int("SUB").unwrap_or(-1) }).collect();
+    let goalies = (18..20).filter(|i| sub.get(*i) == Some(&5)).count();
+    let skaters = (0..18).filter(|i| sub.get(*i).is_some_and(|s| (0..5).contains(s))).count();
+    Ok(if (skaters, goalies) == (18, 2) { String::new() } else { format!("{skaters} skaters, {goalies} goalies") })
+}
+
+// 4a. Single Player's opponents. A squad keeps its cards' ids after they are gone, so every way a lineup loses its
+// goalie (or a skater) is made here: sold, quick sold, moved to the Trade Pile, never filled, a skater in goal.
+fn opponents(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (mut me, _) = sign(srv.core, ("hut_op0", 4300))?;
+    club(&mut me, "HUT Opp Me")?;
+    let faults = ["full", "goalie sold", "goalie quick sold", "goalie on the Trade Pile", "a skater in goal", "nothing saved", "a skater quick sold"];
+    let (mut clubs, mut teams) = (Vec::new(), Vec::new());
+    for (i, what) in faults.iter().enumerate() {
+        let name = format!("hut_op{}", i + 1);
+        let (mut c, _) = sign(srv.core, (&name, 4301 + i as u64))?;
+        club(&mut c, &format!("HUT Opp {i}"))?;
+        let cards = starter(&mut c)?;
+        let (mut team, goalies) = lineup(&mut c, &cards)?;
+        to_sticker_book(&mut c, &team[..20])?;
+        match *what {
+            "a skater in goal" => team.swap(0, 18),
+            "nothing saved" => team = vec![0; 31],
+            _ => {}
+        }
+        let sq = squad_save(&mut c, 0, what, 1, &[1, 2, 3], &team)?.body.int("SQID").unwrap_or(0) as i64;
+        match *what {
+            "goalie sold" => {
+                let tid = list_card(&mut c, goalies[0], 100, 500, 3600)?;
+                let r = bid(&mut me, tid, 500)?;
+                if r.error != 0 {
+                    return Err(format!("buying the goalie: {}", err(r.error)));
+                }
+            }
+            "goalie quick sold" => { must(&mut c, "discardCard", Struct::new().with("CID", goalies[0]).with("CRED", 0))?; }
+            "goalie on the Trade Pile" => { must(&mut c, "moveCard", Struct::new().with("CID", goalies[0]).with("DECK", 5u32).with("SWAP", 0))?; }
+            "a skater quick sold" => { must(&mut c, "discardCard", Struct::new().with("CID", team[3]).with("CRED", 0))?; }
+            _ => {}
+        }
+        teams.push((c.id, sq, goalies[0]));
+        clubs.push(c);
+    }
+    let name = |club: i64| teams.iter().position(|t| t.0 == club).map_or(club.to_string(), |i| faults[i].to_string());
+    // Every opponent the search can give, loaded as the game loads it.
+    let offered = search_opponents(&mut me, 12)?;
+    let mut bad = Vec::new();
+    for (club, squad) in &offered {
+        let fault = lineup_fault(&mut me, *club, *squad)?;
+        if !fault.is_empty() {
+            bad.push(format!("{}: {fault}", name(*club)));
+        }
+    }
+    report.check("HUT: opponents: every club squadSearch offers has 18 skaters and 2 goalies when squadLoad gives its lineup",
+        bad.is_empty() && !offered.is_empty(), format!("{} offered, wrong: {bad:?}", offered.len()));
+    report.check("HUT: opponents: the club with a full lineup is offered", offered.contains(&(teams[0].0, teams[0].1)), format!("{:?}", offered.iter().map(|o| name(o.0)).collect::<Vec<_>>()));
+    // Stats > Leaderboards' Challenge Team names the club alone (SQID 0).
+    let play = |c: &mut Client, club: i64| ch(c, "squadLoad", Struct::new().with("UID", club).with("SQID", 0)).map(|r| r.error);
+    let (whole, broken) = (play(&mut me, teams[0].0)?, play(&mut me, teams[1].0)?);
+    report.check("HUT: opponents: Challenge Team on a club without its goalie is refused (the game says it has no valid roster), on a full one it loads",
+        whole == 0 && broken == UNKNOWN, format!("full {} without {}", err(whole), err(broken)));
+    // The Trade Pile's goalie goes back to the collection: the club is an opponent again.
+    let back = &mut clubs[3];
+    must(back, "stickerBookCard", Struct::new().with("CID", teams[3].2).with("SWAP", 0))?;
+    // A second, whole squad stands in for a broken active one.
+    let c = &mut clubs[4];
+    let cards = pg.sql(&format!("SELECT array_to_string(array_agg(card_id ORDER BY sub_type = 5, card_id), ',') FROM hut_cards WHERE user_id = {} AND sub_type <= 5 AND deck_type = 7", teams[4].0))?;
+    let mut ids: Vec<i64> = cards.trim().split(',').filter_map(|v| v.parse().ok()).collect();
+    ids.resize(31, 0);
+    let second = squad_save(c, 0, "Second", 1, &[1, 2, 3], &ids)?.body.int("SQID").unwrap_or(0) as i64;
+    let offered = search_opponents(&mut me, 12)?;
+    report.check("HUT: opponents: a club whose goalie is back in its collection is offered again; one with a broken active squad and a full second one, by the second",
+        offered.contains(&(teams[3].0, teams[3].1)) && offered.contains(&(teams[4].0, second)), format!("{:?}, second {second}", offered.iter().map(|o| (name(o.0), o.1)).collect::<Vec<_>>()));
+    Ok(())
+}
+
+// 4b. Purchases the server must not refuse, and the refusals' reasons.
+fn purchases(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (mut a, _) = sign(srv.core, ("hut_pa", 4380))?;
+    let (mut b, _) = sign(srv.core, ("hut_pb", 4381))?;
+    let (mut c, _) = sign(srv.core, ("hut_pc", 4382))?;
+    for (u, name) in [(&mut a, "HUT Buys A"), (&mut b, "HUT Buys B"), (&mut c, "HUT Buys C")] {
+        club(u, name)?;
+    }
+    let cards = starter(&mut a)?;
+    let mine = starter(&mut b)?; // before he buys any: a club with cards gets no starter pack
+    let cards = players(&mut a, &cards)?;
+    let (ca, cb, cc) = (a.id, b.id, c.id);
+    let state = |t: i64| n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {t}"));
+
+    // A new card set rates a listed player lower: his listing's own Buy Now is over the new ceiling (v0.35.0's Legacy cards).
+    pg.sql(&format!("UPDATE hut_cards SET rating = 79, rare_flag = 0 WHERE card_id = {}", cards[0]))?;
+    let t = list_card(&mut a, cards[0], 100, 7_500, 3600)?;
+    pg.sql(&format!("UPDATE hut_cards SET rating = 74 WHERE card_id = {}", cards[0]))?;
+    let r = bid(&mut b, t, 7_500)?;
+    report.check("HUT: purchases: Buy Now at the listed price works after a new card set lowered the card's price ceiling",
+        r.error == 0 && state(t) == 4 && card_row(pg, cards[0]).starts_with(&format!("{cb}|1|")), format!("{} state {}, card {}", err(r.error), state(t), card_row(pg, cards[0])));
+
+    // The high bidder buys the card out: his own bid, still held, is part of the price.
+    pg.sql(&format!("UPDATE hut_cards SET rating = 79, rare_flag = 0 WHERE card_id = {}", cards[1]))?;
+    pg.sql(&format!("UPDATE hut_general_info SET pucks = 5000 WHERE user_id = {cc}"))?;
+    let t = list_card(&mut a, cards[1], 100, 4_500, 3600)?;
+    let before = pucks(pg, ca);
+    let first = bid(&mut c, t, 3_000)?;
+    let r = bid(&mut c, t, 4_500)?;
+    report.check("HUT: purchases: the high bidder with 5,000 coins, 3,000 of them in the bid, can Buy Now at 4,500 and has 500 left",
+        first.error == 0 && r.error == 0 && pucks(pg, cc) == 500 && pucks(pg, ca) == before + 4_500 && card_row(pg, cards[1]).starts_with(&format!("{cc}|1|")),
+        format!("{} coins C {} A {} (from {before}), card {}", err(r.error), pucks(pg, cc), pucks(pg, ca), card_row(pg, cards[1])));
+    let t = list_card(&mut a, cards[2], 100, 1_000, 3600)?;
+    let r = bid(&mut c, t, 1_000)?;
+    report.check("HUT: purchases: without the coins: CARDHOUSE_ERR_NOT_ENOUGH_CREDITS, nothing changes", r.error == NOT_ENOUGH_CREDITS && pucks(pg, cc) == 500 && state(t) == 1,
+        format!("{} coins {}", err(r.error), pucks(pg, cc)));
+
+    // An auction that ran out while the buyer looked at it, not settled yet: over, and the high bidder's.
+    let held = bid(&mut c, t, 200)?;
+    pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 5000 WHERE trade_id = {t}"))?;
+    let r = bid(&mut b, t, 1_000)?;
+    search(&mut b, false)?;
+    report.check("HUT: purchases: Buy Now on an auction whose time ran out: CARDHOUSE_ERR_TRADE_CLOSED, and the card is its high bidder's",
+        held.error == 0 && r.error == TRADE_CLOSED && card_row(pg, cards[2]).starts_with(&format!("{cc}|1|")), format!("{} card {}", err(r.error), card_row(pg, cards[2])));
+    // Two buyers at once: one gets it, the other is told the auction is over.
+    let t = list_card(&mut a, cards[3], 100, 300, 3600)?;
+    let (r1, r2) = std::thread::scope(|s| {
+        let one = s.spawn(|| bid(&mut b, t, 300));
+        let two = bid(&mut c, t, 300);
+        (one.join().map_err(|_| "a bid panicked".to_string()).and_then(|r| r), two)
+    });
+    let mut got = [r1?.error, r2?.error];
+    got.sort_unstable();
+    report.check("HUT: purchases: two Buy Nows at once: one buys, the other gets CARDHOUSE_ERR_TRADE_CLOSED", got == [0, TRADE_CLOSED], format!("{} {}", err(got[0]), err(got[1])));
+    // An offered card already up for trade.
+    list_card(&mut b, mine[0], 100, 0, 3600)?;
+    let t = list_card(&mut a, cards[4], 0, 0, 3600)?;
+    let r = ch(&mut b, "ISOfferTrade", Struct::new().with("TID", t).with("CRED", 0).with("CARD", ids_value(&[mine[0]])))?;
+    report.check("HUT: purchases: offering a card that is up for trade: CARDHOUSE_ERR_TRADE_CARD_ALREADY_OFFERED, no offer is kept",
+        r.error == CARD_ALREADY_OFFERED && n(pg, &format!("SELECT count(*) FROM hut_offer_info WHERE trade_id = {t}")) == 0, err(r.error));
     Ok(())
 }
 
@@ -989,6 +1217,96 @@ fn bare_card(pg: &Pg, user: i64, db: i64, sub: i64, attributes: &str, stats: &st
         .trim().parse().map_err(e)
 }
 
+/// Jersey cards the game has no picture for since the 2026-12-19 roster (team 65's home and away). One in New Items
+/// keeps that list, the first screen of Hockey Ultimate Team, blank and without input for good (issue 541).
+const UNDRAWABLE: [i64; 2] = [6_300_065, 6_400_065];
+
+// 1b. No pack holds a jersey with no picture, and a club that owns one gets another in its place when a server
+// starts: the same card (id, owner, state, listing) as another jersey of its side that the club lacks. Nothing
+// else changes, and a second start changes nothing. A club's first getDeckInfo of a server run also puts its free
+// jerseys in the collection (keep_kits_and_badges_in_collection), only the first: signing in again on the same
+// server leaves a club stuck.
+fn undrawable_jerseys(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg, exe: &Path, dir: &Path, fake: &FakeMatch) -> Result<(), String> {
+    let bad = UNDRAWABLE.map(|d| d.to_string()).join(",");
+    let pool = n(pg, &format!("SELECT count(*) FROM fcc_kitcards WHERE carddbid IN ({bad})"));
+    report.check("HUT: jerseys: no pack can hold team 65's home or away jersey (the game has no picture of them)", pool == 0, format!("{pool} in fcc_kitcards"));
+
+    let (mut c, _) = sign(srv.core, ("hut_uj", 4218))?;
+    let id = c.id;
+    club(&mut c, "HUT No Picture")?;
+    starter(&mut c)?;
+    // As a pack left them: a card of the set (its team, and formation_id 1 for an away one).
+    let give = |db: i64, away: i64, team: i64, deck: i64, state: i64| -> Result<i64, String> {
+        let card = bare_card(pg, id, db, 11, "{}", "{}")?;
+        pg.sql(&format!("UPDATE hut_cards SET formation_id = {away}, team_id = {team}, deck_type = {deck}, state_id = {state} WHERE card_id = {card}"))?;
+        Ok(card)
+    };
+    let new = [give(UNDRAWABLE[0], 0, 65, 6, 1)?, give(UNDRAWABLE[1], 1, 65, 6, 1)?];
+    let active = give(UNDRAWABLE[0], 0, 65, 7, 101)?;
+    let listed = give(UNDRAWABLE[1], 1, 65, 5, 1)?;
+    let tid = list_card(&mut c, listed, 100, 1000, 3600)?;
+    let other_jersey = n(pg, "SELECT min(carddbid) FROM fcc_kitcards WHERE alternative");
+    let good = [give(6_300_005, 0, 5, 6, 1)?, give(other_jersey, 0, other_jersey % 1000, 7, 1)?];
+    let broken = [new[0], new[1], active, listed];
+    let ids = broken.map(|x| x.to_string()).join(",");
+
+    let deck = |c: &mut Client| -> Result<(Vec<Struct>, Vec<i128>), String> {
+        let name = c.name.clone();
+        let r = must(c, "getDeckInfo", Struct::new().with("PERS", name).with("VER", Struct::new()))?;
+        let list = r.body.list("UCDL").unwrap_or(&[]).iter().filter_map(|x| x.as_struct()).cloned().collect();
+        let v = r.body.strukt("VER").map(|v| ["VESC", "VGEN", "VUNA"].iter().map(|t| v.int(t).unwrap_or(-1)).collect()).unwrap_or_default();
+        Ok((list, v))
+    };
+    let undrawable = |l: &[Struct]| l.iter().filter(|x| x.int("DBID").is_some_and(|d| UNDRAWABLE.contains(&(d as i64)))).count();
+    let place = |pg: &Pg| pg.sql(&format!("SELECT string_agg(card_id || '|' || user_id || '|' || CASE WHEN sub_type = 11 AND state_id <> 4 THEN 7 ELSE deck_type END || '|' || state_id || '|' || formation_id || '|' || sub_type, ' ' \
+        ORDER BY card_id) FROM hut_cards WHERE user_id = {id}")).unwrap_or_else(|x| x);
+    let rest = |pg: &Pg| pg.sql(&format!("SELECT md5(string_agg((to_jsonb(h) - 'deck_type')::text, '|' ORDER BY card_id)) FROM hut_cards h WHERE user_id = {id} AND card_id NOT IN ({ids})"))
+        .unwrap_or_else(|x| x);
+    let dbs = |pg: &Pg| pg.sql(&format!("SELECT string_agg(db_id || ' team ' || team_id, ', ' ORDER BY card_id) FROM hut_cards WHERE card_id IN ({ids})"))
+        .unwrap_or_else(|x| x);
+    let versions = |pg: &Pg| pg.sql(&format!("SELECT escrow_version || '|' || general_version || '|' || unassigned_version FROM hut_version_info WHERE user_id = {id}"))
+        .unwrap_or_else(|x| x);
+    let (first, _) = deck(&mut c)?;
+    drop(c);
+    let (mut c, _) = sign(srv.core, ("hut_uj", 4218))?;
+    let (before, _) = deck(&mut c)?;
+    let (place0, rest0, v0) = (place(pg), rest(pg), versions(pg));
+    report.check("HUT: jerseys: (set up) New Items holds two jerseys with no picture, as after such a pack, and signing in again leaves them there",
+        undrawable(&first) == 2 && undrawable(&before) == 2, format!("{} of {} new items: {}", undrawable(&before), before.len(), dbs(pg)));
+    drop(c);
+
+    let owned_before = pg.sql(&format!("SELECT string_agg(DISTINCT db_id::text, ',') FROM hut_cards WHERE user_id = {id} AND sub_type = 11 AND card_id NOT IN ({ids})"))?;
+    {
+        let other = dbchecks::start(exe, &dir.join("first"), pg, fake, &[])?;
+        let (mut c, _) = sign(other.core, ("hut_uj", 4218))?;
+        let (after, _) = deck(&mut c)?;
+        let shown = view(&mut c, &broken)?;
+        report.check("HUT: jerseys: after a server start every one has its picture, wherever it is (New Items, collection, active, listed)",
+            undrawable(&after) == 0 && shown.len() == 4 && undrawable(&shown) == 0, format!("{} of {} without one: {}", undrawable(&shown), shown.len(), dbs(pg)));
+        report.check("HUT: jerseys: New Items lost its three jerseys to the collection and nothing else", after.len() + 3 == before.len(), format!("{} -> {}", before.len(), after.len()));
+        report.check("HUT: jerseys: no card is gone or new; each kept its owner, pile, state (active, listed) and side", place(pg) == place0 && place0.len() > 100, format!("{place0} -> {}", place(pg)));
+        let fits = n(pg, &format!("SELECT count(*) FROM hut_cards h JOIN fcc_kitcards k ON k.carddbid = h.db_id WHERE h.card_id IN ({ids}) \
+            AND k.isaway = (h.formation_id = 1) AND k.teamid = h.team_id AND h.db_id NOT IN ({owned_before})"));
+        report.check("HUT: jerseys: each became a jersey of the card set, of its own side, with that jersey's team, that the club lacked", fits == 4, format!("{fits} of 4: {}", dbs(pg)));
+        report.check("HUT: jerseys: the club's other cards, jerseys included, are as they were", rest(pg) == rest0 && !good.is_empty(), String::new());
+        report.check("HUT: jerseys: the club's versions rose, so a game that kept its lists reads them again",
+            versions(pg).split('|').zip(v0.split('|')).all(|(a, b)| a.parse::<i64>().unwrap_or(0) > b.parse::<i64>().unwrap_or(0)), format!("{v0} -> {}", versions(pg)));
+        let shown = search(&mut c, true)?;
+        let on_sale = trade(&shown, tid).and_then(|t| t.strukt("CDAT")).and_then(|x| x.int("DBID"));
+        report.check("HUT: jerseys: the listed one is still for sale, with a picture", on_sale.is_some_and(|d| !UNDRAWABLE.contains(&(d as i64))), format!("{on_sale:?}"));
+    }
+    let settled = (dbs(pg), versions(pg));
+    let again = dbchecks::start(exe, &dir.join("second"), pg, fake, &[])?;
+    report.check("HUT: jerseys: another start changes nothing", (dbs(pg), versions(pg)) == settled, format!("{} -> {}", settled.0, dbs(pg)));
+    drop(again);
+    Ok(())
+}
+
+/// A coach's first and last name (his card is sent with two empty strings after them, `whole`).
+fn names_of(s: &Struct) -> Vec<String> {
+    strings_of(s, "STRD").into_iter().take(2).collect()
+}
+
 fn strings_of(s: &Struct, tag: &str) -> Vec<String> {
     s.list(tag).unwrap_or(&[]).iter().filter_map(Value::as_str).map(String::from).collect()
 }
@@ -1002,6 +1320,52 @@ fn search_by(c: &mut Client, kind: i32, category: i32, team: i32) -> Result<Repl
 fn found(r: &Reply, tid: i64) -> Option<Struct> {
     r.body.list("SRES").unwrap_or(&[]).iter().filter_map(|t| t.as_struct()).find(|t| t.int("TID") == Some(tid as i128))
         .and_then(|t| t.strukt("CDAT").cloned())
+}
+
+/// What a card must bring for the game to draw it by itself: 6 stats and 4 strings, whatever its kind.
+fn whole(x: &Struct) -> bool {
+    ints_of(x, "STAT").len() == 6 && strings_of(x, "STRD").len() == 4
+}
+
+// 14c. The game reads the cards of New Items one after another into one record and only writes the stats and strings
+// it is sent (guest sub_82FB01B0, sub_82FAAC00), so a card sent without its own has those of the card before it: a
+// jersey after a coach asked for a jersey his team has not, and New Items hung for good (issues 541, 549). Every card is
+// sent with all of them, from a pack and read again, and cards made before too.
+fn whole_cards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (mut c, _) = sign(srv.core, ("hut_wc", 4323))?;
+    let id = c.id;
+    club(&mut c, "HUT Whole Cards")?;
+    // A coach, then gear as it is stored with no stats (issue 541's pack held these jerseys).
+    let old = [(2_000_005, 7), (6_551_013, 11), (6_513_004, 11), (6_000_015, 13), (6_200_001, 12), (5_003_060, 74)];
+    for (db, sub) in old {
+        let card = bare_card(pg, id, db, sub, "{}", "{}")?;
+        pg.sql(&format!("UPDATE hut_cards SET deck_type = 6 WHERE card_id = {card}"))?;
+    }
+    let name = c.name.clone();
+    let r = must(&mut c, "getDeckInfo", Struct::new().with("PERS", name).with("VER", Struct::new()))?;
+    let new: Vec<Struct> = r.body.list("UCDL").unwrap_or(&[]).iter().filter_map(|x| x.as_struct()).cloned().collect();
+    let stats = |db: i128| new.iter().find(|x| x.int("DBID") == Some(db)).map(|x| ints_of(x, "STAT"));
+    let bad: Vec<_> = new.iter().filter(|x| !whole(x)).map(|x| (x.int("DBID"), ints_of(x, "STAT"))).collect();
+    report.check("HUT: whole cards: every card of New Items is sent with its own 6 stats and 4 strings", new.len() == old.len() && bad.is_empty(),
+        format!("{} cards, {} not whole: {bad:?}", new.len(), bad.len()));
+    report.check("HUT: whole cards: a jersey, logo or arena has only zeros there (the game takes them as its asset and kind)",
+        [6_551_013, 6_513_004, 6_000_015, 6_200_001].iter().all(|d| stats(*d) == Some(vec![0; 6])), format!("{:?}", stats(6_551_013)));
+    // Packs of every kind that holds gear: Peewee to Jumbo and Team Items.
+    let (mut seen, mut bad, mut number) = (0, Vec::new(), Vec::new());
+    for pack in [60u32, 61, 62, 63, 65, 65, 65] {
+        pg.sql(&format!("UPDATE hut_general_info SET pucks = 100000 WHERE user_id = {id}"))?;
+        let r = must(&mut c, "createPack", Struct::new().with("PTYP", pack))?;
+        let cards: Vec<Struct> = r.body.list("CDAT").unwrap_or(&[]).iter().filter_map(|x| x.as_struct()).cloned().collect();
+        let again = view(&mut c, &cards.iter().map(cid).collect::<Vec<_>>())?;
+        seen += cards.len();
+        bad.extend(cards.iter().chain(&again).filter(|x| !whole(x)).map(|x| (pack, x.int("DBID"))));
+        number.extend(cards.iter().zip(&again).filter(|(a, b)| a.int("JERS") != b.int("JERS")).map(|(a, b)| (a.int("DBID"), a.int("JERS"), b.int("JERS"))));
+    }
+    report.check("HUT: whole cards: and every card of a pack, in the pack's reply and read again", seen > 40 && bad.is_empty(),
+        format!("{seen} cards, {} not whole, the first {:?}", bad.len(), bad.first()));
+    report.check("HUT: whole cards: a card in the pack's reply has the jersey number it has afterwards", number.is_empty(),
+        format!("{} differ, the first {:?}", number.len(), number.first()));
+    Ok(())
 }
 
 // 14b. A head coach's card, as the game draws one (guest sub_82F991C8): picture heads_staff_<TMID>, first and
@@ -1018,7 +1382,7 @@ fn coach_cards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg, exe: &Path, 
     // A new pack's cards carry no price yet (0): the game asks again before it sells one.
     let wrong_but_price = |row: &[String], x: &Struct| -> bool {
         let rare = int(&row[6]);
-        !(x.int("SUB") == Some(7) && x.int("TMID") == Some(int(&row[2])) && strings_of(x, "STRD") == row[3..5]
+        !(x.int("SUB") == Some(7) && x.int("TMID") == Some(int(&row[2])) && names_of(x) == row[3..5]
             && ints_of(x, "STAT").get(..2) == Some(&[int(&row[1]), int(&row[5])][..]) && x.int("RARE") == Some(rare)
             && x.int("GRAD") == Some(if rare == 1 { 3 } else { 1 }))
     };
@@ -1088,7 +1452,7 @@ fn coach_cards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg, exe: &Path, 
         let r = must(&mut o, "squadLoad", Struct::new().with("SQID", two).with("UID", id))?;
         let line: Vec<Struct> = r.body.list("PLRS").unwrap_or(&[]).iter().filter_map(|x| x.as_struct()).cloned().collect();
         let g = line.iter().find(|x| cid(x) == goalie).map(|x| ints_of(x, "TRNG")).unwrap_or_default();
-        let m = r.body.strukt("MNGR").map(|m| strings_of(m, "STRD")).unwrap_or_default();
+        let m = r.body.strukt("MNGR").map(|m| names_of(m)).unwrap_or_default();
         report.check("HUT: coach cards: an opponent's squad has its coach's boosts though its club has not signed in since the server started",
             g == want && m == set[19][3..5], format!("goalie {g:?} want {want:?}, coach {m:?}"));
     }
@@ -1460,8 +1824,9 @@ fn reloaded(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), S
 
 // 9. ClubsGeneration: a server start on an older generation deletes every club.
 fn reset(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) -> Result<(), String> {
-    const CLUB_TABLES: [&str; 10] = ["hut_watching", "hut_offer_info", "hut_trade_info", "hut_cards", "hut_squad_info", "hut_gamer_info",
-        "hut_version_info", "hut_general_info", "hut_tournaments", "hut_name_reservations"];
+    const CLUB_TABLES: [&str; 11] = ["hut_watching", "hut_offer_info", "hut_trade_info", "hut_sales", "hut_cards", "hut_squad_info", "hut_gamer_info",
+        "hut_general_info", "hut_tournaments", "hut_name_reservations", "hut_credit_grants"];
+    let versions = |user: i64| pg.sql(&format!("SELECT escrow_version || ',' || general_version || ',' || unassigned_version FROM hut_version_info WHERE user_id = {user}"));
     pg.reset().and_then(|_| dbchecks::seed_hut(pg))?;
     // The first server makes the tables and a real club; rows in the tables no request fills are put in by hand.
     let (user, trade_id);
@@ -1479,27 +1844,49 @@ fn reset(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) -> 
     }
     pg.sql(&format!("INSERT INTO hut_watching VALUES ({user}, {trade_id}); \
         INSERT INTO hut_offer_info (trade_id, user_id, offer_state, credits, created_at_seconds) VALUES ({trade_id}, {user}, 1, 1, 1); \
-        INSERT INTO user_settings VALUES ({user}, 'HutSeason', '{{}}'), ({user}, 'hk_opt', 'on'); UPDATE hut_reset SET generation = 0"))?;
+        INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) VALUES (1, 1, 0, {user}, 1, 1); \
+        INSERT INTO user_settings VALUES ({user}, 'HutSeason', '{{}}'), ({user}, 'hk_opt', 'on'); UPDATE hut_reset SET generation = 1; \
+        INSERT INTO hut_cards (user_id, db_id, sub_type, deck_type, state_id) SELECT 9000000 + g % 5000, 1, 0, 7, 1 FROM generate_series(1, 500000) g"))?;
+    let old_versions = versions(user)?;
     let count = |t: &str| n(pg, &format!("SELECT count(*) FROM {t}"));
     let seeded: Vec<(&str, i64)> = CLUB_TABLES.iter().map(|t| (*t, count(t))).collect();
-    report.check("HUT: reset: setup, every club table has rows and hut_reset says generation 0", seeded.iter().all(|(_, c)| *c > 0)
-        && n(pg, "SELECT max(generation) FROM hut_reset") == 0, format!("{seeded:?}"));
-    let srv = dbchecks::start(exe, &dir.join("2"), pg, fake, &[])?;
+    report.check("HUT: reset: setup, every club table has rows and hut_reset says generation 1", seeded.iter().all(|(_, c)| *c > 0)
+        && n(pg, "SELECT max(generation) FROM hut_reset") == 1, format!("{seeded:?}"));
+    let began = std::time::Instant::now();
+    let srv = dbchecks::start(exe, &dir.join("2"), pg, fake, &["HutStartingCredits: 1000"])?;
     pg.poll("SELECT count(*) FROM hut_cards", 10 * S, |r| r == "0");
     let left: Vec<(&str, i64)> = CLUB_TABLES.iter().map(|t| (*t, count(t))).collect();
-    report.check("HUT: reset: a start on an older generation deletes every club's rows (all ten club tables)", left.iter().all(|(_, c)| *c == 0), format!("{left:?}"));
+    report.check("HUT: reset: a start on an older generation deletes every club's rows (all eleven club tables)", left.iter().all(|(_, c)| *c == 0), format!("{left:?}"));
+    report.check("HUT: reset: 500,000 cards go within 30 s of the start (a deploy waits 90 s for the server)", began.elapsed().as_secs() < 30, format!("{:?}", began.elapsed()));
+    let raised = versions(user)?;
+    let nums = |s: &str| s.split(',').filter_map(|v| v.parse::<i64>().ok()).collect::<Vec<_>>();
+    report.check("HUT: reset: the deck versions rise (a game left running reads its decks again)", nums(&raised).len() == 3
+        && nums(&raised).iter().zip(nums(&old_versions)).all(|(a, b)| *a > b), format!("{old_versions} -> {raised}"));
     report.check("HUT: reset: the HutSeason settings go, other user_settings stay",
         n(pg, "SELECT count(*) FROM user_settings WHERE config_key = 'HutSeason'") == 0 && n(pg, "SELECT count(*) FROM user_settings WHERE config_key = 'hk_opt'") == 1, String::new());
     let generation = pg.sql("SELECT string_agg(generation::text, ',') FROM hut_reset")?;
-    report.check("HUT: reset: the new generation (1) is stored, one row", generation == "1", generation);
+    report.check("HUT: reset: the new generation (2) is stored, one row", generation == "2", generation);
     let (mut c, _) = sign(srv.core, ("hut_rs", 4300))?;
     let info = ch(&mut c, "gamerGetInfo", Struct::new())?;
     report.check("HUT: reset: the player has no club afterwards (CARDHOUSE_ERR_NO_PLAYER_INFO)", info.error == 67684, err(info.error));
-    // The pre-reset grant row stays (hut_credit_grants is not a club table): what a new club gets then is the server's.
+    // Someone else can have the old club's name.
+    let (mut other, _) = sign(srv.core, ("hut_rs2", 4301))?;
+    let taken = club(&mut other, "HUT Reset")?;
     let new = club(&mut c, "HUT Reset New")?;
-    println!("note HUT: reset: a new club of a player who had the starting credits before the reset starts on {new} credits (hut_credit_grants rows: {})",
-        count("hut_credit_grants"));
-    starter(&mut c)?;
+    report.check("HUT: reset: every new club gets the starting coins (1,000) and day 1, a player's who had them before too; old names are free",
+        new == 1000 + DAY_1 && taken == new, format!("{new} and {taken}"));
+    let cards = starter(&mut c)?;
+    let team = players(&mut c, &cards)?;
+    let goalies = n(pg, &format!("SELECT count(*) FROM hut_cards WHERE user_id = {user} AND sub_type = 5"));
+    to_sticker_book(&mut c, &team)?;
+    let saved = squad_save(&mut c, 0, "New Squad", 1, &[1], &team)?;
+    let squads = squad_list(&mut c)?.0.len();
+    let lists = search(&mut other, false)?.len();
+    let bought = ch(&mut c, "createPack", Struct::new().with("PTYP", 60))?;
+    report.check("HUT: reset: the new club opens the starter pack (22 players, 2 goalies), saves a squad, buys a pack; the market is empty",
+        team.len() == 22 && goalies == 2 && saved.error == 0 && squads == 1 && bought.error == 0 && lists == 0,
+        format!("{} players, {goalies} goalies, save {}, {squads} squads, pack {}, {lists} listings", team.len(), err(saved.error), err(bought.error)));
+    drop(other);
     drop(c);
     drop(srv);
     // What the next start fixes: training stored the old way (a training card's id, 1: slot 0 +3)
@@ -1524,8 +1911,8 @@ fn reset(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) -> 
         std::fs::write(third.join(file), text).map_err(e)?;
     }
     let srv = dbchecks::start(exe, &third, pg, fake, &[])?;
-    let name = pg.sql("SELECT team_name FROM hut_gamer_info")?;
-    report.check("HUT: reset: a second start (same generation) leaves the new club alone", name == "HUT Reset New" && n(pg, "SELECT max(generation) FROM hut_reset") == 1
+    let name = pg.sql(&format!("SELECT team_name FROM hut_gamer_info WHERE user_id = {user}"))?;
+    report.check("HUT: reset: a second start (same generation) leaves the new club alone", name == "HUT Reset New" && n(pg, "SELECT max(generation) FROM hut_reset") == 2
         && n(pg, "SELECT count(*) FROM hut_reset") == 1, format!("club {name:?}"));
     let row = pg.sql(&format!("SELECT list_training_cards::text || '|' || uses_remaining FROM hut_cards WHERE card_id = {player}"))?;
     report.check("HUT: start: training stored as card ids becomes category boosts (once: hut_migrations), a player card holds 99 games",

@@ -72,12 +72,14 @@ impl Col {
 }
 
 /// An integer of C# width `w` as Database.MapType and InferType make it (ulong: NUMERIC; the
-/// other integers BIGINT; bool BOOLEAN; byte and sbyte fall to TEXT there too).
+/// other integers BIGINT; bool BOOLEAN; byte and sbyte fall to TEXT there too). An i32 past its
+/// range wraps as C#'s does: the game sends a grade that is no number as 0x80000000.
 fn int_col(w: &str, v: i128) -> Col {
     match w {
         "bool" => Col::Bool(v != 0),
         "u64" => Col::Numeric((v as u64).to_string()),
         "u8" | "i8" => Col::Text(v.to_string()),
+        "i32" => Col::Bigint(v as i32 as i64),
         _ => Col::Bigint(v as i64),
     }
 }
@@ -314,5 +316,19 @@ impl Db {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_i32_wraps_as_in_csharp() {
+        let text = |w, v| int_col(w, v).text();
+        assert_eq!(text("i32", 0x8000_0000), "-2147483648");
+        assert_eq!(text("i32", -3), "-3");
+        assert_eq!(text("i32", 100), "100");
+        assert_eq!(text("u32", 0x8000_0000), "2147483648");
     }
 }

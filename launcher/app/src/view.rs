@@ -163,8 +163,6 @@ pub struct View {
     pub music_preview_label: String,
     /// A picked song waiting to be trimmed and put in (name "" for none).
     pub music_edit: MusicEdit,
-    /// Songs can be converted from .wav here (Windows, with EA's Sound eXchange).
-    pub music_wav_ok: bool,
 
     // --- Mods ---
     pub mods: Vec<ModRow>,
@@ -312,6 +310,4 @@ pub struct MusicEdit {
     /// dB to sound as loud as the song it replaces.
     pub suggest_gain: f64,
     pub loudness_note: String,
-    /// It can be trimmed and turned up or down (converted again with sx.exe).
-    pub can_edit: bool,
 }

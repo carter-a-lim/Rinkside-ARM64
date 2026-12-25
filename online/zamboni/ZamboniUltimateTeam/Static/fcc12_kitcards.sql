@@ -107,7 +107,6 @@ COPY public.fcc12_kitcards (carddbid, alternative, teamid, isaway) FROM stdin;
 6300062	f	62	f
 6300063	f	63	f
 6300064	f	64	f
-6300065	f	65	f
 6300066	f	66	f
 6300067	f	67	f
 6300068	f	68	f
@@ -317,7 +316,6 @@ COPY public.fcc12_kitcards (carddbid, alternative, teamid, isaway) FROM stdin;
 6400062	f	62	t
 6400063	f	63	t
 6400064	f	64	t
-6400065	f	65	t
 6400066	f	66	t
 6400067	f	67	t
 6400068	f	68	t

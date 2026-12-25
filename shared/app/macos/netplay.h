@@ -17,6 +17,8 @@ REX_API void SetFrameClock(u64 (*source)());
 namespace rex::chrono {
 // Clock names used by the Windows SDK.
 struct Clock : rex::Clock {
+  static double guest_time_scalar() { return GetGuestTimeScalar(); }
+  static void set_guest_time_scalar(double value) { SetGuestTimeScalar(value); }
   static auto guest_system_time_base() { return GetGuestSystemTimeBase(); }
   static void set_guest_system_time_base(u64 value) { SetGuestSystemTimeBase(value); }
   static auto guest_tick_frequency() { return GetGuestTickFrequency(); }
@@ -32,6 +34,7 @@ inline uint8_t* membase = nullptr;
 enum class Status { Waiting, Connected, TimedOut, Desynced, Disconnected };
 Status ConnectionStatus();
 uint32_t LocalSlot();
+uint32_t FrameVBlanks();
 inline std::atomic<uint64_t> swaps{0};
 void Stop();
 }

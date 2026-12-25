@@ -71,12 +71,83 @@ jobs:
           MAC_INPUTS_URL: ${{ secrets.MAC_INPUTS_URL }}
           MAC_INPUTS_SHA256: ${{ vars.MAC_INPUTS_SHA256 }}
         run: python3 tools/release/macos/inputs.py
-      - name: Compile the game, launcher and installer
+      # What earlier builds made, so a release only builds what changed (documentation/macos-release.md).
+      # Anyone's pull request can read this repository's caches, and both of these are made from the
+      # game: they are stored encrypted, with the long random address of the private inputs as the key.
+      # Only master saves them (a tag's cache would be of no use to the next tag). GitHub drops a cache
+      # nobody used for 7 days: the build is then only slower.
+      - name: Restore compiled objects
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache.enc
+          key: macos-ccache-${{ github.run_id }}
+          restore-keys: macos-ccache-
+      # The game's code as C++, about ten minutes on one core. The SDK's tool keeps a fingerprint of the
+      # game, the manifest and its own version beside its output and skips the work when they match; it
+      # does not know our patches to it, so those are in the key.
+      - name: Restore generated code
+        id: codegen
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/codegen.enc
+          key: macos-codegen-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/macos/overrides.toml', 'nhllegacy_functions.toml', 'nhllegacy_macos_manifest.toml') }}
+      - name: Unpack what earlier builds made
+        env:
+          CACHE_KEY: ${{ secrets.MAC_INPUTS_URL }}
         run: |
+          set -o pipefail
+          unpack() {  # <file> <folder it goes in> <its name there>
+            test -f "$1" || return 0
+            mkdir -p "$2"
+            openssl enc -d -aes-256-ctr -pbkdf2 -pass env:CACHE_KEY -in "$1" | tar -xzf - -C "$2" ||
+              { echo "$3 is unreadable: making it again"; rm -rf "${2:?}/$3"; }
+            rm -f "$1"
+          }
+          unpack "$RUNNER_TEMP/ccache.enc" "$RUNNER_TEMP" ccache-store
+          unpack "$RUNNER_TEMP/codegen.enc" generated default
+      - name: Compile the game, launcher and installer
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-store
+          CCACHE_MAXSIZE: 2G
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_OBJC_COMPILER_LAUNCHER: ccache
+          CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
+          # A precompiled header holds its time: without this every file that uses it misses.
+          CFLAGS: -Xclang -fno-pch-timestamp
+          CXXFLAGS: -Xclang -fno-pch-timestamp
+          OBJCXXFLAGS: -Xclang -fno-pch-timestamp
+        run: |
+          command -v ccache || brew install ccache
+          ccache -z
           bash tools/release/macos/sparkle.sh
           bash tools/build/macos/prepare-sdk.sh
           RINKSIDE_GAME_ONLY=1 bash tools/build/macos/build.sh
-          (cd launcher && cargo build --locked --release -p rinkside -p nhl-legacy-builder)
+          (cd launcher && env -u CFLAGS -u CXXFLAGS -u OBJCXXFLAGS cargo build --locked --release -p rinkside -p nhl-legacy-builder)
+          ccache -s
+      - name: Pack what this build made
+        if: github.ref == 'refs/heads/master'
+        env:
+          CACHE_KEY: ${{ secrets.MAC_INPUTS_URL }}
+        run: |
+          set -o pipefail
+          test -n "$CACHE_KEY"
+          pack() { tar -czf - -C "$2" "$3" | openssl enc -aes-256-ctr -pbkdf2 -pass env:CACHE_KEY -out "$1"; }
+          pack "$RUNNER_TEMP/ccache.enc" "$RUNNER_TEMP" ccache-store
+          pack "$RUNNER_TEMP/codegen.enc" generated default
+      - name: Save generated code
+        if: github.ref == 'refs/heads/master' && steps.codegen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/codegen.enc
+          key: ${{ steps.codegen.outputs.cache-primary-key }}
+      - name: Save compiled objects
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache.enc
+          key: macos-ccache-${{ github.run_id }}
       - name: Rehearse with a temporary key and discard the output
         if: env.MAC_PUBLISH_ENABLED != 'true'
         run: bash tools/e2e/macos_release.sh launcher/target/release "$PWD/out/macos/RinkSide.app"

@@ -25,7 +25,7 @@ REX_EXTERN(__imp__sub_8361A4D8);
 
 namespace {
 
-constexpr uint32_t kGameData = 0x83BFE99C, kEntry = 48;
+constexpr uint32_t kGameData = 0x83BFE99C, kEntry = 48, kEntryId = 0x1D;
 // The tags' owner (sub_8361DFA0): +12 the font, +20 its face, +4824 the tags' text layouts (120 bytes each),
 // +6264 the table, +6320 the names (17 bytes each), +6684 the textures; all by team * 6 + entry.
 constexpr uint32_t kFont = 12, kFace = 20, kLayouts = 4824, kTable = 6264, kNames = 6320, kTextures = 6684;
@@ -85,11 +85,23 @@ void Draw(PPCContext& ctx, uint8_t* base, uint32_t owner, uint32_t index, const 
   REXLOG_INFO("[midjoin] name tag of team {} entry {} drawn for its new human", index / 6, index % 6);
 }
 
+// A spectator's copy has no ids (0xFF): all its humans shared one label record (sub_83665BC0's, by id), which
+// drew the last one's surname under each and never came to a gamertag. Each gets an id of their own, as
+// midjoin.cpp Give writes them for a joiner; every frame, as players come and go.
+void NumberHumans(uint8_t* base, uint32_t gd) {
+  for (uint32_t index = 0; index < 12; ++index) {
+    const uint32_t lineup = REX_LOAD_U32(gd + 0x68 + 4 * (index / 6)), at = lineup + kEntry * (index % 6);
+    if (!lineup || REX_LOAD_U32(at) == 0xFFFFFFFFu || REX_LOAD_U8(at + kEntryId) == index) continue;
+    REX_STORE_U8(at + kEntryId, uint8_t(index));
+  }
+}
+
 }  // namespace
 
 // Render thread, before a frame's models are updated (midjoin_pro.cpp).
 void nhl::midjoin::RefreshTags(PPCContext& ctx, uint8_t* base) {
   const uint32_t owner = g_owner.load(), gd = REX_LOAD_U32(kGameData);
+  if (gd && nhl::observer::On() && !Playing()) NumberHumans(base, gd);
   if (!owner || !gd || (!nhl::observer::On() && !AnyJoined())) return;
   for (uint32_t id = 0; id < 12; ++id)
     if (REX_LOAD_U32(owner + kTable + 4 * id) != id % 6) REX_STORE_U32(owner + kTable + 4 * id, id % 6);

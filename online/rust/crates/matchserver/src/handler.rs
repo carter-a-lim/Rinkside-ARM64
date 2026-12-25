@@ -230,6 +230,62 @@ fn uploader(app: &App, req: &crate::http::Request, kind: &str) -> Result<(i64, S
     Ok((uid, name))
 }
 
+/// Lets the account into a private game (Blaze then admits it): a friends' game needs a friend in it, a
+/// password game its lobby's password. A public game takes anyone. The refusal, or None once let in.
+fn let_in(app: &App, uid: i64, name: &str, game: &crate::presence::Game, password: &str) -> Result<Option<Resp>> {
+    let access = game.join["access"].as_str().unwrap_or("friends");
+    if access == "public" {
+        return Ok(None);
+    }
+    let friend = access == "friends" && {
+        let mine: std::collections::HashSet<String> = app.friends.listing(uid)?.friends.iter().map(|f| py::lower(f)).collect();
+        game.players.iter().any(|p| mine.contains(&py::lower(p)))
+    };
+    if access == "friends" && !friend {
+        return api(403, "only friends of its players can join this game").map(Some);
+    }
+    if access == "password" && password.is_empty() {
+        return api(403, "this game needs its lobby's password").map(Some);
+    }
+    let (status, out) = crate::tunnelsplit::blocking(|| app.observers.grant(&game.id, name, password, friend));
+    if status != 200 {
+        let why = out["error"].as_str().map(str::to_string).unwrap_or_else(|| "the game server did not answer".into());
+        info!("join: {name} refused for game {}: {why}", game.id);
+        return api(if status == 0 { 503 } else { status }, why).map(Some);
+    }
+    Ok(None)
+}
+
+/// POST /api/spectate {"gameId", "password"?}: the website's Watch, and Spectate in the launcher's and the
+/// F1 menu's lists. Any match in progress on a game server, of any mode, full or not; a private one lets in
+/// whoever it would let join.
+async fn watch(app: &App, uid: i64, name: &str, b: &Map<String, Value>) -> Result<Resp> {
+    let game_id = get_str(b, "gameId", "");
+    let listed = app.presence.games().into_iter().find(|g| g.id == game_id && g.join["watch"] == true)
+        .filter(|g| !app.presence.game_draining(&g.id));
+    let public = py::isdigit(&game_id) && app.observers.can_watch(&game_id);
+    if !public && listed.is_none() {
+        return api(404, "that game can't be watched right now");
+    }
+    if listed.as_ref().is_some_and(|g| g.players.iter().any(|p| py::lower(p) == py::lower(name))) {
+        return api(409, "you are in that game already");
+    }
+    let wait = app.spectate_presses.wait(&uid.to_string());
+    if wait > 0 {
+        return Err(too_many(wait));
+    }
+    app.spectate_presses.add(&uid.to_string());
+    if let Some(game) = listed.filter(|_| !public) {
+        if let Some(refused) = let_in(app, uid, name, &game, &get_str(b, "password", ""))? {
+            return Ok(refused);
+        }
+    }
+    let mode = app.observers.watchable(&game_id).map(|w| w.mode).unwrap_or_else(|| "teamplay".into());
+    let out = app.remote.request(uid, &game_id, &mode, "");
+    info!("spectate: {name} asked to watch game {game_id} ({})", out["status"].as_str().unwrap_or(""));
+    ok(out)
+}
+
 /// POST /api/join {"gameId", "seat"?, "password"?}: the launcher's or the in-game list's Join
 /// (documentation/online/mid-match-join.md). The game must say it can be joined now; a private
 /// game's password and a friends' game's friendship are checked with Blaze, which then admits this
@@ -262,23 +318,8 @@ async fn join(app: &App, uid: i64, name: &str, b: &Map<String, Value>) -> Result
     }
     app.spectate_presses.add(&uid.to_string());
     let access = j["access"].as_str().unwrap_or("friends").to_string();
-    if access != "public" {
-        let friend = access == "friends" && {
-            let mine: std::collections::HashSet<String> = app.friends.listing(uid)?.friends.iter().map(|f| py::lower(f)).collect();
-            game.players.iter().any(|p| mine.contains(&py::lower(p)))
-        };
-        if access == "friends" && !friend {
-            return api(403, "only friends of its players can join this game");
-        }
-        if access == "password" && password.is_empty() {
-            return api(403, "this game needs its lobby's password");
-        }
-        let (status, out) = crate::tunnelsplit::blocking(|| app.observers.grant(&game_id, name, &password, friend));
-        if status != 200 {
-            let why = out["error"].as_str().map(str::to_string).unwrap_or_else(|| "the game server did not answer".into());
-            info!("join: {name} refused for game {game_id}: {why}");
-            return api(if status == 0 { 503 } else { status }, why);
-        }
+    if let Some(refused) = let_in(app, uid, name, &game, &password)? {
+        return Ok(refused);
     }
     let mode = app.observers.watchable(&game_id).map(|w| w.mode).unwrap_or_else(|| "teamplay".into());
     // In progress: the position to ask for, or "*" (the game opens its position chooser); a
@@ -810,17 +851,7 @@ async fn route(app: &App, req: &crate::http::Request, body: &mut BodyReader<'_>)
     if post && path == "/api/spectate" {
         let b = body_json(body).await?;
         let (uid, name) = user(app, req)?;
-        let game_id = get_str(&b, "gameId", "");
-        let info = if py::isdigit(&game_id) && app.observers.can_watch(&game_id) { app.observers.watchable(&game_id) } else { None };
-        let Some(info) = info else { return api(404, "that game can't be watched right now") };
-        let wait = app.spectate_presses.wait(&uid.to_string());
-        if wait > 0 {
-            return Err(too_many(wait));
-        }
-        app.spectate_presses.add(&uid.to_string());
-        let out = app.remote.request(uid, &game_id, &info.mode, "");
-        info!("spectate: {name} asked to watch game {game_id} ({})", out["status"].as_str().unwrap_or(""));
-        return ok(out);
+        return watch(app, uid, &name, &b).await;
     }
     if post && path == "/api/join" {
         let b = body_json(body).await?;

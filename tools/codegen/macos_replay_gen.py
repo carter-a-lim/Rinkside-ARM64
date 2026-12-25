@@ -1,4 +1,4 @@
-"""Guard the replay callback and command reader on Apple Silicon."""
+"""Guard the replay callback and command readers on Apple Silicon."""
 
 import argparse
 from pathlib import Path
@@ -23,37 +23,7 @@ def read_function(folder, address):
     return gmc32_gen.split_insns(address, lines)
 
 
-def command_reader(folder):
-    groups = read_function(folder, 0x83235158)
-    instructions = dict(groups)
-    expected = {
-        0x832351D4: "lwz r11,36(r31)",
-        0x832351E0: "addi r10,r11,4",
-        0x832351E4: "stw r10,36(r31)",
-        0x832351E8: "lwz r4,0(r11)",
-        0x832351EC: "bl 0x83230540",
-        0x8323521C: "addi r1,r1,112",
-    }
-    for address, asm in expected.items():
-        if address not in instructions or instructions[address][0].strip() != "// " + asm:
-            raise SystemExit(f"Expected {asm} at {address:08X}, review Mac command reader")
-    load = instructions[0x832351E8]
-    if load[-1].strip() != "ctx.r4.u64 = REX_LOAD_U32(ctx.r11.u32 + 0);":
-        raise SystemExit("Unexpected command read at 832351E8")
-    load[-1] = '''    if ((ctx.r11.u32 >> 12) != readable_page || (ctx.r11.u32 & 0xFFFu) > 0xFFCu) {
-        uint32_t word;
-        if (!ReadCommandWord(REX_RAW_ADDR(ctx.r11.u32), word)) {
-            static std::atomic<unsigned> count{0};
-            if (count.fetch_add(1, std::memory_order_relaxed) < 4)
-                REXLOG_WARN("[macOS] Stopped unreadable command stream at 832351E8 (cursor {:08X})", ctx.r11.u32);
-            goto loc_8323521C;
-        }
-        readable_page = ctx.r11.u32 >> 12;
-        ctx.r4.u64 = word;
-    } else {
-        ctx.r4.u64 = REX_LOAD_U32(ctx.r11.u32);
-    }'''
-    header = '''
+COMMAND_HELPER = '''
 // A corrupt stream can advance onto an unreadable page, either at a
 // word boundary or mid-word. Copy the first word on each guest page and
 // every split word through the kernel. A failed copy cannot deliver SIGBUS.
@@ -69,7 +39,40 @@ static bool ReadCommandWord(const void* source, uint32_t& word) {
     return true;
 }
 
-extern "C" REX_FUNC(sub_83235158) {
+'''
+
+
+def command_reader(folder, function, cursor_at, load_at, dispatch, epilogue):
+    groups = read_function(folder, function)
+    instructions = dict(groups)
+    expected = {
+        cursor_at: "lwz r11,36(r31)",
+        load_at - 8: "addi r10,r11,4",
+        load_at - 4: "stw r10,36(r31)",
+        load_at: "lwz r4,0(r11)",
+        load_at + 4: f"bl 0x{dispatch:08x}",
+        epilogue: "addi r1,r1,112",
+    }
+    for address, asm in expected.items():
+        if address not in instructions or instructions[address][0].strip() != "// " + asm:
+            raise SystemExit(f"Expected {asm} at {address:08X}, review Mac command reader")
+    load = instructions[load_at]
+    if load[-1].strip() != "ctx.r4.u64 = REX_LOAD_U32(ctx.r11.u32 + 0);":
+        raise SystemExit(f"Unexpected command read at {load_at:08X}")
+    load[-1] = f'''    if ((ctx.r11.u32 >> 12) != readable_page || (ctx.r11.u32 & 0xFFFu) > 0xFFCu) {{
+        uint32_t word;
+        if (!ReadCommandWord(REX_RAW_ADDR(ctx.r11.u32), word)) {{
+            static std::atomic<unsigned> count{{0}};
+            if (count.fetch_add(1, std::memory_order_relaxed) < 4)
+                REXLOG_WARN("[macOS] Stopped unreadable command stream at {load_at:08X} (cursor {{:08X}})", ctx.r11.u32);
+            goto loc_{epilogue:08X};
+        }}
+        readable_page = ctx.r11.u32 >> 12;
+        ctx.r4.u64 = word;
+    }} else {{
+        ctx.r4.u64 = REX_LOAD_U32(ctx.r11.u32);
+    }}'''
+    header = f'''extern "C" REX_FUNC(sub_{function:08X}) {{
     uint32_t readable_page = UINT32_MAX;'''
     return "\n".join([header, *(line for _, group in groups for line in group), "}", ""])
 
@@ -130,4 +133,10 @@ if __name__ == "__main__":
     parser.add_argument("--generated", type=Path, default=Path(__file__).resolve().parents[2] / "generated/default")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    args.out.write_text(generate(args.generated) + command_reader(args.generated), encoding="utf-8")
+    folder = args.generated
+    args.out.write_text(
+        generate(folder) + COMMAND_HELPER
+        + command_reader(folder, 0x83235158, 0x832351D4, 0x832351E8, 0x83230540, 0x8323521C)
+        + command_reader(folder, 0x8323E188, 0x8323E1D0, 0x8323E1E0, 0x8323ABD8, 0x8323E214),
+        encoding="utf-8",
+    )

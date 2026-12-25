@@ -20,8 +20,14 @@
 
 #include <fmt/format.h>
 #include <rex/logging.h>
+#ifndef __APPLE__
 #include <rex/runtime.h>
+#else
+#include <rex/ppc/recompiled_code.h>
+#endif
+#ifndef __APPLE__
 #include <rex/system/function_dispatcher.h>
+#endif
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
@@ -624,19 +630,31 @@ namespace {
 constexpr uint32_t kEventListenerCount = 0x83BDCAB4;
 constexpr uint32_t kEventListeners = 16;  // in a log: {object, priority} x the count
 
+#ifdef __APPLE__
+bool Callable(uint8_t* base, decltype(&rex::ppc::ResolveFunction) dispatcher, uint32_t object) {
+#else
 bool Callable(uint8_t* base, rex::runtime::FunctionDispatcher* dispatcher, uint32_t object) {
+#endif
   if (object < 0x40000000 || object >= 0xC0000000) return false;
   const uint32_t vtable = REX_LOAD_U32(object);
   if (vtable < 0x82000000 || vtable >= 0x84000000) return false;
   const uint32_t method = REX_LOAD_U32(vtable + 4);
+#ifdef __APPLE__
+  return method && dispatcher(method);
+#else
   return method && dispatcher->GetFunction(method);
+#endif
 }
 }  // namespace
 
 REX_EXTERN(__imp__sub_82BB7480);
 extern "C" REX_FUNC(sub_82BB7480) {
   const uint32_t log = ctx.r3.u32;
+#ifdef __APPLE__
+  auto* dispatcher = &rex::ppc::ResolveFunction;
+#else
   auto* dispatcher = rex::Runtime::instance() ? rex::Runtime::instance()->function_dispatcher() : nullptr;
+#endif
   const int32_t count = int32_t(REX_LOAD_U32(kEventListenerCount));
   int32_t callable = 0;
   if (log && dispatcher)

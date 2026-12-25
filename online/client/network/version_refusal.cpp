@@ -21,7 +21,7 @@
 //
 // The same way "YourOpponentHasLeftTheMatch" ("You have lost your connection to the other player(s)") becomes
 // RS_OPPONENTS_LEFT when a Team Play match ended because the other side has no humans left
-// (nhl::midjoin::OpponentsLeft). For these and every other RS_ key this install's text files lack (the localizer then gives an empty text; seen in a run), the second gets the English text
+// (nhl::midjoin::OpponentsLeft), and RS_WATCH_ENDED on a spectator's copy (nhl::observer::WatchEnded). For these and every other RS_ key this install's text files lack (the localizer then gives an empty text; seen in a run), the second gets the English text
 // (rs_texts.h). Front-end only: nothing in the sim.
 
 #include <atomic>
@@ -38,6 +38,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/network/rs_texts.h"
 #include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/observer.h"
 
 namespace {
 
@@ -79,6 +80,8 @@ uint32_t GuestText(const char *text, size_t size) {
 uint32_t KeyVa() { static const uint32_t va = GuestText(kKey, sizeof kKey); return va; }
 constexpr char kOpponentsLeft[] = "RS_OPPONENTS_LEFT";
 uint32_t OpponentsLeftVa() { static const uint32_t va = GuestText(kOpponentsLeft, sizeof kOpponentsLeft); return va; }
+constexpr char kWatchEnded[] = "RS_WATCH_ENDED";
+uint32_t WatchEndedVa() { static const uint32_t va = GuestText(kWatchEnded, sizeof kWatchEnded); return va; }
 uint32_t EnglishVa(int i) {  // front end thread
   static uint32_t va[std::size(nhl::online::kRsTexts)] = {};
   const char *text = nhl::online::kRsTexts[i].english;
@@ -155,10 +158,13 @@ extern "C" REX_FUNC(sub_826F3830) {
       return;
     }
   }
-  if (key && nhl::midjoin::OpponentsLeft() && GuestEquals(base, key, "YourOpponentHasLeftTheMatch") && OpponentsLeftVa()) {
-    REXLOG_INFO("[texts] YourOpponentHasLeftTheMatch -> {}", kOpponentsLeft);
-    Swapped(ctx, base, OpponentsLeftVa());
-    return;
+  const bool won = nhl::midjoin::OpponentsLeft(), watched = nhl::observer::WatchEnded();
+  if (key && (won || watched) && GuestEquals(base, key, "YourOpponentHasLeftTheMatch")) {
+    if (const uint32_t va = won ? OpponentsLeftVa() : WatchEndedVa()) {
+      REXLOG_INFO("[texts] YourOpponentHasLeftTheMatch -> {}", won ? kOpponentsLeft : kWatchEnded);
+      Swapped(ctx, base, va);
+      return;
+    }
   }
   g_text = key ? TextOf(base, key) : -1;
   __imp__sub_826F3830(ctx, base);

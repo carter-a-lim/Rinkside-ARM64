@@ -32,7 +32,7 @@
       <span class="tab-ink" id="tabInk" aria-hidden="true"></span>
     </nav>
     <div class="grow" data-tauri-drag-region></div>
-    <div class="activity" id="activity" hidden><span class="spinbar" aria-hidden="true"></span><span id="activityText"></span></div>
+    <div class="activity" id="activity" hidden><span class="spinbar" aria-hidden="true"></span><b id="activityPct"></b><span id="activityText"></span></div>
     <button type="button" class="coffee" id="coffeeBtn" title="Support RinkSide on Ko-fi"><i data-i="coffee"></i><span>Buy us a coffee</span></button>
     <button type="button" class="chip" id="accountChip"></button>
     <button type="button" class="iconbtn rail-toggle" id="railToggle" aria-label="Friends" title="Friends">
@@ -295,7 +295,7 @@
               <div id="modsList"></div>
               <p class="fine" id="modsEmpty">No mods yet. A mod is a folder with the game's own folders inside (db, fe, rendering, audio ...) holding the files it replaces, like the Xbox 360 files the PS3-to-360 converter writes.</p>
             </section>
-            <p class="fine">A mod's rosters (its db folder) are used only when you pick them on the Install page's Rosters card, or with "Use its rosters" here. While any mod is on, the game plays offline: online, everyone has to run the same files. Switch your mods off to play online.</p>
+            <p class="fine">A mod's rosters (its db folder) are used only when you pick them on the Install page's Rosters card, or with "Use its rosters" here. You can leave My music on when you play online. Turn off mods that change other game files.</p>
           </div>
         </div>
       </section>
@@ -304,7 +304,7 @@
       <section class="page" data-page="Music" hidden>
         <div class="inner">
           <h1 class="title">Music</h1>
-          <p class="lede">Listen to every song in the game and swap in your own. Pick a .wav (converted for you) or an already converted .sps, trim it and set its volume, listen, then put it in. Your songs go in as the My music mod, so like any mod they keep the game offline while it is on.</p>
+          <p class="lede">Choose Replace on a menu or arena track, then pick a .wav or .sps file. Trim it, adjust the volume and listen before you put it in. Your songs stay on this computer and play both online and offline.</p>
           <p class="body-text" id="musicNoInstall">Install the game first.</p>
           <div id="musicBox">
             <div class="btn-row" id="musicTabs"></div>

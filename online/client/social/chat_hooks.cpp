@@ -38,7 +38,7 @@
 #include "online/client/network/game_registry.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
-#ifdef NHL_HAVE_VULKAN_BACKEND
+#if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
 #include "online/client/network/online.h"
 #include "online/client/social/voice.h"
 #endif
@@ -165,7 +165,7 @@ extern "C" REX_FUNC(sub_82E972E8) {
   uint64_t game_id = 0;
   const uint32_t game = CurrentGame(ctx, base, &game_id);
   const bool connected = game != 0;
-#ifdef NHL_HAVE_VULKAN_BACKEND
+#if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
   nhl::voice::SetGame(connected ? game_id : 0);  // voice chat in this game (online/client/social/voice.h)
 #endif
   static bool was_connected = false;
@@ -179,8 +179,6 @@ extern "C" REX_FUNC(sub_82E972E8) {
 #if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
   nhl::online::SetInGame(connected);  // friend games (online/client/network/online.h)
   nhl::online::UpdateMatchRules(ctx, base, game);  // EASHL: no game misconducts
-#endif
-#ifdef NHL_HAVE_VULKAN_BACKEND
   if (auto format = nhl::online::FormatMessage(connected ? game_id : 0); !format.empty())
     Send(ctx, base, game, format, 0x72666D74); // 'rfmt' private server control
   nhl::vote_kick::SetGame(connected, nhl::online::OnlineTeamPlay());
@@ -198,7 +196,6 @@ extern "C" REX_FUNC(sub_82E972E8) {
     if (!line) break;
     Send(ctx, base, game, *line);
   }
-#ifndef __APPLE__
   for (int i = 0; i < 2; ++i) {
     auto line = nhl::vote_kick::TakeOutgoing();
     if (!line) break;
@@ -209,7 +206,6 @@ extern "C" REX_FUNC(sub_82E972E8) {
     if (!line) break;
     Send(ctx, base, game, *line, nhl::forfeit::kType);
   }
-#endif
 }
 
 // The SDK messaging component's NotifyMessage dispatch, r4 = the decoded
@@ -229,7 +225,6 @@ extern "C" REX_FUNC(sub_82520218) {
   if (const uint32_t payload = message ? REX_LOAD_U32(message + 160) : 0;
       payload && (REX_LOAD_U32(payload + 52) == nhl::vote_kick::kType || REX_LOAD_U32(payload + 52) == nhl::forfeit::kType)) {
     const uint32_t type = REX_LOAD_U32(payload + 52);
-#ifndef __APPLE__
     if (const uint32_t map = REX_LOAD_U32(payload + 100)) {
       const uint32_t first = REX_LOAD_U32(map + 4), end = REX_LOAD_U32(map + 8);
       for (uint32_t entry = first; first && entry < end && entry - first < 16 * 32; entry += 16)
@@ -240,7 +235,6 @@ extern "C" REX_FUNC(sub_82520218) {
           break;
         }
     }
-#endif
     REX_STORE_U32(payload + 52, 0);
     __imp__sub_82520218(ctx, base);
     REX_STORE_U32(payload + 52, type);

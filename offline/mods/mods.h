@@ -17,8 +17,7 @@
 //   Known instruction patches (the crowd and team-sort team counts, base disc and TU1 addresses)
 //   set the value the recompiled code reads; a patch on data (outside the code) is written to guest
 //   memory before the game starts; any other code patch is refused and logged.
-// - Online: with any mod on, online play is off (online.cpp Cfg()): a match only stays in step when
-//   both games run the same code and data.
+// - Online: only the launcher's local music bank and titles may differ online (online.cpp Cfg()).
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,8 +28,9 @@
 namespace nhl::mods {
 
 // Reads <game>/mods, _mods/modfiles.txt and the patches once, at startup before the loose tree is
-// mounted (NhllegacyApp::OnPostSetup).
-void Scan(const std::filesystem::path& game_root);
+// mounted (NhllegacyApp::OnPostSetup). With a dedicated Mac online roster, only the
+// launcher overlay is mounted, so skip local mod folders and their patches.
+void Scan(const std::filesystem::path& game_root, bool launcher_only = false);
 
 // The mods' file folders (each mirrors _compiled), highest priority first.
 const std::vector<std::filesystem::path>& FileRoots();
@@ -42,8 +42,8 @@ std::optional<std::filesystem::path> Find(std::string_view rel);
 // A mod brings `rel`: a mods-folder mod has it, or the launcher laid it into _mods (modfiles.txt).
 bool Provides(std::string_view rel);
 
-// Any mod is on (files or patches). Online play is then off.
-bool Active();
+// Loose mod folders and launcher files outside the music bank require offline play.
+bool BlocksOnline();
 
 // One line for the log and the online notice: what is on.
 const std::string& Summary();

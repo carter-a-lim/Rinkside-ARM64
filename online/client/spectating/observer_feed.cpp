@@ -33,8 +33,12 @@
 // sub_8313E540 with the decoder's return value). They are compared with the records this
 // copy's sim makes (sub_8320EDB0) by game time.
 
+#ifdef __APPLE__
+#include "shared/app/macos/stream.h"
+#else
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -59,6 +63,7 @@
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/midjoin_pro.h"
 #include "online/client/spectating/observer.h"
+#include "online/client/spectating/team_records.h"
 #include "online/client/diagnostics/probe.h"
 #include "online/client/social/chat.h"
 #include "online/client/spectating/observer_modes.h"  // G2
@@ -173,8 +178,10 @@ bool Own(uint32_t gen, SOCKET s) {
 // Connects and sends the hello until the relay answers OK; then reads frames until EOF.
 void StreamThread(uint32_t gen, std::string target, std::string token, bool wait) {
   if (wait) std::this_thread::sleep_for(std::chrono::seconds(5));  // started at static init: let logging start
+#ifndef __APPLE__
   WSADATA wsa;
   WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
   sockaddr_in relay{}, local{};
   if (!ParseAddress(target.c_str(), relay) || token.empty()) {
     REXLOG_ERROR("[observer] a stream address (ip:port) and a token are needed: no input stream");
@@ -186,13 +193,21 @@ void StreamThread(uint32_t gen, std::string target, std::string token, bool wait
   const std::string hello = "RSOBS 1 " + token + "\n";
 
   while (Current(gen)) {
+#ifdef __APPLE__
+    SOCKET s = StreamSocket();
+#else
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
     if (!Own(gen, s)) {
       closesocket(s);
       return;
     }
+#ifdef __APPLE__
+    StreamTimeout(s, SO_RCVTIMEO, 5000);
+#else
     const DWORD hello_timeout_ms = 5000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&hello_timeout_ms), sizeof hello_timeout_ms);
+#endif
     std::string answer;
     bool ok = false;
     if ((!bind_local || bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) == 0) &&
@@ -209,8 +224,12 @@ void StreamThread(uint32_t gen, std::string target, std::string token, bool wait
       continue;
     }
     REXLOG_INFO("[observer] stream {} open", target);
+#ifdef __APPLE__
+    StreamTimeout(s, SO_RCVTIMEO, 0);
+#else
     const DWORD none = 0;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&none), sizeof none);
+#endif
     std::vector<uint8_t> buf;
     uint64_t frames = 0;
     {
@@ -254,6 +273,9 @@ void StreamThread(uint32_t gen, std::string target, std::string token, bool wait
         g_owners.emplace_back(buf[1], std::string(buf.begin() + 2, buf.end()));
       } else if (buf[0] == 6 && len > 2 && len >= 2u + buf[1]) {
         nhl::midjoin::KeepPro(std::string(buf.begin() + 2, buf.begin() + 2 + buf[1]), {buf.begin() + 2 + buf[1], buf.end()});
+      } else if (buf[0] == 7) {
+        REXLOG_INFO("[observer] stream team records ({} bytes)", len - 1);
+        nhl::observer::KeepTeamRecords({buf.begin() + 1, buf.end()});
       } else if (buf[0] <= 6) {
         REXLOG_WARN("[observer] malformed frame type {} ({} bytes)", buf[0], len);
       }
@@ -285,9 +307,9 @@ void LogMismatches(const std::vector<SyncMismatch>& found, uint64_t compared) {
                   m.mine.time, m.slot, m.mine.tag, m.mine.state, m.theirs.tag, m.theirs.state, g_mismatches,
                   compared);
   }
-  static uint64_t reported = 0;
-  if (compared >= reported + 500) {
-    reported = compared;
+  static uint64_t next = 100;  // then every 500
+  if (compared >= next) {
+    next = compared + 500;
     REXLOG_INFO("[observer] self-check: {} records compared, {} differed", compared, g_mismatches);
   }
 }
@@ -520,6 +542,7 @@ void StartStream(const std::string& token, const std::string& relay, bool wait) 
     g_snap.clear();
     g_snaps.clear();
     g_live.store(0);
+    KeepTeamRecords({});
   }
   g_started = g_over = g_leave_sent = false;  // HYPOTHESIS: called on the thread that runs the feeder (the net pump's)
   std::thread(StreamThread, g_gen.load(), relay, token, wait).detach();
@@ -553,8 +576,9 @@ bool SendJoinReady() {
   return send(g_socket, &j, 1, 0) == 1;
 }
 
-bool SendOwnPro(const std::vector<uint8_t>& player) {
-  // 'P', u16 length, the player.
+bool SendOwnPro(std::vector<uint8_t> player, const nhl::midjoin::Controls& controls) {
+  // 'P', u16 length, the player (none without a created one), his control settings (KeepPro takes them apart).
+  player.insert(player.end(), controls.begin(), controls.end());
   std::string message = "P";
   message += char(uint8_t(player.size()));
   message += char(uint8_t(player.size() >> 8));

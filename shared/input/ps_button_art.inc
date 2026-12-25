@@ -79,9 +79,11 @@ PsArtSet &PsArts() {
   static PsArtSet set;
   static std::once_flag once;
   std::call_once(once, [] {
+#ifndef __APPLE__
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com) && com != RPC_E_CHANGED_MODE)
       throw std::runtime_error("COM unavailable");
+#endif
     for (unsigned i = 0; i < kPsArtCount; ++i)
       set.art[i] = std::make_unique<Art>(kPsArtResource + i);
   });

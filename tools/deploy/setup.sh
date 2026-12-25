@@ -309,7 +309,9 @@ if [ -n "$domain" ] && [ -f /opt/nhl/discord-bot.token ]; then
 	"
 fi
 # Reports to GitHub issues (discordbot.py --issues-only, IssueBot): its own service, nhl-issues,
-# so it runs beside either bot (rinkside-bot has no issue bot). On when /opt/nhl/issue-channels holds
+# so it can be restarted or switched apart from the slash commands. As with nhl-bot, the unit written
+# here runs Python and `nhl-rust on issues` (rust_switch.sh) adds a drop-in, nhl-issues.service.d/rust.conf,
+# that runs rinkside-bot with the same arguments; `nhl-rust off issues` goes back. On when /opt/nhl/issue-channels holds
 # "bug=<channel id>,suggestion=<channel id>" (or "mixed=<channel id>") and /opt/nhl/github-issues.token a GitHub token
 # with Issues read/write on the repo (owner nhl, mode 600). The bot application needs the
 # Message Content intent and View Channel + Read Message History in those channels.

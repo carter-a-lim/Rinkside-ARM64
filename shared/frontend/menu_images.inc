@@ -32,12 +32,14 @@ MenuImage LoadClubPortrait(int club, unsigned index) {
 MenuImage LoadMenuImage(const std::string &relative, bool playstation) {
   try {
     if (relative == "rinkside/player" || relative == "rinkside/ice-logo") {
+#ifndef __APPLE__
       const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
       if (FAILED(com) && com != RPC_E_CHANGED_MODE) return {};
       struct Apartment {
         bool owns;
         ~Apartment() { if (owns) CoUninitialize(); }
       } apartment{SUCCEEDED(com)};
+#endif
       const Art artwork(relative == "rinkside/player" ? 10235 : 10236);
       constexpr unsigned width = 1100;
       auto photo = artwork.Draw(width, unsigned(width / artwork.aspect()), false);

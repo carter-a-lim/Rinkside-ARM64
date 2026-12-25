@@ -170,8 +170,9 @@ fn start_with<'a>(blaze: &Blaze, node: &'a Node, tag: &str, count: usize, xuid: 
     for i in 0..count {
         players.push(sign(blaze.core, &format!("{tag}_{i}"), xuid + i as u64)?);
     }
+    let settings = if more.iter().any(|(k, _)| *k == "MudCompetitionId") { 4u32 } else { 15 };
     let mut req = Struct::new();
-    for (t, v) in client::create_game("3", 12).with("GSET", 15u32).fields {
+    for (t, v) in client::create_game("3", 12).with("GSET", settings).fields {
         req.fields.push((t, if t == blaze_proto::tdf::tag("ATTR") {
             client::str_map(&[&[("ClubRules", "1"), ("OSDK_gameMode", "3"), ("OSDK_rosterVersion", "harness")], more].concat())
         } else { v }));
@@ -219,7 +220,8 @@ fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch) -> Result<(), 
     starters_gone(report, &blaze, &node)?;
     together(report, &blaze, &node)?;
     small_lobby(report, &blaze, &node)?;
-    host_choice(report, &blaze, &node)
+    host_choice(report, &blaze, &node)?;
+    watching(report, &blaze, &node)
 }
 
 /// Twelve players: one leaves and comes back, again and again, then another takes the seat.
@@ -300,6 +302,124 @@ fn starters_gone(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), Stri
     m.quit(&mut b)?;
     let destroyed = node.heard("destroy", "uuid", json!(m.uuid));
     report.check("the last player leaves: the match and its relay end", !ended && destroyed, format!("early {ended} destroyed {destroyed}"));
+    Ok(())
+}
+
+/// Spectate as the lists send it: the website's Watch, which needs no free position.
+fn watch(c: &mut Client, gid: i128) -> Result<Result<Struct, u32>, String> {
+    c.notes.clear();
+    let r = c.call("GameManager.joinGame", &Struct::new().with("GID", 0u32).with("GVER", PROTOCOL).with("JMET", 4u8)
+        .with("USER", Struct::new().with("EXID", (0x5253_5750u64 << 32) | gid as u64))).map_err(e)?;
+    if r.error != 0 {
+        return Ok(Err(r.error));
+    }
+    c.wait_note("GameManager.NotifyGameSetup", 5 * S, |n| game_id(n) == gid).map(Ok).ok_or("no NotifyGameSetup".into())
+}
+
+/// Matches with every slot held: a 12 player lobby watched by twice as many, and a Versus match.
+fn watching(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), String> {
+    let (m, mut p) = start(blaze, node, "user_w", 12, 7700)?;
+    let (mut watchers, mut right) = (Vec::new(), 0);
+    for i in 0..24u64 {
+        let mut w = sign(blaze.core, &format!("user_v{i}"), 7720 + i)?;
+        let setup = watch(&mut w, m.gid)?;
+        let entries = setup.as_ref().map(roster).unwrap_or_default();
+        let last = entries.last().cloned().unwrap_or_default();
+        right += usize::from(entries.len() == 13 && last.int("PID") == Some(w.id as i128) && last.int("SID") == Some(12));
+        watchers.push(w);
+    }
+    report.check("a full 12 player match is watched by 24, each past the last slot", right == 24, format!("{right} of 24"));
+    let said = p[11].wait_note("GameManager.NotifyGameAttribChange", 5 * S, |n| map_strings(n, "ATTR").iter().any(|(k, v)| k == "RSWCH" && v == "24"));
+    report.check("the players hear that 24 watch", said.is_some(), "");
+    let own = p[0].id as i128;
+    for w in &mut watchers {
+        leave(w, m.gid)?;
+    }
+    let ended = p[0].wait_note("GameManager.NotifyGameRemoved", S, |n| n.int("GID") == Some(m.gid)).is_some();
+    let lost = p[0].wait_note("GameManager.NotifyPlayerRemoved", S / 2, |n| n.int("PID") != Some(own)).is_some();
+    report.check("they all stop watching: the match hears nothing of it", !ended && !lost, format!("ended {ended} lost {lost}"));
+    for c in &mut p {
+        let _ = leave(c, m.gid);
+    }
+
+    let (mut h, mut g) = (sign(blaze.core, "user_vh", 7760)?, sign(blaze.core, "user_vg", 7761)?);
+    let r = h.call("GameManager.resetDedicatedServer", &client::create_game("1", 2).with("GSET", 15u32)).map_err(e)?;
+    let gid = r.body.int("GID").unwrap_or(-1);
+    h.wait_note("GameManager.NotifyGameSetup", 10 * S, |n| game_id(n) == gid).ok_or("Versus: no NotifyGameSetup")?;
+    let joined = g.call("GameManager.joinGame", &Struct::new().with("GID", gid).with("GVER", PROTOCOL).with("JMET", 1u8)).map_err(e)?.error;
+    h.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", GAME_STATE_IN_GAME)).map_err(e)?;
+    let mut w = sign(blaze.core, "user_vw", 7762)?;
+    let setup = watch(&mut w, gid)?;
+    let mode = setup.as_ref().map(attrs).unwrap_or_default();
+    let last = setup.as_ref().map(roster).unwrap_or_default().last().cloned().unwrap_or_default();
+    report.check("a Versus match is watched, past its two slots", joined == 0 && has(&mode, "RSMODE", "versus") && last.int("SID") == Some(12),
+        format!("{} {:?} slot {:?}", error_name(joined), setup.as_ref().err().map(|c| error_name(*c)), last.int("SID")));
+    // The match's chat: a spectator reads it, and is heard in it under its own label.
+    let line = |text: &str| Struct::new()
+        .with("ATTR", Value::Map(Map { key: T_INT, val: T_STRING, items: vec![(Value::Int(0xFF02), Value::from(text))] }))
+        .with("FLAG", 0u32).with("TYPE", 0x67636874u32).with("TIDS", client::ints(&[gid]))
+        .with("TTYP", Value::ObjectType(ObjectType { component: 4, ty: 1 }));
+    let heard = |c: &mut Client, text: &str, name: &str| c.wait_note("MessagingComponent.NotifyMessage", 5 * S, |n| n.str("NAME") == Some(name)
+        && n.strukt("PYLD").map(|p| map_strings(p, "ATTR")).unwrap_or_default().iter().any(|(_, v)| v == text)).is_some();
+    w.call("MessagingComponent.sendMessage", &line("from the stands")).map_err(e)?;
+    let both = heard(&mut h, "from the stands", "(Spectator) user_vw") && heard(&mut g, "from the stands", "(Spectator) user_vw");
+    h.call("MessagingComponent.sendMessage", &line("from the ice")).map_err(e)?;
+    let reads = heard(&mut g, "from the ice", "user_vh") && heard(&mut w, "from the ice", "user_vh");
+    report.check("a spectator reads the match's chat and writes in it as (Spectator)", both && reads, format!("heard {both}, reads {reads}"));
+    // Nobody plays in it but its two players: not from the stands, not by asking for a position.
+    let _ = leave(&mut w, gid);
+    let mut asks = Vec::new();
+    for seat in ["H:LW", "A:C"] {
+        asks.push(w.call("GameManager.joinGame", &Struct::new().with("GID", gid).with("GVER", PROTOCOL).with("JMET", 1u8)
+            .with("ATTR", client::str_map(&[("RSSEAT", seat)]))).map_err(e)?.error);
+    }
+    report.check("a Versus match gives nobody a position", asks.iter().all(|a| *a != 0), format!("{:?}", asks.iter().map(|a| error_name(*a)).collect::<Vec<_>>()));
+    for c in [&mut w, &mut g, &mut h] {
+        let _ = leave(c, gid);
+    }
+
+    // A friends' Versus match: a friend of a player in it (the match server says who is) watches it, nobody else.
+    let (mut h, mut g) = (sign(blaze.core, "user_fh", 7770)?, sign(blaze.core, "user_fg", 7771)?);
+    let r = h.call("GameManager.resetDedicatedServer", &client::create_game("1", 2).with("GSET", 4u32)).map_err(e)?;
+    let gid = r.body.int("GID").unwrap_or(-1);
+    h.wait_note("GameManager.NotifyGameSetup", 10 * S, |n| game_id(n) == gid).ok_or("friends' Versus: no NotifyGameSetup")?;
+    g.call("GameManager.joinGame", &Struct::new().with("GID", gid).with("GVER", PROTOCOL).with("JMET", 1u8)).map_err(e)?;
+    h.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", GAME_STATE_IN_GAME)).map_err(e)?;
+    let stranger = watch(&mut w, gid)?.is_ok();
+    let let_in = crate::conformance::http("POST", &format!("{}/join-grant", blaze.api), Some("harness-observer-key"),
+        Some(&json!({"player": "user_vw", "game": gid as u64, "password": "", "friend": true}).to_string()));
+    let friend = watch(&mut w, gid)?;
+    report.check("a friends' Versus match is watched by a friend, not by a stranger", !stranger && let_in == 200 && friend.is_ok(),
+        format!("stranger {stranger}, let in {let_in}, friend {:?}", friend.err().map(error_name)));
+    for c in [&mut w, &mut g, &mut h] {
+        let _ = leave(c, gid);
+    }
+
+    // Players connected directly to each other: no game server has the match, so nobody can watch it.
+    let mut h = sign(blaze.core, "user_ph", 7780)?;
+    let r = h.call("GameManager.createGame", &client::create_game("1", 2)).map_err(e)?;
+    let gid = r.body.int("GID").unwrap_or(-1);
+    h.wait_note("GameManager.NotifyGameSetup", 10 * S, |n| game_id(n) == gid).ok_or("peer-hosted: no NotifyGameSetup")?;
+    h.call("GameManager.advanceGameState", &Struct::new().with("GID", gid).with("GSTA", GAME_STATE_IN_GAME)).map_err(e)?;
+    let r = watch(&mut w, gid)?;
+    report.check("a match its players host is not watched", r.is_err(), format!("game {gid}, {:?}", r.err().map(error_name)));
+    let _ = leave(&mut h, gid);
+
+    // HUT and GM Connected are watched too, and give nobody from outside a position.
+    for (what, more, id) in [("HUT", vec![("OSDK_gameMode", "6")], 7800),
+        // As the game makes a league's: invite only.
+        ("GM Connected", vec![("OSDK_gameMode", "1"), ("MudCompetitionId", "12")], 7820)] {
+        let (m, mut p) = start_with(blaze, node, &format!("user_x{id}"), 2, id, &more)?;
+        let r = watch(&mut w, m.gid)?;
+        report.check(&format!("a {what} match is watched"), r.is_ok(), format!("{:?}", r.err().map(error_name)));
+        let _ = leave(&mut w, m.gid);
+        let r = w.call("GameManager.joinGame", &Struct::new().with("GID", m.gid).with("GVER", PROTOCOL).with("JMET", 1u8)
+            .with("ATTR", client::str_map(&[("RSSEAT", "H:LD")]))).map_err(e)?.error;
+        report.check(&format!("a {what} match gives nobody a position"), r != 0, error_name(r));
+        for c in p.iter_mut().chain([&mut w]) {
+            let _ = leave(c, m.gid);
+        }
+    }
     Ok(())
 }
 

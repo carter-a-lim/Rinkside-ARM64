@@ -13,7 +13,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 const OBSERVER_SILENCE_MS: i64 = 30000;
+/// Its own packets. The answers to ours come on top: it gets a full lobby, over 1000 packets, at once.
 const OBSERVER_PACKETS_PER_SECOND: i32 = 300;
+/// What one packet of ours may cost it: an ack and, after a loss, a resend request.
+const ANSWERS_PER_PACKET: i32 = 2;
 
 impl Dedicated {
     /// A packet from an observer's game, or a connection request from an observer's address:
@@ -77,12 +80,14 @@ impl Dedicated {
             let g = &mut *g;
             let Some(c) = g.connection.as_mut() else { return };
             c.last_receive_ms = now;
-            // Security fix 11 (rate-limited): its acks and syncs run well under this.
+            // Security fix 11 (rate-limited).
             if now / 1000 != g.packet_second {
                 (g.packet_second, g.packets_this_second) = (now / 1000, 0);
             }
             g.packets_this_second += 1;
-            if g.packets_this_second > OBSERVER_PACKETS_PER_SECOND {
+            let over = g.packets_this_second > OBSERVER_PACKETS_PER_SECOND;
+            g.answers += i32::from(over);
+            if over && g.answers > c.stats.packets_sent.saturating_mul(ANSWERS_PER_PACKET) {
                 drop_why = Some(format!("its game sent over {OBSERVER_PACKETS_PER_SECOND} packets in a second"));
             } else if packet.header.is_signal() {
                 match packet.header.seq {

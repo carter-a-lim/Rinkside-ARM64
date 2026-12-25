@@ -45,6 +45,7 @@
 #include <fmt/format.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/system/kernel_state.h>
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
@@ -138,6 +139,7 @@ int64_t NowMs() {
 std::atomic<int64_t> g_go_ms{0};     // the match told this copy to come in (SetupChecked)
 std::atomic<int64_t> g_checks_ms{0};  // its side select screen's checks: 0 not begun, -1 under way, else their end
 std::atomic<int64_t> g_menu_change_ms{0};  // MenusReady: the last change's end, -1 while one is under way
+std::atomic<bool> g_menus_up{false};       // the menus came up once since the game started
 std::atomic<bool> g_playing{false};  // the joiner's copy: in (read by the render and input threads too)
 std::atomic<int> g_own_team{-1};     // the joiner's copy, once in: its team (the arrows, render thread)
 int32_t g_frozen = -1;    // the joiner's copy: its own slot until its own input comes (the merge does without it)
@@ -296,6 +298,12 @@ void Give(PPCContext& ctx, uint8_t* base) {
   std::memset(REX_RAW_ADDR(at + 4), 0, 17);
   std::memcpy(REX_RAW_ADDR(at + 4), g_join.name.data(), g_join.name.size());
   REX_STORE_U8(at + 0x1C, 1);
+  // Their own control settings, not the model's.
+  const std::string join_text = fmt::format("{}:{}:{}", g_join.team, g_join.entry, g_join.name);
+  const nhl::midjoin::Controls controls = nhl::midjoin::ControlsOf(join_text);
+  nhl::midjoin::SetEntryControls(base, at, controls);
+  REXLOG_INFO("[controls] {} plays with {}{}{}{}{}{}", g_join.name, controls[0], controls[1], controls[2], controls[3], controls[4],
+              controls[5]);
   // The position they come with (0 G), else -1: as a match's start leaves it, not the model's.
   REX_STORE_U32(at + 0x18, g_join.entry == 5 ? 0u : 0xFFFFFFFFu);
   // The ids as this copy's player sees them: the joiner's own copy sets everyone's (a spectator
@@ -394,12 +402,10 @@ void Give(PPCContext& ctx, uint8_t* base) {
       REX_STORE_U8(local + 432, 1);
     }
   }
-  nhl::midjoin::InputSettings(base);  // his slot's, which his controller is made from
   c = Frame(ctx, base, 0x400);
   sub_8313D6F0(c, base);
   SkaterWatch(base, "after sub_8313D6F0");
-  nhl::midjoin::InputSettings(base);
-  nhl::midjoin::SeatPro(ctx, base, fmt::format("{}:{}:{}", g_join.team, g_join.entry, g_join.name), g_join.team, g_join.entry);
+  nhl::midjoin::SeatPro(ctx, base, join_text, g_join.team, g_join.entry);
   // A team killing a penalty: its lines take the new human in now (a repeat's come with the restore).
   if (!g_repeat_quiet && g_repeat_roster < 0) {
     c = Frame(ctx, base, 0x400);
@@ -587,7 +593,6 @@ void OnFeed(PPCContext& ctx, uint8_t* base, bool live) {
     const char* v = std::getenv("NHL_SPECTATOR_PAD");
     return v && *v == '1';
   }();
-  if (!g_playing && (!nhl::observer::FromWebsiteWatch() || WantsSeat())) OfferChooser();
   if (spectator_pad && !g_playing)
     if (const uint32_t local = REX_LOAD_U32(kNhlLocal); local && !REX_LOAD_U8(local + 432)) {
       REX_STORE_U8(local + 432, 1);
@@ -599,7 +604,7 @@ void OnFeed(PPCContext& ctx, uint8_t* base, bool live) {
   // EASHL intermission screen up keeps that screen over half of its view (runs 63-66).
   if (nhl::observer::AutoConfirm()) return;
   // His player first: every copy must hold it before the relay lets him in.
-  g_ready_sent = nhl::observer::SendOwnPro(OwnPro(ctx, base, g_join.entry)) && nhl::observer::SendJoinReady();
+  g_ready_sent = nhl::observer::SendOwnPro(OwnPro(ctx, base, g_join.entry), OwnControls(base)) && nhl::observer::SendJoinReady();
   if (g_ready_sent) REXLOG_INFO("[midjoin] live: told the relay this copy may take its position");
 }
 
@@ -643,7 +648,7 @@ std::vector<nhl::c1::HumanEntry> HumanEntries(uint8_t* base) {
         name += c;
       }
       if (name.empty() || slot >= 12) continue;
-      out.push_back({uint8_t(team), uint8_t(e), uint8_t(slot), uint8_t(REX_LOAD_U32(at + 0x28)), name});
+      out.push_back({uint8_t(team), uint8_t(e), uint8_t(slot), uint8_t(REX_LOAD_U32(at + 0x28)), name, EntryControls(base, at)});
     }
   }
   // The join announced and not yet handed over: a copy starting here makes its hand-over when
@@ -655,6 +660,24 @@ std::vector<nhl::c1::HumanEntry> HumanEntries(uint8_t* base) {
 
 void NoteOther(uint32_t index);
 
+// Settings changed in the pause menu since the match began, for a copy that did not get the message. A copy that
+// plays gets it, and one's own change must not go back to an older checkpoint's.
+void AgreeControls(PPCContext& ctx, uint8_t* base, const std::vector<nhl::c1::HumanEntry>& humans) {
+  const uint32_t gd = REX_LOAD_U32(kGameData);
+  std::string changed;
+  for (const auto& h : humans) {
+    if (h.team > 1 || h.entry > 5 || h.slot == 0xFF || !h.controls) continue;
+    const uint32_t lineup = REX_LOAD_U32(gd + 0x68 + 4 * h.team), at = lineup + kEntry * h.entry;
+    if (!lineup || REX_LOAD_U32(at) == 0xFFFFFFFF || EntryControls(base, at) == *h.controls) continue;
+    SetEntryControls(base, at, *h.controls);
+    changed += " " + h.name;
+  }
+  if (changed.empty()) return;
+  PPCContext c = Frame(ctx, base, 0x400);
+  sub_8313D6F0(c, base);
+  REXLOG_INFO("[controls] as the checkpoint has them now:{}", changed);
+}
+
 std::vector<uint8_t> RepeatHandOvers(PPCContext& ctx, uint8_t* base, const std::vector<nhl::c1::HumanEntry>& humans) {
   std::vector<uint8_t> done;
   const uint32_t gd = REX_LOAD_U32(kGameData);
@@ -663,6 +686,8 @@ std::vector<uint8_t> RepeatHandOvers(PPCContext& ctx, uint8_t* base, const std::
   if (g_other.join.set && g_other.slot < 0 &&
       std::none_of(humans.begin(), humans.end(), [](const auto& h) { return h.slot == 0xFF && h.name == g_other.join.name; }))
     g_other = Other{};
+  for (const auto& h : humans)
+    if (h.controls && h.slot != 0xFF) KeepControls(fmt::format("{}:{}:{}", h.team, h.entry, h.name), *h.controls);
   for (const auto& h : humans) {
     if (h.team > 1 || h.entry > 5) continue;
     if (h.slot == 0xFF) {
@@ -709,37 +734,11 @@ std::vector<uint8_t> RepeatHandOvers(PPCContext& ctx, uint8_t* base, const std::
     g_given = given || announced;
     g_given_ms = given_ms;
   }
+  if (!g_playing) AgreeControls(ctx, base, humans);
   return done;
 }
 
 bool Playing() { return g_playing; }
-
-// The input system keeps settings for each slot (+0x8C + 488 * 8 * (slot + 1), u16; 0 this copy's own), and
-// a controller is made with four flags from them (+0x5C..+0x5F, and +0x60: sub_8360E0F8). A copy that
-// has played a match since it was started had them wiped, and joined the next one with every joiner's flags
-// off: with +0x5C off, a human who has not touched his pad for a while is left to the AI (sub_8337D320,
-// sub_83399878), who turned him another way than on the players' copies (runs ss3 2026-12-21).
-void InputSettings(uint8_t* base) {
-  constexpr uint32_t kSettings = 0x07E8;
-  const uint32_t input = REX_LOAD_U32(kInputSystem);
-  if (!input) return;
-  std::string fixed;
-  for (uint32_t slot = 0; slot <= 12; ++slot) {
-    const uint32_t at = input + 0x8C + 488 * 8 * slot;
-    const uint32_t had = REX_LOAD_U16(at);
-    if ((had & 0x07A8) == 0x07A8) continue;  // 0x40 comes with the controller
-    REX_STORE_U16(at, uint16_t(had | kSettings));
-    fixed += fmt::format(" slot {} {:04x}", int(slot) - 1, had);
-  }
-  for (uint32_t node = REX_LOAD_U32(REX_LOAD_U32(kInputSystem)), n = 0; node && n < 64; node = REX_LOAD_U32(node + 4), ++n) {
-    const uint32_t code = REX_LOAD_U32(node + 0x54);
-    if ((code & 0xFF) || code > 0xC00 || (REX_LOAD_U32(node + 0x5C) == 0x01010101 && !REX_LOAD_U8(node + 0x60))) continue;
-    fixed += fmt::format(" controller {:x} {:08x} {:02x}", code, REX_LOAD_U32(node + 0x5C), REX_LOAD_U8(node + 0x60));
-    REX_STORE_U32(node + 0x5C, 0x01010101);
-    REX_STORE_U8(node + 0x60, 0);
-  }
-  if (!fixed.empty()) REXLOG_INFO("[midjoin] input settings were off:{}", fixed);
-}
 
 int OwnTeam() { return g_playing ? g_own_team.load() : -1; }
 
@@ -750,6 +749,13 @@ std::array<std::string, 12> SeatNames() {
 
 std::array<int, 2> TeamHumans() { return {g_team_humans[0].load(), g_team_humans[1].load()}; }
 bool AnyJoined() { return g_any_joined; }
+
+void ForgetHumans() {
+  g_team_humans[0] = g_team_humans[1] = 0;
+  std::lock_guard lock(g_names_mutex);
+  g_seat_names = {};
+}
+bool ScreenUp() { return g_screen_up.load(std::memory_order_relaxed); }
 bool CloseLeftoverScreen() {
   // A on its Coach Feedback page opens the menu, A on Resume Game closes it (run 66, by hand); the
   // screen takes a moment to come up and ignores presses meanwhile (run 70: two presses at 0.3 and
@@ -762,6 +768,8 @@ bool CloseLeftoverScreen() {
   return g_screen_up.load(std::memory_order_relaxed) && t >= 400 && t < 15000 && t % 400 < 120;
 }
 void OnAptTrace(std::string_view text) {
+  if (!g_menus_up.load(std::memory_order_relaxed) && text.find("[ion.state.MenuState] ::Activate") != std::string_view::npos) g_menus_up = true;
+  if (g_menus_up.load(std::memory_order_relaxed)) nhl::midjoin::TestControls(REX_KERNEL_MEMORY()->virtual_membase());
   if (text.find("[ion.manager.StateManager]") != std::string_view::npos) {
     if (text.find("Adding state to queue") != std::string_view::npos) g_menu_change_ms = -1;
     else if (text.find("OnStateTransitionCompleted") != std::string_view::npos) g_menu_change_ms = NowMs();
@@ -773,7 +781,8 @@ void OnAptTrace(std::string_view text) {
   constexpr std::string_view kStack = "changeMainScreen() Screen Stack = ";
   if (const size_t at = text.find(kStack); at != std::string_view::npos) {
     const std::string_view stack = text.substr(at + kStack.size());
-    g_screen_up = stack.find("coachFeedback") != std::string_view::npos || stack.find("PauseMenuScreen") != std::string_view::npos;
+    g_screen_up = stack.find("coachFeedback") != std::string_view::npos || stack.find("PauseMenuScreen") != std::string_view::npos ||
+                  stack.find("GameScoutingReportScreen") != std::string_view::npos;
   }
 }
 void GoComes() {
@@ -788,6 +797,7 @@ bool MenusReady() {
   const int64_t at = g_menu_change_ms.load();
   return at >= 0 && NowMs() - at > 2000;
 }
+bool MenusUp() { return g_menus_up.load(std::memory_order_relaxed); }
 uint32_t Comm() { return g_comm; }
 
 void BeforeReceive(uint8_t* base, uint32_t comm) {
@@ -1011,7 +1021,6 @@ void Reset() {
   g_count_floor = 0;
   ResetPros();
   if (!g_env_join) g_join = Join{};  // the next match's RSJOIN, when it has one
-  ResetSeats();
 }
 
 }  // namespace nhl::midjoin
