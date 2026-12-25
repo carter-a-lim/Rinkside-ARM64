@@ -65,7 +65,7 @@ pub fn base_dir(install: &Path) -> PathBuf {
     if kept.join(SBS).is_file() && kept.join(SBR).is_file() {
         kept
     } else {
-        crate::packs::game_data_dir(install).join("_compiled").join("audio").join("music")
+        crate::paths::game_data_dir(install).join("_compiled").join("audio").join("music")
     }
 }
 
@@ -140,7 +140,7 @@ fn rinkside_dir(install: &Path) -> PathBuf {
 /// Keeps a copy of RinkSide's music whenever `_mods/audio/music` has it: the files there
 /// that no mod laid down (or the ones a mod covered). Hard links when it can.
 pub fn keep_rinkside_music(install: &Path) {
-    let mods = crate::packs::game_data_dir(install).join("_mods");
+    let mods = crate::paths::game_data_dir(install).join("_mods");
     let rel = |f: &str| format!("audio/music/{f}");
     let source = |f: &str| -> Option<PathBuf> {
         if crate::mods::laid_by_mods(install, &rel(f)) {
@@ -458,7 +458,7 @@ fn update_music_box(install: &Path, names: &Map<String, Value>) -> Result<(), St
         let _ = std::fs::remove_file(&out);
         return Ok(());
     }
-    let base = [base_dir(install), crate::packs::game_data_dir(install).join("_compiled").join("audio").join("music")]
+    let base = [base_dir(install), crate::paths::game_data_dir(install).join("_compiled").join("audio").join("music")]
         .into_iter()
         .map(|d| d.join(BOX))
         .find(|p| p.is_file());
@@ -942,6 +942,7 @@ pub fn find_vgmstream(tools: &Path) -> Option<PathBuf> {
 }
 
 /// Windows: downloads vgmstream's release into `tools/vgmstream`.
+#[cfg(feature = "network")]
 pub fn fetch_vgmstream(tools: &Path) -> Result<PathBuf, String> {
     if !cfg!(windows) {
         return Err("install vgmstream-cli (your package manager, or vgmstream.org) to listen to songs".into());

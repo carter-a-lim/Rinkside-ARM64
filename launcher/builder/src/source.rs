@@ -121,15 +121,25 @@ impl Source {
         }
     }
 
-    /// Copies every file into `dest`, keeping the folder tree.
-    pub fn extract_all(&self, dest: &Path, progress: Progress) -> Result<()> {
+    /// Copies every file into `dest`, keeping the folder tree. `cancel` is
+    /// polled between chunks and files; true stops with Code::Cancelled.
+    pub fn extract_all(
+        &self,
+        dest: &Path,
+        progress: Progress,
+        cancel: Option<&dyn Fn() -> bool>,
+    ) -> Result<()> {
         let files = self.list()?;
         // Checked before anything is written.
         let dsts = files.iter().map(|f| dest_path(dest, &f.rel_path)).collect::<Result<Vec<_>>>()?;
         let total: u64 = files.iter().map(|f| f.size).sum();
         let mut done = 0u64;
         let mut buf = Vec::new();
+        let cancelled = || cancel.is_some_and(|check| check());
         for (i, (f, dst)) in files.iter().zip(&dsts).enumerate() {
+            if cancelled() {
+                return Err(Error::new(Code::Cancelled, ""));
+            }
             if let Some(parent) = dst.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -150,6 +160,9 @@ impl Source {
                 buf.resize(COPY_CHUNK, 0);
             }
             loop {
+                if cancelled() {
+                    return Err(Error::new(Code::Cancelled, ""));
+                }
                 let n = input.read(&mut buf).map_err(|_| Error::new(Code::InputMissing, src.clone()))?;
                 if n == 0 {
                     break;

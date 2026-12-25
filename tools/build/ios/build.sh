@@ -27,6 +27,16 @@ cmake --build "$host" --target rinkside_shader_precompile --parallel "${NHL_BUIL
 rm -rf out/metal-store
 "$host/rinkside_shader_precompile" out/game/shaders out/metal-store
 test -f out/metal-store/metal/454109EC/identity.manifest
+# The ISO installer is the Rust builder as an aarch64-apple-ios static library
+# (launcher/builder, C ABI in include/nhl_builder.h). CI builds it in the
+# builder job and passes the artifact through RINKSIDE_IOS_BUILDER_LIB.
+builder_lib=${RINKSIDE_IOS_BUILDER_LIB:-launcher/target/aarch64-apple-ios/release/libnhl_builder.a}
+if [[ ! -f "$builder_lib" ]]; then
+    (cd launcher && "${CARGO:-cargo}" build --locked --release -p nhl-legacy-builder --lib --target aarch64-apple-ios)
+fi
+test -f "$builder_lib"
+lipo "$builder_lib" -verify_arch arm64
+builder_lib="$(cd "$(dirname "$builder_lib")" && pwd)/$(basename "$builder_lib")"
 # Cross-compile the runtime and the game for arm64-apple-ios. The SDK modules
 # are static archives linked into the app; no dylibs are staged.
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -34,7 +44,8 @@ cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \
   -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
-  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc"
+  -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc" \
+  -DRINKSIDE_IOS_BUILDER_LIB="$builder_lib"
 cmake --build "$build" --target nhllegacy --parallel "${NHL_BUILD_JOBS:-6}"
 # Prove the binary targets iOS (LC_BUILD_VERSION platform 2), not macOS.
 otool -l "$build/nhllegacy" | grep -A4 LC_BUILD_VERSION | grep -q "platform 2" ||

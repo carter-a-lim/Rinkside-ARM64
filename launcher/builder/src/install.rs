@@ -2,21 +2,21 @@
 //! it, lay down the prebuilt port from the payload, and unpack the game's .big
 //! archives into a loose tree (game/_compiled) for modding.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use std::collections::BTreeMap;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use std::process::{Command, Stdio};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use std::sync::mpsc;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use rinkside_core::paths::guest_path;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 use rinkside_core::runner::{self, Runner};
 
 use crate::errors::{Code, Error, Result};
@@ -26,20 +26,27 @@ use crate::source::Source;
 
 /// Headroom on top of the exact byte total, so the copy doesn't leave the
 /// drive at 0 bytes free.
-const DISK_SLACK: u64 = if cfg!(target_os = "macos") { 15 << 30 } else { 256 << 20 };
+const DISK_SLACK: u64 = if cfg!(any(target_os = "macos", target_os = "ios")) { 15 << 30 } else { 256 << 20 };
 
-pub struct Options {
+pub struct Options<'a> {
     pub input: PathBuf,
     pub input_is_folder: bool,
     pub out_dir: PathBuf,
     pub payload_dir: PathBuf,
     pub verify_only: bool,
     /// Linux: how to run the Windows archive unpacker ("auto" or a path).
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
     pub runner: String,
     /// The launcher's "Proton folder" setting (runner::detect_all).
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
     pub proton_dir: String,
+    /// Polled between copy chunks and archive files; true stops the install
+    /// with Code::Cancelled (the iOS app shell's Cancel button).
+    pub cancel: Option<&'a dyn Fn() -> bool>,
+}
+
+fn cancelled(opts: &Options) -> bool {
+    opts.cancel.is_some_and(|cancel| cancel())
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -57,13 +64,13 @@ fn dir_size(dir: &Path) -> u64 {
 /// The unpacked tree's size for the progress bar. Walking it costs more as it
 /// grows (tens of thousands of files), so it is walked again only once 20 times
 /// as long as the last walk took has passed; until then the last size stands.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 struct TreeSize {
     size: u64,
     due: Instant,
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 impl TreeSize {
     fn new() -> Self {
         Self { size: 0, due: Instant::now() }
@@ -111,6 +118,9 @@ fn is_inside(inner: &Path, outer: &Path) -> bool {
 
 pub fn run(opts: &Options) -> Result<()> {
     let manifest = manifest::load(&opts.payload_dir.join("manifest.toml"))?;
+    if cancelled(opts) {
+        return Err(Error::new(Code::Cancelled, ""));
+    }
 
     println!("Opening {} ...", opts.input.display());
     let source = Source::open(&opts.input, opts.input_is_folder)?;
@@ -134,12 +144,20 @@ pub fn run(opts: &Options) -> Result<()> {
         println!("\nVerification passed. This dump is supported - run 'install' to build the port.");
         return Ok(());
     }
+    if cancelled(opts) {
+        return Err(Error::new(Code::Cancelled, ""));
+    }
 
     // --- The destination ---
     let game_dir = opts.out_dir.join("game");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if opts.out_dir.exists() && std::fs::read_dir(&opts.out_dir).map_or(true, |mut d| d.next().is_some()) {
-        return Err(Error::new(Code::OutDirUnwritable, "Choose an empty folder for the Mac installation"));
+        let message = if cfg!(target_os = "ios") {
+            "The install folder is not empty"
+        } else {
+            "Choose an empty folder for the Mac installation"
+        };
+        return Err(Error::new(Code::OutDirUnwritable, message));
     }
     if opts.input_is_folder && is_inside(&game_dir, &opts.input) {
         return Err(Error::new(Code::OutDirUnwritable, "the install destination is inside the input folder"));
@@ -177,10 +195,17 @@ pub fn run(opts: &Options) -> Result<()> {
         game_dir.display()
     );
     let mut line = ProgressLine::default();
-    let extracted = source.extract_all(&game_dir, &mut |done, total, current| line.update(done, total, current));
+    let extracted = source.extract_all(
+        &game_dir,
+        &mut |done, total, current| line.update(done, total, current),
+        opts.cancel,
+    );
     line.finish();
     extracted?;
     drop(source); // closes the disc image
+    if cancelled(opts) {
+        return Err(Error::new(Code::Cancelled, ""));
+    }
 
     // --- 2. The prebuilt port ---
     stage(2, "Installing RinkSide");
@@ -202,9 +227,18 @@ pub fn run(opts: &Options) -> Result<()> {
     // --- 3. The archives, unpacked. The game runs from the .big files, but
     // roster and picture packs are built from game/_compiled, so an install
     // without it is not finished (the marker stays). ---
-    #[cfg(target_os = "macos")]
-    crate::mac_archives::extract(&game_dir).map_err(|e| Error::new(Code::ExtractFailed, e.to_string()))?;
-    #[cfg(not(target_os = "macos"))]
+    if cancelled(opts) {
+        return Err(Error::new(Code::Cancelled, ""));
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    crate::mac_archives::extract(&game_dir, opts.cancel).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            Error::new(Code::Cancelled, "")
+        } else {
+            Error::new(Code::ExtractFailed, e.to_string())
+        }
+    })?;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     unpack_archives(opts, &game_dir)?;
 
     std::fs::remove_file(&marker)
@@ -217,7 +251,7 @@ pub fn run(opts: &Options) -> Result<()> {
 /// EB\x00\x03 .big format) driven by extract_big_cli. Native builds of both
 /// are used when the payload has them; otherwise the Windows ones, through
 /// Proton or Wine on Linux. None when missing or nothing can run them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 struct Unpacker {
     cli: PathBuf,
     quickbms: PathBuf,
@@ -225,7 +259,7 @@ struct Unpacker {
     runner: Runner,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn find_unpacker(opts: &Options) -> Option<Unpacker> {
     let dir = opts.payload_dir.join("extractor");
     let bms = dir.join("fightnight.bms");
@@ -250,7 +284,7 @@ fn find_unpacker(opts: &Options) -> Option<Unpacker> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn unpack_archives(opts: &Options, game_dir: &Path) -> Result<()> {
     let failed = |why: String| Error::new(Code::ExtractFailed, format!("unpacking the game's archives: {why}"));
     let u = find_unpacker(opts).ok_or_else(|| failed("the unpacker in payload/extractor is missing or can't run".into()))?;
@@ -336,7 +370,7 @@ fn unpack_archives(opts: &Options, game_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn collect_bigs(dir: &Path, out: &mut BTreeMap<String, u64>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {

@@ -11,6 +11,7 @@ pub enum Code {
     DiskFull,
     OutDirUnwritable,
     ExtractFailed,
+    Cancelled,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,7 @@ impl Error {
                 "Copying game files failed partway through. The install is incomplete - re-run the \
                  builder to retry."
             }
+            Code::Cancelled => "Installation cancelled.",
         }
         .to_string();
         if !self.detail.is_empty() {

@@ -1,6 +1,6 @@
 [package]
 name = "nhl-legacy-builder"
-description = "Turns your own NHL Legacy disc dump into a playable install (Windows and Linux)"
+description = "Turns your own NHL Legacy disc dump into a playable install (Windows, Linux, macOS and iOS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +10,21 @@ license.workspace = true
 name = "nhl-legacy-builder"
 path = "src/main.rs"
 
+# The iOS app links the installer as a static library (include/nhl_builder.h);
+# the rlib keeps the crate's unit tests and the binary working.
+[lib]
+name = "nhl_builder"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
 [dependencies]
+# The installer only needs the shared path and SHA-256 helpers, not the
+# launcher's network client (ureq/rustls), so the iOS static library stays free
+# of TLS and C dependencies.
 rinkside-core.workspace = true
 memmap2 = "0.9"
 fs2 = "0.4"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 lzxd = "0.2.7"
 flate2 = "1"

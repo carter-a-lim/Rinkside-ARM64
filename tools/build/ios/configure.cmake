@@ -59,20 +59,33 @@ add_custom_command(OUTPUT "${replay_source}"
 set(CMAKE_OBJCXX_STANDARD 23)
 set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/community.mm
     shared/app/ios/social_ios.mm shared/app/ios/touch_overlay.mm shared/app/ios/touch_pad.mm
+    shared/app/ios/install_shell.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/macos/frame_pacing.cpp
     shared/app/ios/social_ios.mm
     shared/app/ios/touch_overlay.mm
     shared/app/ios/touch_pad.mm
+    shared/app/ios/install_shell.mm
     shared/app/macos/chat_account.mm
     shared/app/macos/match.cpp
     shared/app/macos/league.cpp
     "${goalie_source}" "${replay_source}")
 include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
 rexglue_setup_target(nhllegacy NO_COPY)
-target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash")
+target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash"
+    launcher/builder/include)
+# The ISO installer is the Rust builder (launcher/builder) built for
+# aarch64-apple-ios as a static library; tools/build/ios/build.sh builds it or
+# takes the CI artifact through RINKSIDE_IOS_BUILDER_LIB.
+set(RINKSIDE_IOS_BUILDER_LIB "" CACHE FILEPATH "The nhl-legacy-builder iOS static library (libnhl_builder.a)")
+if(NOT RINKSIDE_IOS_BUILDER_LIB OR NOT EXISTS "${RINKSIDE_IOS_BUILDER_LIB}")
+    message(FATAL_ERROR
+        "Set RINKSIDE_IOS_BUILDER_LIB to the aarch64-apple-ios libnhl_builder.a "
+        "(tools/build/ios/build.sh builds it).")
+endif()
 target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-static fmt::fmt rexxenos rexgpu-xenos-metal
+    "${RINKSIDE_IOS_BUILDER_LIB}" "-liconv" "-framework Security" "-framework UniformTypeIdentifiers"
     "-framework UIKit" "-framework CoreGraphics" "-framework CoreFoundation" "-framework Foundation")
 set_source_files_properties(online/client/social/friends_invites.cpp online/client/social/local_guests.cpp online/client/network/xnet.cpp online/client/network/datagrams.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${REXSDK_DIR}/src")

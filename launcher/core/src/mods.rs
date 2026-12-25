@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::join_rel;
-use crate::packs::game_data_dir;
+use crate::paths::game_data_dir;
 
 /// The folders of `_compiled` that hold rosters.
 const ROSTER_DIRS: [&str; 1] = ["db"];
