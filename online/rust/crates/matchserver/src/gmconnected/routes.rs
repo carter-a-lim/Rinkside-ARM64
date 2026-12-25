@@ -2571,7 +2571,14 @@ fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, m
         let mut records: Vec<Arc<J>> = if ids.is_none() {
             let keys = db.log_keys(league, root)?;
             let map = db.doc_map(league, root)?;
-            keys.iter().filter_map(|k| map.get(k.as_str()).cloned()).collect()
+            let stored = keys.iter().filter_map(|k| Some((k, map.get(k.as_str())?.clone())));
+            if root == "leaguetransaction" {
+                // The game posts every transaction with the id 1000 and shows the highest id first; its sort
+                // (sub_83129678) scrambles equal ids. Each gets its place in the log.
+                stored.map(|(k, d)| Ok(Arc::new(with(&d, "leaguetransactionId", J::Int(pint(k.trim_start_matches('#'))?))?))).collect::<R<_>>()?
+            } else {
+                stored.map(|(_, d)| d).collect()
+            }
         } else {
             db.docs(league, root)?
         };

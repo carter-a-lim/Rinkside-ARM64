@@ -2428,6 +2428,10 @@ class GmConnected:
         if verb == "list":
             stored = self.doc_map(db, league, root)
             records = [stored[k] for k in self.log_keys(db, league, root)] if ids is None else stored.values()
+            if root == "leaguetransaction":
+                # The game posts every transaction with the id 1000 and shows the highest id first; its sort
+                # (sub_83129678) scrambles equal ids. Each gets its place in the log.
+                records = [dict(stored[k], leaguetransactionId=int(k[1:])) for k in self.log_keys(db, league, root)]
             records = [d for d in records if matches(d, q)]
             if root == "mailBoxItem":
                 records = gmc_mailbox.own_mail(self, db, league, records, me, commish)

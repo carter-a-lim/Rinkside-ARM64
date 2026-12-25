@@ -119,6 +119,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $ol = Join-Path $repo "out\online-local"
 $blazeLog = Join-Path $repo "out\online-test\blaze\blaze.log"
 if (-not $GameRoot) { $GameRoot = Join-Path (Split-Path (Join-Path $repo $Exe)) "game" }
+$GameRoot = (Resolve-Path $GameRoot -ErrorAction Stop).Path   # the copies start in their own folders
 New-Item -ItemType Directory -Force $Out | Out-Null
 . (Join-Path $PSScriptRoot "logscan.ps1")
 $summary = Join-Path $Out "summary.txt"
@@ -286,7 +287,9 @@ try {
     $env:NHL_APT_TRACE = "1"   # the menu gates and the side select's row trace
     $env:NHL_FAST_BOOT = "4"
     $env:NHL_LOG_ASSET_OPENS = "1"   # the screens the steps wait for
-    $env:NHL_FULLSCREEN_MENU = "1"   # the steps drive the RinkSide menu (its session grid), which is opt-in
+    # The game's own screens, as players have them; -PlayerRoom drives the RinkSide full-screen room
+    # editor (opt-in, F1 > Graphics > Menu). 0 too: the exe folder's ini may have it on.
+    $env:NHL_FULLSCREEN_MENU = if ($PlayerRoom) { "1" } else { "0" }
     $env:NHL_TEST_LIGHT = "$Light"   # lighter copies (tools\e2e\online_local.ps1)
     $env:NHL_LIVE_SCORE_LOG = "1"    # "[live-score]" lines: the period must never go back
     $env:NHL_PROBE = "1"             # per-tick digests: the copies must stay identical
@@ -441,9 +444,17 @@ try {
                 Until "Player$n joined" 60 { Blaze "Player$($n): connection to Player$($n) CONNECTED" }
             }
         }
-        foreach ($n in $(if ($Private) { @() } else { @(2, 3) })) {   # session grid > confirm
-            Go "Player$n's join prompt" $n @("wait 2000", "A") "Flow popup change: true"
-            Send $n @("A")
+        foreach ($n in $(if ($Private) { @() } else { @(2, 3) })) {
+            if ($PlayerRoom) {   # session grid > confirm
+                Go "Player$n's join prompt" $n @("wait 2000", "A") "Flow popup change: true"
+                Send $n @("A")
+            } else {   # the room's list starts on Player1 (sorted by name): his actions > Join Game Session > confirm
+                Go "Player$n's list of Player1's actions" $n @("wait 2000", "A 150") "\[asset-open\] \S*\\actionpopup\.big"
+                Pause 1.5
+                Go "Player$n's join prompt" $n @("A 150") "Flow popup change: true"
+                Pause 1
+                Send $n @("A 150")
+            }
             Until "Player$n joined" 30 { (BlazeCount "Player$($n): connection to Player$($n) CONNECTED") -ge $match }
         }
         Until "all at side select" 40 { @(1..3 | Where-Object { (LogFrom $_ $from[$_]) -notmatch "\[asset-open\] \S*\\nhlsideselectscreen\.big[\s\S]*onAnimateInComplete" }).Count -eq 0 }

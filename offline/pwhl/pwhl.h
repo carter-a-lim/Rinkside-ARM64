@@ -39,8 +39,10 @@ void StoreLe32(uint8_t* base, uint32_t addr, uint32_t value);
 uint32_t CacheCapacity(uint32_t r11, uint32_t r30);
 // Jailbreak: a goal by `team` while shorthanded, with the rule on.
 bool JailbreakGoal(uint8_t* base, uint32_t team);
-// Logs a Jailbreak (the site where the penalty side is chosen).
-void JailbreakLog(uint32_t team);
+// Only the release path that actually puts the player back on the ice.
+void JailbreakRelease(uint32_t team, uint32_t player, uint32_t scorer);
+bool HideJailbreakScorebug(uint8_t* base);
+void EndJailbreak();
 void HighPuck(PPCContext& ctx, uint8_t* base);
 void NoEscapeMark(PPCContext& ctx, uint8_t* base);
 void NoEscapeLock(PPCContext& ctx, uint8_t* base);

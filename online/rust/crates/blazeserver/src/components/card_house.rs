@@ -769,8 +769,9 @@ impl Ctx<'_> {
         let mut squad_id = q.squad_id;
         if user != self.user && squad_id < 1 {
             match h.squad_list(user).await?.first() {
-                Some(first) => squad_id = first.squad_id,
-                None => return code(hut::ERR_UNKNOWN),
+                // Without its goalie (sold since) it would play with six skaters: no valid roster either.
+                Some(first) if h.full_lineup(user, first.squad_id).await? => squad_id = first.squad_id,
+                _ => return code(hut::ERR_UNKNOWN),
             }
         }
         h.refresh_coach(user, if make_active { squad_id } else { 0 }).await?;

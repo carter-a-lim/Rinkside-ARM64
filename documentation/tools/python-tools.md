@@ -30,6 +30,7 @@ Status words used below: **current** = wired into a build, CI, a release/deploy 
 | Utah/Seattle/Vegas looks, 2026-27 jerseys | `tools/content/looks_x360.py`, `tools/content/jerseys_x360.py` |
 | Hometown Remix jerseys (extra jersey per NHL team) | `tools/content/hometown_remix.py`, check `tools/content/verify_hometown_remix.py` |
 | Community jersey pack ("360") as our jerseys, remix kept | `tools/content/jersey_pack.py`, rig `tools/e2e/jersey_pack_check.ps1` |
+| English play-by-play and replay pronouns | [`tools/content/womens_commentary.py`](../game/pwhl.md#english-commentary-for-women) |
 | Soundtrack pack / loading-loop banks | `tools/content/music_pack.py`, `tools/content/abk_convert.py` |
 | HUT player, jersey and logo cards SQL for the Blaze server (jersey and logo cards alone: `team_cards`) | `tools/content/hut_cards.py` |
 | GM Connected league template (30 and 32 teams) | `tools/content/gmc_template.py`, `tools/content/gmc_template32.py` |
@@ -76,8 +77,8 @@ Status words used below: **current** = wired into a build, CI, a release/deploy 
 The pipeline order for a release content build (inferred from `roster_default.py main`, `tools/deploy/publish_rosters.ps1` and docstrings):
 
 1. `roster_default.py --game <game> --puckpeak <repo> [--photos]` writes `_mods/db/nhlng.db`, `_mods/fe/loc/nhl_*.db`, (with `--photos`) menu art and 3D looks, and runs every `ui_patch.PATCHES` patch into `_mods`.
-2. `tools/content/jerseys_x360.py`, `tools/content/music_pack.py` add more files under `_mods` (optional). `tools/content/hometown_remix.py` adds the Hometown Remix jerseys (files, roster rows, texts); run it after any step that rewrites `_mods/db/nhlng.db` or `_mods/fe/loc` (`roster_default.py`, `roster_update.py`). `tools/content/jersey_pack.py` comes after it (it moves 6 remix jerseys off the pack's versions; never run `hometown_remix.py` on its result).
-3. `roster_pack.py` builds the roster pack (non-media files) and `art_pack.py` builds the picture/audio chunks plus `index.json`.
+2. `tools/content/jerseys_x360.py` and `tools/content/music_pack.py` add more files under `_mods` (optional). `tools/content/hometown_remix.py` adds the Hometown Remix jerseys (files, roster rows, texts); run it after any step that rewrites `_mods/db/nhlng.db` or `_mods/fe/loc` (`roster_default.py`, `roster_update.py`). `tools/content/jersey_pack.py` comes after it (it moves 6 remix jerseys off the pack's versions; never run `hometown_remix.py` on its result).
+3. `roster_pack.py` builds the roster pack (non-media files). `art_pack.py` generates the English commentary bank and builds the picture/audio chunks plus `index.json`.
 4. `tools/deploy/publish_rosters.ps1` uploads packs; the launcher downloads and applies them (documentation/launcher-and-release.md).
 
 Online, players only match with the same roster, so the roster pack's SHA-256s are the roster version.
@@ -146,10 +147,11 @@ Online, players only match with the same roster, so the roster pack's SHA-256s a
 - **CLI:** `python tools/content/roster_pack.py --game <game> --name "<pack name>" --out rosters.nhlpack`. Launcher applies packs (Install tab) (`launcher/core/src/packs.rs`). Called by `tools/deploy/publish_rosters.ps1` (`latest.nhlpack`). Current.
 
 ### tools/content/art_pack.py
+- Automatically rebuilds [English commentary](../game/pwhl.md#preparing-a-content-release) from the staging game when it contains English speech inputs. The release publisher passes `--require-commentary` to reject missing inputs. Art-only fixtures can omit the speech files and the flag.
 - Splits the media in `_mods` (`fe/ion/artassets`, `rendering`, `audio`) into chunk packs (roster-pack format) plus `index.json` (`{"chunks":[{name,file,sha256,size,files}]}`); files `<name>-<sha12>.nhlpack` and `.gz`. Launchers download only missing chunks (`launcher/core/src/packs.rs` `sync_art_packs`). Server serves them under `/updates/art/` (`tools/deploy/publish_rosters.ps1`).
 - **Chunk naming (`chunk_of`):** portraits `playerheads[small]-NNN` (`PORTRAITS_PER_CHUNK = 400` ids each); 3D `3d-jersey-TTT`, `3d-pant-TTT`, `3d-sock-TTT` by team; other `rendering/<kind>` -> `3d-<kind>`; `music`, `loadloops`, `audio-<dir>`; otherwise the art kind folder (teamlogos, ...).
 - **Options:** `--option NAME=DIR` (NAME lower-case letters/digits) packs optional content such as the 2026-27 jerseys (`jerseys2627`) as `option-NAME.json` + chunks that replace the regular chunk they overlap (`"replaces"`); launchers that know no options read `index.json` only (`write_option`).
-- **CLI:** `python tools/content/art_pack.py --game <game> --out out/art [--option jerseys2627=<dir>]`. Test: `tools/content/test_art_pack.py`. CI `py_compile`. Current.
+- **CLI:** `python tools/content/art_pack.py --game <game> --out out/art [--option jerseys2627=<dir>]`. CI runs `tools/content/test_art_pack.py` and compiles both packer and generator.
 
 ### tools/content/xpr2.py
 - `Texture` class: the Xbox 360 `XPR2` packed resource inside each `fe/ion/artassets/*.big` (RefPack inside BIGF) to/from plain pixels. Layout: `"XPR2"`, u32 header size, u32 data size, u32 resource count, per resource `"TX2D"` + offset/size/name offset; 52-byte D3D header ending with the 24-byte fetch constant; data tiled and byte-swapped. Supports one 2D texture, no mips, formats `FMT_8888=6`, `FMT_DXT1=18`, `FMT_DXT23=19`, `FMT_DXT45=20`. A new texture keeps the template's header; only pixels change. Library for `art_x360.py`, `rx2.py`. CI `py_compile`.
@@ -333,7 +335,7 @@ How to run: Python unittest ones from `tools/` (`python -m unittest test_bench_p
 | `test_probe_ticks.py` | `probe_ticks` marks, skip, weighted mean | CI |
 | `test_rig_report.py` | `rig_report` verdicts, synth NOT STARTED | CI |
 | `test_spectate_texts.py` | `spectate_texts` skips unencodable text; version refusal text (stand-in `FakeLoc`) | CI |
-| `test_art_pack.py` | `art_pack` chunk names, per-team texture split with `.gz`, option replaces team chunk (made-up game folder) | local |
+| `test_art_pack.py` | Chunk names, per-team textures, gzip, options, automatic commentary and release failures on a synthetic game folder | CI |
 | `test_ui_patch_community.py --game <game>` | all `ui_patch` patches run on the real game files; matchmaking checks; prints PASS | game files |
 | `test_branding_assets.py --game-root <dir> --cache-root <dir>` | read-only checks of generated branding overlays after launching the game once (cache root, not `cache/guest`) | game launched once |
 | `test_ranked_team_select.py` | generated name binding in the ranked team select; executes its Apt instructions with fixture users (`User`, `FakeField`, `GlowFilter`, `Group` stubs); uses `test_branding_assets.entries` | game launched once |

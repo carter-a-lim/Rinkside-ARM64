@@ -25,7 +25,7 @@ use tokio::sync::Notify;
 const WATCHERS_POLL: u64 = 5; // seconds between spectatable list polls
 const WATCHERS_TTL: f64 = 20.0; // a list this old is dropped (Blaze went quiet)
 const MAX_LIST: u64 = 16 << 20; // the most of a spectatable answer read
-pub const SPECTATE_TTL: f64 = 60.0;
+pub const SPECTATE_TTL: f64 = 180.0; // a game started for it is signed in by then
 const CLIENT_TTL: f64 = 15.0;
 pub const SPECTATE_HOLD: u64 = 25;
 const SPECTATE_MAX_HELD: usize = 400;

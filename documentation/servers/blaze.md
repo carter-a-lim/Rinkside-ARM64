@@ -174,7 +174,8 @@ name. Keys not in the file keep the defaults below.
 | `EnforceGameManagerRoles` | false | Also refuse a member's GameManager call that `BlazePolicy` keeps for the host or admins (else only log `gm-auth ... action=logged`). A caller outside the game (`not-member`) is always refused, and one that never signed in gets `ERR_AUTHENTICATION_REQUIRED`, whatever this says. |
 | `RefuseInGameJoins` | false | Refuse `joinGame` into an `IN_GAME` game (always logs `ingame-join ... outcome=`). |
 | `RollBackFailedJoins` | true | A failed join takes the player out again (`GameJoin`). |
-| `NewsTitle`, `NewsText`, `HutNewsText` | "RinkSide", welcome text, HUT text | News panel. Empty `NewsText` = none. |
+| `NewsTitle`, `NewsText`, `HutNewsText` | "RinkSide", welcome text, HUT text | The loading screen's What's New page. Empty `NewsText` = none. |
+| `PatchNotesUrl` | GitHub's latest release of rinkside15/Rinkside | Rust server only: the release whose notes go under `NewsText` (see `NewsComponent`). Empty = none. |
 | `HutSandboxCredits` | 0 (9,999,999 before 2026-11-27) | > 0: HUT sandbox, every club always has this many credits (Online Seasons still count; their coin rewards are moot). 0 = the real economy. A slot's `zamboni-config.yml` that names the key keeps its value. |
 | `HutMinimumCredits` | 0 | Floor of credits (0 = off). |
 | `HutStartingCredits` | 1000 (ZamboniUltimateTeam's, from 2026-12-21; 0 from 2026-11-28; 20000 before) | A new club's credits (a player's first club only). `HutWinCredits` / `HutDrawCredits` / `HutLossCredits` are unused since 2026-11-28 (kept so old ymls load): a game pays its Game Awards total (`hut-config.yml` `Awards`, [zamboni-hut.md](zamboni-hut.md)), an online one 1.5x that (`Values[1]` 150; the client shows and sends the online amount). |
@@ -284,6 +285,11 @@ controller was matched with one opponent after another. `RefuseSearchAfterSplit`
 once if it comes within 30 s (`GAMEMANAGER_ERR_MATCHMAKING_NO_JOINABLE_GAMES`: the game shows "No opponents found..." with
 Browse / Create Game Session / Cancel and stays there); the search after that is taken. `IsOpenFor` fills no lobby with a
 marked player in it. Tests: `tools/tests/test_versus_afk.ps1` (stand-in players), `tools/e2e/versus_afk_queue.ps1` (game copies).
+**HUT searches never fill an open game** (`matchmaking.rs` `open_for`, mode 6): a match whose opponent left, or a lobby
+opened for a friend, cannot take a searcher's team, and the searcher gets "An error has occurred transferring your Hockey
+Ultimate Team info to your opponent" (production, 2026-12-14 to 24: 37 of 37 failed, one idle host turning away every HUT
+search). Two HUT searches are paired with each other; a friend still gets in with `joinGame`. Test: the Blaze harness's
+"HUT searches".
 A search whose game cannot be made or joined (`SendToMatchMakingGame`, `JoinOpenGame` throwing) is told
 `SESSION_TERMINATED` (`SearchFailed`) unless its player got into the game; a rule named twice, unnamed or without a
 value is skipped when the game's attributes are built (`ToStringDictionary`).
@@ -717,7 +723,12 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
   `the players voted X out`, `vote to kick X failed: <why>`.
 - `NewsComponent` (OSDK dynamic messaging: one message from `NewsTitle`/`NewsText`; `HUT_*` modes get `HutNewsText` with a
   store link; the game numbers `DynamicMessageType` from `MARKETPLACE = 1`, one above the shared enum, so the plain
-  message sends `NONE` as 5: the shared value 4 is FEATURE to the game and drew an invisible link button), `TickerComponent` (`TickerMessages`), `SurveyComponent` (empty list), `LeagueComponent` (empty),
+  message sends `NONE` as 5: the shared value 4 is FEATURE to the game and drew an invisible link button). The Rust server
+  adds the newest release's patch notes under `NewsText` (`state/patch_notes.rs`): the bullet points of the GitHub
+  release's text, read at start and every 10 minutes, so publishing or editing a release is enough. The game takes 650
+  bytes and the page shows 12 lines: longer notes are cut to each point's first sentence, then `+ N more`. A release
+  without bullet points, or GitHub not answering at start, leaves `NewsText` alone. Check:
+  `python tools/e2e/patch_notes_check.py`. `TickerComponent` (`TickerMessages`), `SurveyComponent` (empty list), `LeagueComponent` (empty),
   `AssociationListsComponent` (empty), `CensusDataComponent` (no-ops), `SeasonalPlayComponent` (commands 6 and 9 answered
   empty so EASHL screens do not error), `OsdkTournamentsComponent` (2271; no tournament), `SportsCupsComponent` (2069; no
   cup).
@@ -817,9 +828,7 @@ online/blazeserver`. See [../build-and-sdk.md](../build-and-sdk.md).
 - Earlier C# versions left HUT off on an empty database because reset/migration queries ran before
   the HUT tables existed. `UltimateTeamHost.Start` now creates the tables first (retained in the
   PR #251 merge with master); the older findings in blaze-rust-port.md describe that earlier baseline.
-- The `ClubsGeneration` reset keeps `hut_credit_grants`, so a player who had the starting credits before a reset makes
-  the new club with 0 credits, though the comment on `ClubsGeneration` says every club starts on `HutStartingCredits`
-  (harness note, 2026-11-28; both servers behave so; decide which is meant).
+- The `ClubsGeneration` reset empties `hut_credit_grants` too (since generation 2), so every new club gets `HutStartingCredits`.
 - A bid with under 30 s left adds 30 s to the listing (`UpdateTradeAfterBid`), so a 1-2 s listing with a bid does not
   settle when its period ends.
 - `GameManager` and several components are `internal` with static state: one core server per process.

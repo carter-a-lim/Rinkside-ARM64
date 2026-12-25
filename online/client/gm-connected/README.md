@@ -3,6 +3,7 @@
 | Change | Start with |
 |---|---|
 | League simulation and season advancement | [gmc_fixes.cpp](gmc_fixes.cpp) |
+| Schedule periods longer than 2 weeks | [gmc_period.cpp](gmc_period.cpp) |
 | Request polling, reply field cache and advance timings | [gmc_perf.h](gmc_perf.h) and [generator sites](../../../tools/codegen/gmc32_sites.py) |
 | Draft team selection and missing team sources | [team_source_guards.cpp](team_source_guards.cpp) |
 | League member popup | [gmc_members.cpp](gmc_members.cpp) |

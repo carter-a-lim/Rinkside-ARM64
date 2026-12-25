@@ -1482,7 +1482,9 @@ public class CardHouseComponent : CardHouseComponentBase.Server
         if (!makeActive && squadId < 1)
         {
             var list = await HutManager.GetSquadList(userId);
-            if (list.Count == 0) throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
+            // Without its goalie (sold since) it would play with six skaters: no valid roster either.
+            if (list.Count == 0 || !await HutManager.HasFullLineup(userId, list[0].mSquadId))
+                throw new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_UNKNOWN);
             squadId = list[0].mSquadId;
         }
 

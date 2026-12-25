@@ -165,6 +165,7 @@ fn main() {
         console::start(&srv);
         tokio::spawn(state::presence::run(srv.clone()));
         tokio::spawn(state::telemetry::run(srv.clone()));
+        tokio::spawn(state::patch_notes::run(srv.clone()));
         state::events::start(&srv);
         tokio::spawn(state::drain::watch(srv.clone()));
         tokio::spawn(components::matchmaking::run(srv.clone()));

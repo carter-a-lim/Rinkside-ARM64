@@ -9,6 +9,7 @@ set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "")
 enable_language(OBJC OBJCXX)
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 target_include_directories(rexgpu-xenos-metal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared/gpu/macos")
+target_link_libraries(rexgpu-xenos-metal PRIVATE rexkernel)
 
 rexglue_project(nhllegacy_macos OUTPUT_DIR generated/default)
 if(REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
@@ -44,77 +45,15 @@ set(CMAKE_OBJCXX_STANDARD 23)
 set_source_files_properties(shared/app/macos/social.mm shared/app/macos/chat_account.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/macos/frame_pacing.cpp
-    shared/performance/perf_mode.cpp
     shared/app/macos/social.mm
     shared/app/macos/chat_account.mm
-    online/client/social/chat.cpp
-    online/client/social/chat_filter.cpp
-    online/client/social/chat_hooks.cpp
-    online/client/social/friends_invites.cpp
-    online/client/social/local_guests.cpp
-    shared/app/language.cpp
-    shared/input/pad_tuning.cpp
-    shared/diagnostics/dev_bench_seed.cpp
-    online/client/diagnostics/probe_digest.cpp
-    shared/profile/profile.cpp
-    online/client/profile/sign_in.cpp
-    online/client/match/roster_sync.cpp
-    online/client/match/tuner_check.cpp
-    shared/rosters/guest_roster.cpp
     shared/app/macos/match.cpp
-    online/client/match/match_rules.cpp
-    online/client/match/waiting_players.cpp
-    online/client/netplay/input_queue_room.cpp
-    online/client/netplay/det_clock.cpp
-    online/client/netplay/sim_rng.cpp
-    online/client/netplay/sim_camera_gate.cpp
-    online/client/netplay/story_barrier.cpp
-    online/client/netplay/sync_vote.cpp
-    online/client/netplay/versus_repeat.cpp
-    online/client/netplay/versus_pace.cpp
-    online/client/netplay/versus_phase.cpp
-    online/client/gm-connected/league_transport.cpp
-    online/client/network/online.cpp
-    online/client/network/direct_path.cpp
-    online/client/network/datagrams.cpp
-    online/client/network/tunnel_reuse.cpp
-    online/client/network/live_imports.cpp
-    online/client/network/xnet.cpp
-    online/client/netplay/netplay.cpp
-    online/client/netplay/netplay_hooks.cpp
-    shared/frontend/service_guard.cpp
-    shared/frontend/branding_assets.cpp
-    shared/frontend/ice_partners.cpp
-    online/client/gm-connected/gmc_ice.cpp
-    shared/frontend/apt_trace.cpp
-    online/client/lobby/lobby_positions.cpp
-    online/client/match/team_play_lines.cpp
-    online/client/match/three_on_three.cpp
-    shared/gameplay/overtime.cpp
-    shared/diagnostics/camera_probe.cpp
-    shared/gameplay/shootout_camera.cpp
-    shared/gameplay/pro_unlocks.cpp
-    shared/gameplay/goalie_interference.cpp
-    "${goalie_source}"
-    "${replay_source}"
-    shared/gameplay/hybrid_icing.cpp
-    offline/franchise/list_guard.cpp
-    offline/mods/mods.cpp
-    offline/rosters/roster_upgrade.cpp
-    offline/rosters/player_type_guard.cpp
-    offline/franchise/career_init_guard.cpp
-    offline/franchise/bagm32.cpp
-    online/client/gm-connected/gmc32.cpp
-    shared/app/macos/league.cpp)
-set_source_files_properties(shared/gameplay/hybrid_icing.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-# The Mac target does not build the offline PWHL expansion. The shared
-# strength hooks must call the original penalty routines on this target.
-set_source_files_properties(shared/gameplay/overtime.cpp PROPERTIES COMPILE_DEFINITIONS
-    "pwhl_sub_83322870=__imp__sub_83322870;pwhl_sub_83324440=__imp__sub_83324440")
+    shared/app/macos/league.cpp
+    "${goalie_source}" "${replay_source}")
+include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
 rexglue_setup_target(nhllegacy)
 target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash")
-target_compile_definitions(nhllegacy PRIVATE NHL_OFFLINE_ONLY)
-target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-shared fmt::fmt rexxenos
+target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-shared fmt::fmt rexxenos rexgpu-xenos-metal
     "-framework AppKit" "-framework CoreGraphics" "-framework CoreFoundation")
 set_source_files_properties(online/client/social/friends_invites.cpp online/client/social/local_guests.cpp online/client/network/xnet.cpp online/client/network/datagrams.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${REXSDK_DIR}/src")

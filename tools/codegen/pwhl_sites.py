@@ -90,14 +90,23 @@ RULES = [
            "if (nhl::pwhl::TakeRuleMessage(ctx.r3.u32, ctx.r31.u32)) goto pwhl_skip_dispatch;",
            "the reserved setting ids 0x5060..0x5067 set the PWHL rule mask"),
     before(0x826F23B8, "bl 0x826eae78", "pwhl_skip_dispatch:", "after the settings dispatch"),
+    after(0x829BCC40, "bl 0x829b3d70", "if (nhl::pwhl::HideJailbreakScorebug(base)) ctx.r3.u64 = 1;",
+          "hide the scorebug during the Jailbreak camera"),
     # Jailbreak (bit 1): a shorthanded goal ends one of the scoring side's running minors. sub_8331AB60(team, flag)
     # is the game's power-play-goal handler (r22 = the scoring team).
+    before(0x8331AB60, "mflr r12",
+           "const uint32_t scorer = ctx.lr == 0x8340963C ? ctx.r24.u32 : 0;\nbool jailbreak = false;",
+           "the goal handler still holds the type 34 event's scorer in r24"),
     replace(0x8331ABC0, "beq cr6,0x8331ab9c",
             "if (ctx.cr6.eq && !nhl::pwhl::JailbreakGoal(base, ctx.r22.u32)) goto loc_8331AB9C;",
             "Jailbreak: a shorthanded goal goes on"),
     after(0x8331ABFC, "subfic r26,r22,1",
-          "if (nhl::pwhl::JailbreakGoal(base, ctx.r22.u32)) {\n  ctx.r26.u64 = ctx.r22.u32;\n  nhl::pwhl::JailbreakLog(ctx.r22.u32);\n}",
+          "jailbreak = nhl::pwhl::JailbreakGoal(base, ctx.r22.u32);\nif (jailbreak) ctx.r26.u64 = ctx.r22.u32;",
           "Jailbreak: the penalty ended is the scoring (shorthanded) side's"),
+    after(0x8331AF50, "stb r30,148(r31)",
+          "if (jailbreak) nhl::pwhl::JailbreakRelease(ctx.r26.u32, ctx.r28.u32, scorer ? REX_LOAD_U8(scorer + 57) : 0xff);",
+          "the skater rejoined the ice and the minor is cleared"),
+    before(0x834096A0, "mflr r12", "nhl::pwhl::EndJailbreak();", "face-off ends the celebration, including skips"),
     # High-sticking the puck (bit 4): the type 1 high-puck decision is cleared in ordinary play.
     before(0x83480A28, "bl 0x83475408", "nhl::pwhl::HighPuck(ctx, base);", "high-sticking the puck"),
     # No Escape (bit 2): the penalized side keeps its skaters to the next face-off.

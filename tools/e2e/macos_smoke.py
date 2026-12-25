@@ -19,7 +19,7 @@ def smoke(app, game):
     work = Path(tempfile.mkdtemp(prefix='metal-smoke-', dir=ROOT / 'out'))
     print(f'Captures, profile and log in {work}', flush=True)
     env = dict(os.environ, RINKSIDE_PROFILE=str(work), RINKSIDE_GAME=str(game),
-               NHL_VPAD_STDIN='1', SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS='1',
+               NHL_VPAD_STDIN='1', NHL_TEST_SPECTATE_UI='1', SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS='1',
                REX_SCREENSHOT='360,540,720,900,1080,1260,1440')
     log = work / 'client.log'
     with log.open('wb') as stream, subprocess.Popen(
@@ -52,7 +52,8 @@ def smoke(app, game):
                 client.wait()
 
     report = log.read_text(errors='replace')
-    markers = ['rexgpu-xenos-metal', '[macOS] Mounted', '[language] remembered', 'IssueSwap #']
+    markers = ['rexgpu-xenos-metal', '[macOS] Mounted', '[macOS] Spectator state verified',
+               '[language] remembered', 'IssueSwap #']
     if (game / '_mods/db/teams32.txt').exists():
         markers.append('[gmc32] the roster has 32 NHL teams')
     for marker in markers:

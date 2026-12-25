@@ -169,11 +169,170 @@ Bytes WithLobbyForm(const Bytes &original, bool create) {
   return FinishScript(file,at,a);
 }
 
+// Matches in progress in a room (r3 the timeline, documentation/online/spectate-ui.md):
+//   R.rsLiveGame = function () { the selected member's game when it is being played, else undefined };
+//   R.rsWatch = function () { trace("RSgrid:watch " + R.getSelectedUser().gameid); R.JoinSessionInProgressTimeOut(); };
+//   R.onJoinSelected asks Drop In or Spectate for such a game; Drop In is the stock join (R.onJoinAccepted).
+// The member menu (popup/actionpopup.big, run by gEaso.gAPU) gets "Spectate Game Session" by Join Game
+// Session: its loaded movie is changed before gAPU fills it, and gAPU is put back when the room goes.
+void AddRoomWatching(Script &a) {
+  auto selected = [&] { a.Int(0).Reg(2).Mem("rsRooms").S("getSelectedUser").Op({K::kCallMethod}); };
+  auto free = [&] { a.Int(0).Reg(2).Mem("rsRooms").CallPop("JoinSessionInProgressTimeOut"); };
+
+  a.Reg(3).S("rsLiveGame");
+  const auto live = a.Begin({}, 5);
+  {
+    const auto none = a.Label();
+    selected();
+    a.Set(3);
+    a.Reg(3).Op({K::kNot});
+    a.Branch(K::kIf, none);
+    a.Reg(3).Mem("gameid").Int(0).Op({K::kGreater, K::kNot});
+    a.Branch(K::kIf, none);
+    a.Reg(3).Mem("gameid").Int(1).Int(0).Var("osdk").Mem("api").Mem("Adaptor").S("GetLobbyRoom").Op({K::kCallMethod});
+    a.S("GetLobbyGame").Op({K::kCallMethod}).Int(0).Op({K::kGetMember}).Set(4);
+    a.Reg(4).Op({K::kNot});
+    a.Branch(K::kIf, none);
+    a.Reg(4).Mem("RSLIVE").S("1").Op({K::kEquals, K::kNot});
+    a.Branch(K::kIf, none);
+    a.Reg(4).Op({K::kReturn});
+    a.Bind(none);
+    a.Op({K::kUndefined, K::kReturn});
+  }
+  a.End(live);
+  a.Op({K::kSetMember});
+
+  a.Reg(3).S("rsWatch");
+  const auto watch = a.Begin({}, 3);
+  a.S("RSgrid:watch ");
+  selected();
+  a.Mem("gameid").Op({K::kAdd, 0x26});
+  free();
+  a.End(watch);
+  a.Op({K::kSetMember});
+
+  a.Reg(3).S("rsDropIn");
+  const auto drop = a.Begin({}, 3);
+  a.Reg(2).Mem("rsRooms").Mem("rsJoinName").Int(1).Reg(2).Mem("rsRooms").CallPop("onJoinAccepted");
+  a.End(drop);
+  a.Op({K::kSetMember});
+
+  a.Reg(3).S("rsFree");
+  const auto cancel = a.Begin({}, 3);
+  free();
+  a.End(cancel);
+  a.Op({K::kSetMember});
+
+  a.Reg(3).S("rsJoinSelected0").Reg(3).Mem("onJoinSelected").Op({K::kSetMember});
+  a.Reg(3).S("onJoinSelected");
+  const auto join = a.Begin({"name"}, 7);
+  {
+    const auto stock = a.Label(), out = a.Label();
+    a.Int(0).Reg(2).Mem("rsRooms").S("rsLiveGame").Op({K::kCallMethod}).Set(4);
+    a.Reg(4).Op({K::kNot});
+    a.Branch(K::kIf, stock);
+    a.Reg(2).Mem("rsRooms").S("m_bJoinSessionInProgress").Op({K::kTrue, K::kSetMember});
+    a.Reg(2).Mem("rsRooms").S("rsJoinName").Reg(3).Op({K::kSetMember});
+    auto room = [&](const char *name) { return [&a, name] { a.Reg(2).Mem("rsRooms").Mem(name); }; };
+    AskToWatch(a, 5, [&](const char *name) { a.Reg(4).Mem(name); }, room("rsDropIn"), room("rsWatch"), room("rsFree"));
+    a.Branch(K::kJump, out);
+    a.Bind(stock);
+    a.Reg(3).Int(1).Reg(2).Mem("rsRooms").CallPop("rsJoinSelected0");
+    a.Bind(out);
+  }
+  a.End(join);
+  a.Op({K::kSetMember});
+
+  // gAPU.onLoad(popup), wrapped while the room is up.
+  const auto had = a.Label();
+  a.Reg(2).Mem("gEaso").Mem("gAPU").Mem("rsOnLoad0").Op({K::kUndefined, K::kEquals, K::kNot});
+  a.Branch(K::kIf, had);
+  a.Reg(2).Mem("gEaso").Mem("gAPU").S("rsOnLoad0").Reg(2).Mem("gEaso").Mem("gAPU").Mem("onLoad").Op({K::kSetMember});
+  a.Bind(had);
+  a.Reg(2).Mem("gEaso").Mem("gAPU").S("onLoad");
+  const auto load = a.Begin({"popup"}, 4);
+  {
+    a.Reg(2).S("rsMember").Reg(3).Op({K::kSetMember});
+    a.Reg(3).S("rsSetActions0").Reg(3).Mem("setActions").Op({K::kSetMember});
+    a.Reg(3).S("setActions");
+    const auto actions = a.Begin({"actions"}, 9);
+    {
+      const auto stock = a.Label(), loop = a.Label(), other = a.Label(), after = a.Label(), next = a.Label(), end = a.Label();
+      auto put = [&](auto item) { item(); a.Int(1).Reg(4).CallPop("push"); };
+      auto ours = [&] {
+        a.S("ID").S("RS_WATCH_SESSION").S("label").S("RS_WATCH_SESSION");  // the row's own code looks the text up
+        a.S("enabled").Op({K::kTrue}).Int(3).Op({K::kInitObject});
+      };
+      a.Reg(3).Set(4);
+      a.Reg(2).Mem("rsRooms").Op({K::kNot});
+      a.Branch(K::kIf, stock);
+      a.Int(0).Reg(2).Mem("rsRooms").S("rsLiveGame").Op({K::kCallMethod, K::kNot});
+      a.Branch(K::kIf, stock);
+      a.Int(0).S("Array").Op({K::kNewObject}).Set(4);
+      a.Int(0).Set(5);
+      a.Op({K::kFalse}).Set(7);
+      a.Bind(loop);
+      a.Reg(5).Reg(3).Mem("length").Op({K::kLess, K::kNot});
+      a.Branch(K::kIf, end);
+      a.Reg(3).Reg(5).Op({K::kGetMember}).Set(6);
+      a.Reg(6).Mem("ID").S("OSDK_JOIN_SESSION").Op({K::kEquals, K::kNot});
+      a.Branch(K::kIf, other);
+      a.Op({K::kTrue}).Set(7);
+      a.Reg(6).Mem("enabled");
+      a.Branch(K::kIf, after);
+      put(ours);  // Join can't be chosen (a full match): ours is the row to start on
+      put([&] { a.Reg(6); });
+      a.Branch(K::kJump, next);
+      a.Bind(after);
+      put([&] { a.Reg(6); });
+      put(ours);
+      a.Branch(K::kJump, next);
+      a.Bind(other);
+      put([&] { a.Reg(6); });
+      a.Bind(next);
+      a.Reg(5).Op({K::kIncrement}).Set(5);
+      a.Branch(K::kJump, loop);
+      a.Bind(end);
+      a.Reg(7);
+      a.Branch(K::kIf, stock);
+      put(ours);
+      a.Bind(stock);
+      a.Reg(4).Int(1).Reg(2).Mem("rsMember").CallPop("rsSetActions0");
+    }
+    a.End(actions);
+    a.Op({K::kSetMember});
+
+    a.Reg(3).S("custom_LocalEventHandler");
+    const auto key = a.Begin({"keyCode", "controllerID"}, 6);
+    {
+      const auto no = a.Label();
+      a.Reg(3).Reg(2).Mem("INPUTCODE").Mem("ADVANCE").Op({K::kEquals, K::kNot});
+      a.Branch(K::kIf, no);
+      a.Reg(2).Mem("rsMember").Set(5);
+      a.Reg(5).Mem("m_rowData").Int(0).Reg(5).Mem("m_rows").S("getSelectedIndex").Op({K::kCallMethod, K::kGetMember});
+      a.Mem("ID").S("RS_WATCH_SESSION").Op({K::kEquals, K::kNot});
+      a.Branch(K::kIf, no);
+      a.Reg(2).Mem("GameServices").Mem("eSoundEvent").Mem("PRIMARY_SELECT").Int(1).Reg(2).CallPop("playSound");
+      a.Int(0).Reg(2).Mem("gEaso").Mem("gAPU").CallPop("close");
+      a.Int(0).Reg(2).Mem("rsRooms").CallPop("rsWatch");
+      a.Op({K::kTrue, K::kReturn});
+      a.Bind(no);
+      a.Op({K::kFalse, K::kReturn});
+    }
+    a.End(key);
+    a.Op({K::kSetMember});
+    a.Reg(3).Int(1).Reg(1).CallPop("rsOnLoad0");
+  }
+  a.End(load);
+  a.Op({K::kSetMember});
+}
+
 // Publish only metadata for distinct games in the room subscription.
 Bytes WithSessionGrid(const Bytes &original) {
   AptFile file(original);
   Require(file, {"custom_LocalEventHandler","custom_SetUserRowAtributes","m_arrUsers","GetLobbyGame","onJoinSelected",
-                 "getSelectedUser","custom_PostOnExitScreen","m_iSelectedUser"}, "lobby room");
+                 "getSelectedUser","custom_PostOnExitScreen","m_iSelectedUser",
+                 "onJoinAccepted","JoinSessionInProgressTimeOut"}, "lobby room");
   const size_t at = file.Aligned();
   Script a(file, at);
   RunOnce(a, true, 4, [&] {
@@ -205,6 +364,7 @@ Bytes WithSessionGrid(const Bytes &original) {
     a.Reg(3).S("custom_PostOnExitScreen");
     const auto exit = a.Begin({},3);
     stop();
+    a.Reg(2).Mem("gEaso").Mem("gAPU").S("onLoad").Reg(2).Mem("gEaso").Mem("gAPU").Mem("rsOnLoad0").Op({K::kSetMember});
     a.Reg(2).S("rsRooms").Op({K::kUndefined,K::kSetMember});
     a.S("RSgrid:close").Op({0x26});
     a.End(exit);
@@ -366,6 +526,7 @@ Bytes WithSessionGrid(const Bytes &original) {
     a.Reg(3).Mem("m_arrUsers").Reg(3).Mem("m_iSelectedUser").Op({K::kGetMember,K::kReturn});
     a.End(user);
     a.Op({K::kSetMember});
+    AddRoomWatching(a);
   });
   return FinishScript(file,at,a);
 }

@@ -10,10 +10,18 @@
 //       raw RGB frames on stdout. bare: the art alone; scorer / lobby: laid out as on that card.
 //   previews badges <width> <height> <second>
 //       one raw RGB frame: the level badges' sheet (level_badge::DrawSheet)
+//   previews progress <rank|level> <state> <width> <height> <moment>...
+//       for each moment a JSON line (vertices; outside: how far its lettering and pictures go past the screen, in pixels; changed: the part
+//       of the screen it changes, 0..1; low: how far down it goes, 0..1; t: seconds) and a raw RGB frame, over a stand-in for
+//       the post-game menus. rank: a TestRankedResult line (nhl_rank_card.h). level: "level,level_xp,level_next,xp,game,win,
+//       grade,stats[,walkover|waiting|gave_up|no_start]", as NHL_LEVEL_CARD_TEST_LINE. A moment is seconds after the
+//       card came up; "u0.3" after the level went up, "d0.3" after all has come to rest, "c0.3" after the game moved on,
+//       "e0.3" before the rank card's end.
 //   previews goal <id> <scale> <second> <goals this game> <level> <gamertag> <tag colour hex[,glow hex], or -> <career line known: 0|1>
 //       one raw RGB frame, 530 x 150 times the scale: the whole scorer card (nhl_scorer_card.cpp) over ice
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +31,11 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include <imgui.h>
 
 #include "online/client/lobby/lobby_pictures.h"
@@ -31,7 +44,10 @@
 #include "online/client/ui/nhl_card_art.h"
 #include "online/client/ui/nhl_card_sheet.h"
 #include "online/client/ui/nhl_level_badge.h"
+#include "online/client/ui/nhl_level_card.h"
 #include "online/client/ui/nhl_lobby_pictures.h"
+#include "online/client/ui/nhl_rank_card.h"
+#include "online/client/ui/nhl_rating_card.h"
 #include "online/client/ui/nhl_scorer_backgrounds.h"
 #include "online/client/ui/nhl_scorer_card.h"
 #include "shared/renderer/core/rinkside_style.h"
@@ -49,6 +65,10 @@ void Forget(std::string_view) {}
 std::optional<Style> g_style;
 std::optional<Style> ForGamertag(std::string_view) { return g_style; }
 }  // namespace nhl::name_tags
+namespace nhl::level_card {
+std::optional<Card> Current() { return std::nullopt; }
+double Now() { return 0; }
+}  // namespace nhl::level_card
 namespace nhl::lobby_pictures {
 std::shared_ptr<const Picture> PictureForName(const std::string&) { return nullptr; }
 }  // namespace nhl::lobby_pictures
@@ -105,12 +125,12 @@ void LoadPiracy() {
   if (f) std::fclose(f);
 }
 
-constexpr int kSuper = 3;  // samples a pixel, each way
+int g_super = 3;  // samples a pixel, each way
 
 struct Raster {
   int w, h;  // in samples
   std::vector<float> rgb;
-  Raster(int pw, int ph) : w(pw * kSuper), h(ph * kSuper), rgb(size_t(w) * h * 3, 0.0f) {}
+  Raster(int pw, int ph) : w(pw * g_super), h(ph * g_super), rgb(size_t(w) * h * 3, 0.0f) {}
 
   static void Sample(const uint8_t* px, int tw, int th, float u, float v, float out[4]) {
     const float x = std::clamp(u * tw - 0.5f, 0.0f, float(tw - 1)), y = std::clamp(v * th - 0.5f, 0.0f, float(th - 1));
@@ -124,7 +144,7 @@ struct Raster {
 
   void Triangle(const ImDrawVert& a, const ImDrawVert& b, const ImDrawVert& c, const ImVec4& clip, const uint8_t* tex, int tw,
                 int th) {
-    const float k = float(kSuper);
+    const float k = float(g_super);
     const float ax = a.pos.x * k, ay = a.pos.y * k, bx = b.pos.x * k, by = b.pos.y * k, cx = c.pos.x * k, cy = c.pos.y * k;
     const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (std::fabs(area) < 1e-6f) return;
@@ -142,8 +162,17 @@ struct Raster {
     const bool flat = a.uv.x == b.uv.x && a.uv.y == b.uv.y && a.uv.x == c.uv.x && a.uv.y == c.uv.y;
     float one[4];
     if (flat) Sample(tex, tw, th, a.uv.x, a.uv.y, one);
-    for (int y = y0; y < y1; ++y)
-      for (int x = x0; x < x1; ++x) {
+    if (ca[3] + cb[3] + cc[3] <= 0) return;
+    for (int y = y0; y < y1; ++y) {
+      // Only the part of the row between the edges (a sample to spare): most triangles are thin or lean.
+      double from = x0, to = x1;
+      const auto side = [&](double px0, double py0, double px1, double py1) {
+        const double a_ = (py0 - py1) * sign, b_ = ((px1 - px0) * (y + 0.5 - py0) + px0 * (py1 - py0)) * sign;  // a_ x + b_ >= 0 inside
+        if (a_ > 1e-9) from = std::max(from, -b_ / a_ - 1.5);
+        else if (a_ < -1e-9) to = std::min(to, -b_ / a_ + 1.5);
+      };
+      side(ax, ay, bx, by), side(bx, by, cx, cy), side(cx, cy, ax, ay);
+      for (int x = int(from), end = int(std::ceil(to)); x < end; ++x) {
         // In doubles, each edge on its own, so two triangles agree about the pixels along the edge they share.
         const double px = x + 0.5, py = y + 0.5;
         const double ea = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * sign, eb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * sign;
@@ -157,18 +186,19 @@ struct Raster {
         float* p = &rgb[(size_t(y) * w + x) * 3];
         for (int i = 0; i < 3; ++i) p[i] += ((ca[i] * wa + cb[i] * wb + cc[i] * wc) * tx[i] - p[i]) * al;
       }
+    }
   }
 
   std::vector<uint8_t> Resolve() const {
-    const int pw = w / kSuper, ph = h / kSuper;
+    const int pw = w / g_super, ph = h / g_super;
     std::vector<uint8_t> out(size_t(pw) * ph * 3);
     for (int y = 0; y < ph; ++y)
       for (int x = 0; x < pw; ++x)
         for (int i = 0; i < 3; ++i) {
           float sum = 0;
-          for (int sy = 0; sy < kSuper; ++sy)
-            for (int sx = 0; sx < kSuper; ++sx) sum += rgb[(size_t(y * kSuper + sy) * w + x * kSuper + sx) * 3 + i];
-          out[(size_t(y) * pw + x) * 3 + i] = uint8_t(std::clamp(sum / (kSuper * kSuper) * 255.0f + 0.5f, 0.0f, 255.0f));
+          for (int sy = 0; sy < g_super; ++sy)
+            for (int sx = 0; sx < g_super; ++sx) sum += rgb[(size_t(y * g_super + sy) * w + x * g_super + sx) * 3 + i];
+          out[(size_t(y) * pw + x) * 3 + i] = uint8_t(std::clamp(sum / (g_super * g_super) * 255.0f + 0.5f, 0.0f, 255.0f));
         }
     return out;
   }
@@ -303,15 +333,143 @@ ImTextureID ArtOf(const char* tier, float diameter) {
 }
 }  // namespace nhl::ui::level_badge
 
+namespace nhl::ui {
+// The rank icons (the game keeps them in the UI atlas, at this size): CARD_BADGES/rank<n>.rgba, 192 x 192.
+void DrawRankIcon(ImDrawList* draw, int rank, ImVec2 center, float size, float alpha) {
+  static std::map<int, ImTextureID> made;
+  const auto [it, fresh] = made.try_emplace(rank, ImTextureID{});
+  if (fresh) {
+    const char* folder = std::getenv("CARD_BADGES");
+    FILE* f = folder ? std::fopen((std::string(folder) + "/rank" + std::to_string(rank) + ".rgba").c_str(), "rb") : nullptr;
+    std::vector<uint8_t> px(192 * 192 * 4);
+    if (f && std::fread(px.data(), 1, px.size(), f) == px.size()) {
+      g_art.push_back({192, 192, std::move(px)});
+      it->second = ImTextureID(kFirstArt + g_art.size() - 1);
+    } else {
+      std::fprintf(stderr, "no icon for rank %d\n", rank);
+    }
+    if (f) std::fclose(f);
+  }
+  if (it->second)
+    draw->AddImage(it->second, ImVec2(center.x - size / 2, center.y - size / 2), ImVec2(center.x + size / 2, center.y + size / 2), ImVec2(0, 0), ImVec2(1, 1),
+                   IM_COL32(255, 255, 255, int(std::clamp(alpha, 0.0f, 1.0f) * 255)));
+}
+}  // namespace nhl::ui
+
+namespace {
+// Something like the game's post-game menus: light ice, a dark header, panels and rows, so a card is judged over both.
+void Menus(ImDrawList* d, ImVec2 size) {
+  const float u = size.y / 1080;
+  d->AddRectFilledMultiColor(ImVec2(0, 0), size, 0xFF6A5136, 0xFF8C7354, 0xFFE8DDD0, 0xFFD6C6B4);
+  d->AddRectFilled(ImVec2(0, 70 * u), ImVec2(size.x, 170 * u), 0xE6201812);
+  d->AddRectFilled(ImVec2(size.x * 0.08f, 230 * u), ImVec2(size.x * 0.92f, 900 * u), 0xD02A2018);
+  for (int i = 0; i < 9; ++i) d->AddRectFilled(ImVec2(size.x * 0.10f, (260 + 70 * i) * u), ImVec2(size.x * 0.90f, (314 + 70 * i) * u), i % 2 ? 0x30FFFFFF : 0x50FFFFFF);
+}
+
+// The level card's line before a match that gave `gained` (as online/client/profile/level_card.cpp's own).
+nhl::name_tags::OtpLine LineBefore(nhl::name_tags::OtpLine l, int gained) {
+  const auto needs = [](int level) { return 400 + 20 * (level - 1); };
+  int into = (l.level >= 100 ? 0 : l.level_xp) - gained;
+  while (into < 0 && l.level > 1) into += needs(--l.level);
+  l.level_xp = std::max(into, 0), l.level_next = needs(l.level), l.xp -= gained;
+  return l;
+}
+
+int Progress(const std::string& what, const char* state, int w, int h, char** moments, int count) {
+  g_super = h > 1100 ? 1 : 2;
+  nhl::name_tags::RankedResult result;
+  nhl::level_card::Card card;
+  const bool rank = what == "rank";
+  if (rank) {
+    result = nhl::ui::TestRankedResult(state);
+  } else {
+    nhl::name_tags::OtpLine l;
+    int xp = 0;
+    std::sscanf(state, "%d,%d,%d,%d,%d,%d,%d,%d", &l.level, &l.level_xp, &l.level_next, &xp, &l.last_xp_game, &l.last_xp_win, &l.last_xp_grade, &l.last_xp_stats);
+    l.xp = xp, l.last_game = 1;
+    const auto flag = [&](const char* name) { return std::strstr(state, name) != nullptr; };
+    card.serial = 1, card.gamertag = "WWWWWWWWWWWWWWW", card.shown_at = 100;
+    if (!flag("walkover") && !flag("no_start")) card.gamertag = "vCanuckle";
+    card.before = LineBefore(l, l.last_xp_game + l.last_xp_win + l.last_xp_grade + l.last_xp_stats);
+    card.walkover = flag("walkover"), card.gave_up = flag("gave_up"), card.no_start_line = flag("no_start");
+    if (!flag("waiting") && !flag("gave_up")) card.after = l, card.counted_at = card.shown_at + 1.2;
+    else if (card.no_start_line) card.before.reset();
+  }
+  const ImVec2 size{float(w), float(h)};
+  const auto bare = Shot(w, h, nullptr, true, [&](ImDrawList* d) { Menus(d, size); });
+  for (int i = 0; i < count; ++i) {
+    const char kind = std::isalpha(static_cast<unsigned char>(moments[i][0])) ? moments[i][0] : 0;
+    double t = std::atof(moments[i] + (kind ? 1 : 0));
+    auto shown = card;
+    if (rank) {
+      if (kind == 'e') t = nhl::ui::RankCardSeconds(result) - t;
+    } else {
+      const auto rest = nhl::ui::LevelCardStateAt(card, 1e6);
+      if (kind == 'u') t += rest.level_up_at;
+      else if (kind == 'd') t += rest.done_at;
+      else if (kind == 'c') shown.closed_at = rest.done_at > 0 ? rest.done_at + 2 : card.shown_at + 4, t += shown.closed_at;
+      else t += card.shown_at;
+    }
+    int vertices = 0;
+    float outside = 0;
+    const auto paint = [&](ImDrawList* d) {
+      Menus(d, size);
+      const int first = d->VtxBuffer.Size;
+      if (rank) nhl::ui::DrawRankCard(d, result, float(t), size);
+      else nhl::ui::DrawLevelCardAt(d, shown, t, size);
+      vertices = d->VtxBuffer.Size - first;
+      outside = 0;
+      const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+      const auto past = [&](float x0, float y0, float x1, float y1) { outside = std::max({outside, -x0, -y0, x1 - size.x, y1 - size.y}); };
+      for (const ImDrawCmd& cmd : d->CmdBuffer) {
+        const bool picture = !cmd.TexRef._TexData;
+        for (unsigned n = 0; n + 5 < cmd.ElemCount; n += picture ? 6 : 3) {
+          const ImDrawVert* v[3];
+          for (unsigned k = 0; k < 3; ++k) v[k] = &d->VtxBuffer[int(cmd.VtxOffset + d->IdxBuffer[int(cmd.IdxOffset + n + k)])];
+          if (d->IdxBuffer[int(cmd.IdxOffset + n)] < first || (v[0]->col >> IM_COL32_A_SHIFT) < 40) continue;
+          // Sparks and light may leave the screen; a picture's clear margin, an eighth of it, too.
+          if (!picture && v[0]->uv.x == white.x && v[0]->uv.y == white.y) continue;
+          const float x0 = std::min({v[0]->pos.x, v[1]->pos.x, v[2]->pos.x}), x1 = std::max({v[0]->pos.x, v[1]->pos.x, v[2]->pos.x});
+          const float y0 = std::min({v[0]->pos.y, v[1]->pos.y, v[2]->pos.y}), y1 = std::max({v[0]->pos.y, v[1]->pos.y, v[2]->pos.y});
+          const float mx = picture ? (x1 - x0) / 8 : 0, my = picture ? (y1 - y0) / 8 : 0;
+          past(x0 + mx, y0 + my, x1 - mx, y1 - my);
+        }
+      }
+    };
+    Shot(w, h, nullptr, false, paint);  // the font's glyphs are made on first use
+    const auto px = Shot(w, h, nullptr, true, paint);
+    size_t changed = 0, last = 0;
+    for (int y = 0; y < h; ++y) {
+      int row = 0;
+      for (size_t k = size_t(y) * w * 3, end = k + size_t(w) * 3; k < end; k += 3)
+        row += std::abs(px[k] - bare[k]) + std::abs(px[k + 1] - bare[k + 1]) + std::abs(px[k + 2] - bare[k + 2]) > 24;
+      changed += size_t(row);
+      if (row > w / 40) last = size_t(y);  // not for a few sparks
+    }
+    std::printf("{\"t\": %.2f, \"vertices\": %d, \"outside\": %.1f, \"changed\": %.4f, \"low\": %.3f}\n", rank ? t : t - card.shown_at, vertices, outside,
+                double(changed) / (double(w) * h), changed ? double(last) / h : 0.0);
+    std::fwrite(px.data(), 1, px.size(), stdout);
+  }
+  return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  _setmode(_fileno(stdout), _O_BINARY);  // raw pictures
+#endif
   LoadPiracy();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   if (const char* font = std::getenv("CARD_FONT")) io.Fonts->AddFontFromFileTTF(font, 40);
-  if (const char* font = std::getenv("CARD_DISPLAY_FONT")) rinkside::GetFonts().display = io.Fonts->AddFontFromFileTTF(font, 44);
+  if (const char* font = std::getenv("CARD_DISPLAY_FONT")) {
+    rinkside::GetFonts().display = io.Fonts->AddFontFromFileTTF(font, 44);
+    rinkside::GetFonts().display_large = io.Fonts->AddFontFromFileTTF(font, 88);
+  }
   rinkside::GetFonts().bold = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
+  if (argc >= 7 && !std::strcmp(argv[1], "progress")) return Progress(argv[2], argv[3], std::atoi(argv[4]), std::atoi(argv[5]), argv + 6, argc - 6);
   size_t count = 0;
   const bg::Background* all = bg::All(&count);
   if (argc >= 2 && !std::strcmp(argv[1], "list")) {

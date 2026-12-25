@@ -37,8 +37,6 @@ std::vector<nhl::c1::HumanEntry> HumanEntries(uint8_t* base);
 // Also at a later faceoff's restore, for an earlier joiner's entry replayed during the catch-up.
 // Returns the game indices handed over.
 std::vector<uint8_t> RepeatHandOvers(PPCContext& ctx, uint8_t* base, const std::vector<nhl::c1::HumanEntry>& humans);
-// Every human's controller with the input settings a match starts with (midjoin.cpp). Sim thread.
-void InputSettings(uint8_t* base);
 
 // The joiner's copy, once the relay made it a player: the observer role lets its input driver
 // and comm receive run (observer.cpp), and its own flag tests are a player's.
@@ -52,11 +50,14 @@ void Dropping(bool on);
 // The joiner's copy, just after the hand-over, still has a timed EASHL screen up (an intermission's
 // Coach Feedback, left open while it spectated): its pad gets A taps until it closes (input_block.cpp).
 bool CloseLeftoverScreen();
+// An intermission or pause screen covers this copy.
+bool ScreenUp();
 // Every line the game's menu scripts trace: which screen is up.
 void OnAptTrace(std::string_view text);
 // The menus take a join: no change of theirs (into a match, out of one) is under way, and the last one is
 // a moment ago. Any thread.
 bool MenusReady();
+bool MenusUp();  // the menus came up once since the game started
 // A match in progress sends this copy to its loading screen (RSGO), but not before the side select screen has
 // checked rosters and tuners. Sent while it did, the screen said "The game timed out before you were ready", left
 // the match, and opened the loading page all the same with an empty box over it (runs h2, m1 2026-12-21).
@@ -123,7 +124,8 @@ bool WantsSeat();
 // A website Watch: only watching (BACK opens the chooser).
 void WatchOnly();
 std::string SeatText(int index);  // 11 -> "H:RW"
-void ResetSeats();
+void ResetSeats();     // the spectator role starts: nothing of the last match's choice stays
+void ForgetHumans();   // nor of its teams (TeamHumans, SeatNames), until this copy has loaded the match
 
 // The gamertags over the humans, once somebody joined (midjoin_tags.cpp). Render thread.
 void RefreshTags(PPCContext& ctx, uint8_t* base);

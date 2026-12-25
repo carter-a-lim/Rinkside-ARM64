@@ -46,9 +46,13 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/netplay/team_rate.h"
 #include "online/client/profile/account.h"
 #include "online/client/diagnostics/probe.h"
 #include "online/client/netplay/netplay.h"
+#ifdef __APPLE__
+#include "shared/app/macos/netplay.h"
+#endif
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/spectating/midjoin.h"
 
@@ -316,6 +320,10 @@ extern "C" REX_FUNC(sub_83438728) {
   if (vtable == kAiModule0 && nhl::netplay::Active()) {
     __imp__sub_83438728(ctx, base);
     nhl::netplay::BeginSimulationTick(base, ReadPlayState(base).live());
+#ifdef __APPLE__
+    static const bool digest = std::getenv("NHL_NETPLAY_DIGEST") != nullptr;
+    if (digest) nhl::probe::Digest(base, nhl::dev::BenchATicks(), nhl::netplay::swaps.load(), 0, ReadPlayState(base).live());
+#endif
     return;
   }
   if (!g_on) return __imp__sub_83438728(ctx, base);
@@ -568,10 +576,17 @@ extern "C" REX_FUNC(sub_82583288) {
     const char* v = std::getenv("NHL_PROBE_PKT_TRACE");
     return v && *v && *v != '0';
   }();
-  if (!trace) return __imp__sub_82583288(ctx, base);
-  const uint32_t dist = ctx.r3.u32, kinds = ctx.r4.u32, bufs = ctx.r5.u32, lens = ctx.r6.u32;
+  const uint32_t dist = ctx.r3.u32;
+  const nhl::team_rate::Round round = nhl::team_rate::BeforeRound(base, dist);
+  if (!trace) {
+    __imp__sub_82583288(ctx, base);
+    if (int32_t(ctx.r3.u32) > 0) nhl::team_rate::AfterRound(base, dist, round);
+    return;
+  }
+  const uint32_t kinds = ctx.r4.u32, bufs = ctx.r5.u32, lens = ctx.r6.u32;
   __imp__sub_82583288(ctx, base);
   if (int32_t(ctx.r3.u32) <= 0) return;
+  nhl::team_rate::AfterRound(base, dist, round);
   static uint32_t packets = 0;
   ++packets;
   const uint32_t count = std::min<uint32_t>(REX_LOAD_U32(dist + 0x5DC), 12);

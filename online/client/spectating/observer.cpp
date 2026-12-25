@@ -8,6 +8,7 @@
 // local side, +0xA8 setup state, +0xAC inner state, +0xB0 inner-state-0 start time).
 
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include "online/client/spectating/c1.h"
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/observer.h"
+#include "online/client/spectating/team_records.h"
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/spectating/observer_modes.h"  // G2
 #include "online/client/diagnostics/probe.h"
@@ -114,6 +116,7 @@ std::vector<uint32_t> g_player_setups;  // non-guest setups, by game index
 bool g_magnum_ran = false;
 std::atomic<bool> g_camera_logged{false};
 std::atomic<bool> g_lobby_ready_sent{false};  // the first ParallelSync post went to the relay
+bool g_past_first_sync = false;               // setup got to that post by itself (2-player games: PostLobbyReady)
 
 // Held 'osdk' messages (game-data payloads), in arrival order (a1 finding 7).
 std::deque<std::vector<uint8_t>> g_held;
@@ -155,6 +158,7 @@ bool Deliverable(uint8_t* base, const std::vector<uint8_t>& msg) {
   if (!router || int8_t(REX_LOAD_U8(router + 0x4C)) <= 0) return false;
   const uint32_t type = msg[8];
   if (!REX_LOAD_U32(router + 0x18 + 4 * type)) return false;
+  if (type != 1 && !g_past_first_sync && nhl::observer::PairComm(base)) return false;  // see PostLobbyReady
   return type != 9 || g_magnum_ran || !MagnumGate(base);
 }
 
@@ -212,8 +216,10 @@ namespace nhl::observer {
 
 // A new game for the role (observer_session.cpp, at its start): nothing of the last one stays.
 void ResetRole() {
+  g_match_runs = false;
   g_setup_start.store(0);
   g_lobby_ready_sent.store(false);
+  g_past_first_sync = false;
   g_filtered.store(-1);
   g_setups.clear();
   g_player_setups.clear();
@@ -243,6 +249,7 @@ extern "C" REX_FUNC(sub_83214580) {
   if (!On()) return __imp__sub_83214580(ctx, base);
   const uint32_t gd = REX_LOAD_U32(kGameData);
   if (gd && REX_LOAD_U32(gd + kLocalIndex) == 0 && !InSetupWindow()) g_setup_start.store(SteadyMs());
+  nhl::observer::TakeGameMode(base);
   g_filtered.store(-1);
   __imp__sub_83214580(ctx, base);
   if (!gd || REX_LOAD_U32(gd + kLocalIndex) != 0) return;
@@ -270,8 +277,7 @@ extern "C" REX_FUNC(sub_83142DB0) {
 // ParallelSync post: no own count, and no send but the first. That one (PS+0x34 router,
 // message type 8, the id) tells the relay this copy's lobby streams are up: the relay drops it
 // and only then replays the pre-match lobby, which arriving any earlier was lost.
-extern "C" REX_FUNC(sub_8320FA60) {
-  if (!On()) return __imp__sub_8320FA60(ctx, base);
+static void PostLobbyReady(PPCContext& ctx, uint8_t* base) {
   if (g_lobby_ready_sent.exchange(true)) return;
   PPCContext c = ctx;
   c.r1.u64 = (ctx.r1.u32 - 0x100) & ~0xFu;  // a frame of our own: id at +0x50, message at +0x58
@@ -289,6 +295,11 @@ extern "C" REX_FUNC(sub_8320FA60) {
   c.r3.u64 = sp + 0x58;
   sub_83145990(c, base);
   REXLOG_INFO("[observer] lobby streams up: told the relay (ParallelSync {} post)", ctx.r4.u32);
+}
+extern "C" REX_FUNC(sub_8320FA60) {
+  if (!On()) return __imp__sub_8320FA60(ctx, base);
+  g_past_first_sync = true;
+  PostLobbyReady(ctx, base);
 }
 
 // TurnChooser done: no send and no own increment.
@@ -331,6 +342,8 @@ extern "C" REX_FUNC(sub_83217878) {
   const uint32_t local = REX_LOAD_U32(kNhlLocal);
   const uint32_t slot = REX_LOAD_U8(kLocalSlot);
   if (local && slot < 12) REX_STORE_U8(local + 0x1C4 + 8 * slot, 0);
+  // Before the match loads its players' names and faces; what comes later than this counts at StartMatch.
+  nhl::observer::TakeTeamRecords(base, "match setup");
 }
 
 // PlayerSetup builder; each setup comes from sub_83213168 (r7: guest).
@@ -343,8 +356,9 @@ extern "C" REX_FUNC(sub_83213168) {
 extern "C" REX_FUNC(sub_83216400) {
   const uint32_t setup = ctx.r3.u32;
   if (!On()) {
-    // Only Team Play takes joins; the other modes' team source can be missing (team_source_guards.cpp).
-    if (nhl::online::TeamPlayGame()) nhl::midjoin::NoteMatchTeams();
+    // Versus and HUT matches are watched, too (HUT's and GM Connected's players: team_records.cpp).
+    const uint32_t mode = nhl::online::OnlineGameMode();
+    if (nhl::online::TeamPlayGame() || mode == 1 || mode == 6) nhl::midjoin::NoteMatchTeams();
   } else if (const auto first = nhl::c1::Parse(nhl::observer::NewestSnap())) {
     nhl::midjoin::TakeMatchTeams(ctx, base, first->teams);
   } else {
@@ -503,6 +517,17 @@ extern "C" REX_FUNC(sub_831423A0) {
     return;
   }
   g_draining = true;
+  // A 2-player game's first setup step needs the type 1 message, which the match settings (type 0) can
+  // come ahead of: they stay held until the step after, so it passes them.
+  if (!g_past_first_sync && nhl::observer::PairComm(base)) {
+    const auto first = std::find_if(g_held.begin(), g_held.end(), [](const auto& m) { return m[8] == 1; });
+    if (first != g_held.end() && Deliverable(base, *first)) {
+      const std::vector<uint8_t> msg = std::move(*first);
+      g_held.erase(first);
+      Deliver(ctx, base, msg);
+      REXLOG_INFO("[observer] the players' first message delivered ahead of {} held", g_held.size());
+    }
+  }
   while (!g_held.empty() && Deliverable(base, g_held.front())) {
     Deliver(ctx, base, g_held.front());
     g_held.pop_front();
@@ -545,6 +570,19 @@ extern "C" REX_FUNC(sub_832169B8) {
   if (On() && InSetupWindow() && REX_LOAD_U32(setup + 0xAC) == 0)
     REX_STORE_U32(setup + 0xB0, GuestNowMs(ctx, base));
   __imp__sub_832169B8(ctx, base);
+  // A 2-player game (Versus, HUT) waits in inner state 0 for the other player's first message (type 1:
+  // setup+0x43, sub_83215620), before any ParallelSync post. A spectator's comes with the relay's replay
+  // of the lobby, which that post asks for: it sat on the loading screen for good (run vs0). So it asks
+  // once its player list is built (setup+0x42); what the later states read waits for them (Deliverable).
+  if (On() && REX_LOAD_U32(setup + 0xAC) == 0 && REX_LOAD_U8(setup + 0x42) && !g_lobby_ready_sent.load() &&
+      nhl::observer::PairComm(base)) {
+    PPCContext c = ctx;
+    c.r1.u64 = (ctx.r1.u32 - 0x100) & ~0xFu;
+    REX_STORE_U32(c.r1.u32, ctx.r1.u32);
+    c.r3.u64 = REX_LOAD_U32(setup + 0xB8);
+    c.r4.u64 = 0;
+    PostLobbyReady(c, base);
+  }
   // Setup progress, on change: where a late observer's setup stops.
   static uint64_t last = ~0ull;
   const uint64_t now = uint64_t(REX_LOAD_U32(setup + 0xA8)) << 32 | REX_LOAD_U32(setup + 0xAC);
@@ -617,7 +655,10 @@ extern "C" REX_FUNC(sub_8313E798) {
   if (On()) {
     nhl::observer::ResetFeed();
     nhl::observer::OnStartMatch();
+    // Another match than the players' would run here: better none.
+    if (!nhl::observer::TakeTeamRecords(base, "match start")) nhl::observer::RequestLeave();
   }
+  nhl::observer::SendTeamRecords(base);
   __imp__sub_8313E798(ctx, base);
 }
 

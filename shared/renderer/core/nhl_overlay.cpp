@@ -49,6 +49,8 @@
 #include "shared/performance/frame_pacing.h"
 #include "shared/app/language.h"
 #include "online/client/match/live_score.h"
+#include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/observer.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "online/client/lobby/lobby_pictures.h"
 #include "shared/frontend/favorite_schedule.h"
@@ -696,6 +698,14 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     visible_ = false;
     confirm_exit_ = false;
   }
+  // Join or Spectate, pressed on the Lobbies page, has worked: out of its way. The position chooser is
+  // drawn over this menu, which would take the controller from it.
+  const bool spectating = nhl::observer::Active();
+  if ((spectating && !was_spectating_) || (spectating && nhl::midjoin::Seats().pick >= 0)) {
+    visible_ = false;
+    confirm_exit_ = false;
+  }
+  was_spectating_ = spectating;
   // A mode switch can briefly change present interval before the next menu
   // publishes its fields. DrawFrontEnd keeps the last page through that gap
   // and clears itself once gameplay or GM Connected takes over.
@@ -1188,7 +1198,7 @@ void NhlEnhancementsDialog::AddFonts(ImFontAtlas* atlas) {
   if (!g_front_display) g_front_display = g_menu_bold;
   if (!g_front_caption) g_front_caption = g_front_display;
   if (!g_front_matchup) g_front_matchup = g_front_display;
-  rinkside::GetFonts() = {g_menu_font, g_menu_semibold, g_menu_bold, g_front_display};
+  rinkside::GetFonts() = {g_menu_font, g_menu_semibold, g_menu_bold, g_front_display, g_front_matchup};
 }
 
 // The Graphics tab's On-screen counter section: what the corner readout shows

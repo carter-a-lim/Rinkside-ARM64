@@ -622,9 +622,11 @@ Bytes LogoMovie(const Bytes &logo, unsigned resource) {
 // team logo's art movie (256 x 256 ARGB) with the badge as its picture; the
 // RinkSide emblem for players still in placement.
 void WriteRankIcons(const std::filesystem::path &root, const std::filesystem::path &cache) {
+#ifndef __APPLE__
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(com) && com != RPC_E_CHANGED_MODE)
     throw std::runtime_error("COM unavailable");
+#endif
   const Bytes logo = Source(root, "fe/ion/artassets/teamlogos/t0.big");
   for (const auto &[resource, rank] : std::initializer_list<std::pair<unsigned, const char *>>{
            {10206, "rookie"}, {10207, "prospect"}, {10208, "starter"}, {10209, "all-star"},
@@ -635,9 +637,11 @@ void WriteRankIcons(const std::filesystem::path &root, const std::filesystem::pa
 // The RinkSide mark alone (fe/ion/artassets/rinkside/mark.big, loadMovie
 // "artAssets/rinkside/mark.swf"): the login welcome screen's logo.
 void WriteMarkMovie(const std::filesystem::path &root, const std::filesystem::path &cache) {
+#ifndef __APPLE__
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(com) && com != RPC_E_CHANGED_MODE)
     throw std::runtime_error("COM unavailable");
+#endif
   Write(cache / "fe/ion/artassets/rinkside/mark.big",
         LogoMovie(Source(root, "fe/ion/artassets/teamlogos/t0.big"), 10211));
 }
@@ -1088,6 +1092,9 @@ void PrepareAssets(const std::filesystem::path &root,
 #else
   if (instance)
     ReleaseMutex(instance); // fails harmlessly when the wait above timed out
+#endif
+#ifndef NHL_OFFLINE_ONLY
+  // The live menu state needs its in-memory template even on a cache hit.
   LoadSpectateStateBase(root);
 #endif
   // Dev: NHL_BRANDING_DUMP=<dir> writes every arena file the game would serve

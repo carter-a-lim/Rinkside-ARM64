@@ -26,6 +26,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/match/match_rules.h"
 #include "online/client/spectating/observer_modes.h"
 
 REX_EXTERN(__imp__sub_83210EE8);
@@ -77,6 +78,14 @@ bool PairComm(uint8_t* base) {
     CheckMode(mode, pair);
   }
   return pair;
+}
+
+void TakeGameMode(uint8_t* base) {
+  const int mode = nhl::online::OnlineGameMode();
+  const uint32_t had = REX_LOAD_U32(kGameMode);
+  if (mode <= 0 || had == uint32_t(mode)) return;
+  REX_STORE_U32(kGameMode, uint32_t(mode));
+  REXLOG_INFO("[observer] the match's mode is {}, this copy had {}", mode, had);
 }
 
 void ResetPair() {

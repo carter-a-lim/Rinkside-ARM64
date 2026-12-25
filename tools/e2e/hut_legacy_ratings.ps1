@@ -7,6 +7,8 @@
 # in step after -PlaySeconds.
 #
 #   powershell -ExecutionPolicy Bypass -File tools\e2e\hut_legacy_ratings.ps1 -Out <dir> -GameRoot <game> -PgBin <dir>
+# -Watch: a third copy, whose player has no HUT club, presses Spectate once the match plays; it must have the same two
+# teams as the players' copies and stay in step with them.
 # <Out>\summary.txt: PASS/FAIL per check; screenshots and both games' logs beside. About 5 minutes.
 param(
     [Parameter(Mandatory = $true)][string]$Out,
@@ -14,7 +16,8 @@ param(
     [string]$Exe = "out\build\win-amd64-vk-opt\nhllegacy.exe",
     [string]$PgBin = $env:PG_BIN,
     [int]$PgPort = 55441,
-    [int]$PlaySeconds = 60
+    [int]$PlaySeconds = 60,
+    [switch]$Watch
 )
 $ErrorActionPreference = "Stop"
 $PgBin = & "$PSScriptRoot\..\tests\postgres_bin.ps1" -PgBin $PgBin
@@ -29,8 +32,9 @@ Set-Content $summary "hut_legacy_ratings.ps1 at $(Get-Date -Format 'yyyy-MM-dd H
 $failed = 0
 function Say([string]$s) { Write-Host $s; Add-Content $summary $s }
 function Check([string]$what, $pass) { if (-not $pass) { $script:failed++ }; Say ("{0} {1}" -f $(if ($pass) { "PASS" } else { "FAIL" }), $what) }
-function LogText([int]$n) {
-    $fs = [IO.File]::Open((Join-Path $ol "p$n\nhllegacy_p$n.log"), "Open", "Read", "ReadWrite, Delete")
+function LogText([int]$n) { ReadShared (Join-Path $ol "p$n\nhllegacy_p$n.log") }
+function ReadShared([string]$path) {
+    $fs = [IO.File]::Open($path, "Open", "Read", "ReadWrite, Delete")
     try { (New-Object IO.StreamReader $fs).ReadToEnd() } finally { $fs.Dispose() }
 }
 # The same pad commands to both copies (or one each), then a screenshot of both.
@@ -54,13 +58,32 @@ function Sql([string]$sql) {
     if ($LASTEXITCODE) { throw "psql failed" }
     @($o)
 }
+# A line of the pad of the watching copy, and its picture.
+function Third([string]$name, [string]$keys) {
+    Set-Content -Encoding ascii (Join-Path $ol "p3\pad.tmp") (@($keys -split ";" | ForEach-Object { $_.Trim() }) + "shot $name")
+    Move-Item -Force (Join-Path $ol "p3\pad.tmp") (Join-Path $ol "p3\pad.txt")
+    $png = Join-Path $ol "p3\$name.png"
+    for ($i = 0; $i -lt 240 -and -not (Test-Path $png); $i++) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Milliseconds 300
+    Copy-Item $png (Join-Path $Out "${name}_p3.png")
+}
+# Player3 presses Spectate, as the launcher does.
+function Press-Spectate {
+    $api = "http://127.0.0.1:8470/api"
+    $game = [regex]::Match((ReadShared (Join-Path $repo "out\online-test\blaze\blaze.log")), "game (\d+): play started").Groups[1].Value
+    if (-not $game) { $game = [regex]::Match((LogText 1), "\[match-teams\] game id (\d+)").Groups[1].Value }
+    $token = (Invoke-RestMethod "$api/login" -Method Post -ContentType "application/json" -TimeoutSec 10 -Body (@{ username = "Player3"; password = "online-test" } | ConvertTo-Json)).token
+    $a = Invoke-RestMethod "$api/spectate" -Method Post -ContentType "application/json" -TimeoutSec 15 -Headers @{ Authorization = "Bearer $token" } -Body (@{ gameId = $game } | ConvertTo-Json)
+    Say "Player3 pressed Spectate on game $game ($($a.status))"
+}
 function Start-Rig([switch]$Keep) {
-    & (Join-Path $PSScriptRoot "online_test.ps1") -Keep:$Keep -Exe $Exe -GameRoot $GameRoot `
+    Remove-Item (Join-Path $ol "p3\*.png"), (Join-Path $ol "p[123]\nhllegacy_p*.log") -ErrorAction SilentlyContinue
+    & (Join-Path $PSScriptRoot "online_test.ps1") -Keep:$Keep -Exe $Exe -GameRoot $GameRoot -Count $(if ($Watch -and $Keep) { 3 } else { 2 }) -BlazeApi:$Watch -Otp:$Watch -VersusRelay:$Watch `
         -Database "Host=127.0.0.1;Port=$PgPort;Username=postgres;Database=rinkside" *> (Join-Path $Out "start.log")
     Start-Sleep 25
     # PRESS START, the main menu, HOCKEY ULTIMATE TEAM (six down).
-    Step "1_main" "START;wait 9000"
-    Step "2_hut" ((1..6 | ForEach-Object { "DOWN;wait 450" }) + "A;wait 14000" -join ";")
+    Step "1_main" "START;wait 14000"
+    Step "2_hut" ((1..6 | ForEach-Object { "DOWN;wait 1000" }) + "A;wait 14000" -join ";")
 }
 $swap = @"
 WITH slots AS (
@@ -97,12 +120,47 @@ try {
 
     Start-Rig -Keep
     # New Items' arena made active (Y: the tip a new profile gets), the hub; Play Game, Online Seasons, Play Game, the lines (Y: their tip), Advance.
-    Step "4_hub" "A;wait 3500;Y;wait 2500;A;wait 9000"
+    Step "4_hub" "A;wait 6000;Y;wait 4000;A;wait 13000"
     Step "5_lines" "A;wait 3500;A;wait 9000;A;wait 7000;Y;wait 2500;START;wait 3000"
     Step "6_matched" "A;wait 15000"
     Step "7_sides" "RIGHT;wait 3000" "LEFT;wait 3000"
-    Step "8_start" "A;wait 3000;A;wait 3000;A;wait 40000"
-    Step "9_play" "A;wait $($PlaySeconds * 1000)"
+    Step "8_start" "A;wait 3000;A;wait 3000;A;wait 12000"
+    if ($Watch) {
+        # Select Jerseys and the lines take one A each, but not while the other's is under way.
+        for ($i = 0; $i -lt 50 -and ((LogText 1) -notmatch "\[match-teams\]" -or (LogText 2) -notmatch "\[match-teams\]"); $i++) {
+            $n = 1 + $i % 2
+            Set-Content -Encoding ascii (Join-Path $ol "p$n\pad.tmp") "A"
+            Move-Item -Force (Join-Path $ol "p$n\pad.tmp") (Join-Path $ol "p$n\pad.txt")
+            Start-Sleep 3
+        }
+        Third "w0_menu" "START;wait 9000"
+        Press-Spectate
+    }
+    # Watched: real play (draws, skating, checks, passes, shots), as a still match stays in step whatever differs.
+    $one = "A;wait $($PlaySeconds * 1000)"; $two = $one
+    if ($Watch) {
+        $rounds = 1..[int]($PlaySeconds / 5)
+        $one = "A;" + (($rounds | ForEach-Object { "RY -32000 150;LY 32000 2500;RY 32000 150;A;wait 2000" }) -join ";")
+        $two = "A;" + (($rounds | ForEach-Object { "RY -32000 150;LX -32000 1500;LY 32000 1500;RT 300;A;wait 1500" }) -join ";")
+    }
+    Step "9_play" $one $two
+    if ($Watch) {
+        Third "w1_match" "wait 500"
+        $t = LogText 3
+        $teams = foreach ($n in 1, 2, 3) { [regex]::Match((LogText $n), "\[match-teams\] .*team data ([0-9a-f ]+)").Groups[1].Value }
+        Check "the spectator has the players' two teams ($($teams -join ' | '))" ($teams[0] -and $teams[0] -eq $teams[1] -and $teams[0] -eq $teams[2])
+        Check "the spectator caught up with play" ($t -match "\[observer\] caught up")
+        $split = [regex]::Matches($t, "\[observer\] sync mismatch.*")
+        $own = [regex]::Matches($t, "\[observer\] self-check: (\d+) records compared")
+        $own = if ($own.Count) { [int]$own[$own.Count - 1].Groups[1].Value } else { 0 }
+        Check "the spectator is in step ($($split.Count) mismatches, over $own compared)" ($split.Count -eq 0 -and $own -gt 0)
+        # The match's chat, both ways; the players see that the line comes from a spectator.
+        Set-Content -Encoding ascii (Join-Path $ol "p1\pad.tmp") "say hello there"
+        Move-Item -Force (Join-Path $ol "p1\pad.tmp") (Join-Path $ol "p1\pad.txt")
+        Third "w2_chat" "wait 2000;say good game;wait 2000"
+        foreach ($n in 1, 2) { Check "player $n reads the spectator's line, marked so" ((LogText $n) -match "\[chat\] line from \(Spectator\) Player3 ") }
+        Check "the spectator reads the players' chat" ((LogText 3) -match "\[chat\] line from Player1 ")
+    }
 
     $want = @($players | ForEach-Object { ($_ -split " ")[0] } | Sort-Object)
     $got = @{}
@@ -125,7 +183,7 @@ try {
     }
     Check "the copies are in step: $compared records compared, $bad differed" ($compared -gt 0 -and $bad -eq 0)
 } catch { $failed++; Say "FAIL $($_.Exception.Message)" } finally {
-    foreach ($n in 1, 2) { Copy-Item (Join-Path $ol "p$n\nhllegacy_p$n.log") $Out -ErrorAction SilentlyContinue }
+    foreach ($n in 1, 2, 3) { Copy-Item (Join-Path $ol "p$n\nhllegacy_p$n.log") $Out -ErrorAction SilentlyContinue }
     & (Join-Path $PSScriptRoot "online_test.ps1") -Stop *> $null
     if ($pgStarted) { & (Join-Path $PgBin "pg_ctl.exe") stop -D $pg -m immediate *> $null }
 }

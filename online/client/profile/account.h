@@ -176,7 +176,8 @@ struct LiveGame {
     int away_score = 0, home_score = 0;
   } score;
   std::vector<std::string> players;
-  bool joinable = false, in_progress = false;
+  bool joinable = false, in_progress = false, watchable = false;
+  int watchers = 0;
   std::string why;                // why it can't be joined now ("" when it can)
   std::string access;             // "public", "password" or "friends"
   std::vector<std::string> open;  // the positions free in the match ("H:LW")
@@ -190,6 +191,8 @@ LiveGames GetLiveGames();
 // Join a game from the list (POST /api/join): the running game then joins its lobby, or watches
 // the match and asks for `seat` ("" lets the player choose). JoinStatus() says how it went.
 void JoinLiveGame(const std::string& game_id, const std::string& seat, const std::string& password);
+// Watch a match in progress (POST /api/spectate), a full one or one of another mode too.
+void WatchLiveGame(const std::string& game_id, const std::string& password);
 std::string JoinStatus();
 // What became of it: "joined", "busy", "not_online" or "failed" (POST /api/spectate/ack).
 // Both block: call them from the poller's own thread.

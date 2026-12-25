@@ -32,7 +32,7 @@ constexpr uint32_t kClockLeft = kGameState + 426;
 // The rink's length runs along z: the goalies stand at z = +-26.4, the goal lines are at +-27.1 m.
 constexpr float kGoalLine = 27.13f;
 
-enum class Op { kGoalHome, kGoalAway, kEnd, kLog, kReentry, kMinor, kMinorCenter, kPenaltyWhistle };
+enum class Op { kGoalHome, kGoalAway, kGoalUser, kEnd, kLog, kReentry, kMinor, kMinorCenter, kPenaltyWhistle };
 struct Event {
   uint32_t tick;
   Op op;
@@ -54,6 +54,7 @@ std::vector<Event> Parse() {
     const std::string op = item.substr(colon + 1);
     if (op == "goal:home") v.push_back({tick, Op::kGoalHome});
     else if (op == "goal:away") v.push_back({tick, Op::kGoalAway});
+    else if (op == "goal:user") v.push_back({tick, Op::kGoalUser});
     else if (op == "end") v.push_back({tick, Op::kEnd});
     else if (op == "log") v.push_back({tick, Op::kLog});
     else if (op == "minor") v.push_back({tick, Op::kMinor});
@@ -197,6 +198,34 @@ void Goals(uint8_t* base) {
       REXLOG_INFO("[test-events] record {}: shot by {}, {} s left", nhl::probe::StreamIndex(), team ? "away" : "home", clock);
 }
 
+// What a human's skater does in the 110 A ticks after a goal: +144 his state (24: a celebration of the player's own may
+// come, until sub_833A6AE8 starts the automatic one, never while he holds a trigger), +92 -> +48 the action he is in (50: the
+// automatic one), +80 -> +76 -> +4 -> +0 the animation state (54-59: a celebration of the player's own, sub_834E9E28), and
+// his controller's current record as the game reads it (sub_8351DC98: buttons, sticks, triggers). A line each time one changes.
+uint32_t g_since_goal = 1000;
+void WatchCelebrations(PPCContext& ctx, uint8_t* base) {
+  static uint32_t last[40][7];
+  if (g_since_goal > 110) return;
+  const auto at = [&](uint32_t p, uint32_t o) { return p ? REX_LOAD_U32(p + o) : 0u; };
+  for (uint32_t i = 0; i < 40; ++i) {
+    const uint32_t player = REX_LOAD_U32(kObjects + 4 * i);
+    if (!player || int8_t(REX_LOAD_U8(player + 0x22C)) < 0) continue;
+    const PPCContext saved = ctx;
+    ctx.r3.u64 = player;
+    sub_8351DC98(ctx, base);
+    const uint32_t pad = ctx.r3.u32;
+    ctx = saved;
+    const uint32_t record = pad ? pad + 20 + 16 * (REX_LOAD_U32(pad + 16) & 1) : 0;
+    const uint32_t now[7] = {at(player, 144), at(at(player, 92), 48), at(at(at(at(player, 80), 76), 4), 0),
+                             at(record, 0), at(record, 4), at(record, 8), at(record, 12)};
+    if (g_since_goal && !std::memcmp(now, last[i], sizeof(now))) continue;
+    std::memcpy(last[i], now, sizeof(now));
+    REXLOG_INFO("[test-events] goal +{} ticks: controller {}'s player {}: state {} action {} anim {} pad {:08X} {:08X} {:08X} {:08X}", g_since_goal,
+                int8_t(REX_LOAD_U8(player + 0x22C)), i, now[0], now[1], now[2], now[3], now[4], now[5], now[6]);
+  }
+  ++g_since_goal;
+}
+
 void InATick(PPCContext& ctx, uint8_t* base) {
   Whistles(ctx, base);
   Goals(base);
@@ -220,6 +249,7 @@ void AfterATick(PPCContext& ctx, uint8_t* base) {
     if (puck) REXLOG_INFO("[test-events] match start: schedule armed");
   }
   if (!puck) return;
+  WatchCelebrations(ctx, base);
   // The schedule runs on live-play A ticks: the play state is sim state, so every copy of an online
   // match counts the same ticks (A ticks from the puck's creation differed by a few between copies).
   const bool live = ReadPlayState(base).live();
@@ -273,7 +303,18 @@ void AfterATick(PPCContext& ctx, uint8_t* base) {
       continue;
     }
     // A goal: only in live play; put the puck in each tick until the goal handler runs.
-    const int team = e.op == Op::kGoalHome ? 0 : 1;
+    // goal:user: once a skater someone plays has the puck, so he is the scorer (+180 the carrier's index, +0x22C
+    // his controller).
+    static int user_team = 0;
+    if (e.op == Op::kGoalUser && tries == 0) {
+      const uint32_t owner = REX_LOAD_U32(puck + 180);
+      const uint32_t player = owner < 40 ? REX_LOAD_U32(kObjects + 4 * owner) : 0;
+      if (!live || !player || int8_t(REX_LOAD_U8(player + 0x22C)) < 0) break;
+      user_team = owner < 20 ? 0 : 1;
+      REXLOG_INFO("[test-events] tick {}: controller {}'s player {} has the puck: he scores", tick,
+                  int8_t(REX_LOAD_U8(player + 0x22C)), owner);
+    }
+    const int team = e.op == Op::kGoalUser ? user_team : e.op == Op::kGoalHome ? 0 : 1;
     if (tries == 0) g_goal_seen = false;
     if (g_goal_seen) {
       REXLOG_INFO("[test-events] tick {}: goal by {} counted after {} tick(s)", tick, team ? "away" : "home", tries);
@@ -298,7 +339,10 @@ void AfterATick(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-void OnGoalHandler() { g_goal_seen = true; }
+void OnGoalHandler() {
+  g_goal_seen = true;
+  g_since_goal = 0;
+}
 
 int PeriodCap() { return g_period_cap; }
 

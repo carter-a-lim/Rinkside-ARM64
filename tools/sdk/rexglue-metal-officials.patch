@@ -1,0 +1,45 @@
+diff --git a/include/rex/graphics/metal/metal_command_processor.h b/include/rex/graphics/metal/metal_command_processor.h
+--- a/include/rex/graphics/metal/metal_command_processor.h
++++ b/include/rex/graphics/metal/metal_command_processor.h
+@@ -258,6 +258,12 @@
+   bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
+                  ::rex::gpu::CommandProcessor::IndexBuffer* index_buffer_info,
+                  bool major_mode_explicit) override;
++  struct Officials;
++  std::shared_ptr<Officials> officials_;
++  uint32_t officials_swap_ = ~0u;
++  bool show_officials_ = false;
++  bool IssueDrawDirect(xenos::PrimitiveType prim_type, uint32_t index_count,
++                       IndexBuffer* index_buffer_info, bool major_mode_explicit);
+   bool IssueCopy() override;
+
+   // Contract 1 gamma-ramp engagement census (temporary, default-off).
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -105,6 +105,8 @@
+ // ir_runtime_impl.mm). Provides IRDescriptorTableEntry, the kIR*BindPoint slot
+ // constants, IRDescriptorTableSet*, and the IRRuntimeDraw* helpers.
+ #include "metal_irconverter_runtime.h"
++
++#include "rinkside_metal_officials.h"
+
+ // The class and its helpers live in rex::graphics::metal; the definitions below are written at global scope, as the
+ // fork had them when its whole tree sat inside that namespace. Three aliases stand in for reindenting 23k lines.
+@@ -3636,6 +3638,7 @@
+ }
+
+ void MetalCommandProcessor::ShutdownContext() {
++  officials_.reset();
+   if (encode_stream_) {
+     // Replays what is recorded and stops the encoder thread; later shutdown
+     // paths that end an encoder then run direct.
+@@ -7557,7 +7560,7 @@
+   return slots;
+ }
+
+-bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
++bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+                                       uint32_t index_count,
+                                       ::rex::gpu::CommandProcessor::IndexBuffer* index_buffer_info,
+                                       bool major_mode_explicit) {

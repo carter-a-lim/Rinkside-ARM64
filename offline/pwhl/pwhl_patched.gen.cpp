@@ -934,6 +934,8 @@ extern "C" REX_FUNC(sub_829BCC18) {
 	// bl 0x829b3d70
 	ctx.lr = 0x829BCC44;
 	sub_829B3D70(ctx, base);
+	// [pwhl] hide the scorebug during the Jailbreak camera
+	if (nhl::pwhl::HideJailbreakScorebug(base)) ctx.r3.u64 = 1;
 	// clrlwi r11,r3,24
 	ctx.r11.u64 = ctx.r3.u32 & 0xFF;
 	// addic r11,r11,-1
@@ -27653,6 +27655,9 @@ loc_82B81B24:
 extern "C" REX_FUNC(sub_8331AB60) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
+	// [pwhl] the goal handler still holds the type 34 event's scorer in r24
+	const uint32_t scorer = ctx.lr == 0x8340963C ? ctx.r24.u32 : 0;
+	bool jailbreak = false;
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
 	// bl 0x8289d898
@@ -27752,10 +27757,8 @@ loc_8331ABEC:
 	ctx.xer.ca = ctx.r22.u32 <= 1;
 	ctx.r26.u64 = static_cast<uint64_t>(1) - ctx.r22.u64;
 	// [pwhl] Jailbreak: the penalty ended is the scoring (shorthanded) side's
-	if (nhl::pwhl::JailbreakGoal(base, ctx.r22.u32)) {
-	  ctx.r26.u64 = ctx.r22.u32;
-	  nhl::pwhl::JailbreakLog(ctx.r22.u32);
-	}
+	jailbreak = nhl::pwhl::JailbreakGoal(base, ctx.r22.u32);
+	if (jailbreak) ctx.r26.u64 = ctx.r22.u32;
 	// li r30,0
 	ctx.r30.s64 = 0;
 	// lis r9,1
@@ -28227,6 +28230,8 @@ loc_8331AF24:
 	REX_STORE_U32(ctx.r11.u32 + 22956, ctx.r28.u32);
 	// stb r30,148(r31)
 	REX_STORE_U8(ctx.r31.u32 + 148, ctx.r30.u8);
+	// [pwhl] the skater rejoined the ice and the minor is cleared
+	if (jailbreak) nhl::pwhl::JailbreakRelease(ctx.r26.u32, ctx.r28.u32, scorer ? REX_LOAD_U8(scorer + 57) : 0xff);
 	// bne cr6,0x8331b1a4
 	if (!ctx.cr6.eq) goto loc_8331B1A4;
 	// stw r30,80(r1)
@@ -30344,6 +30349,8 @@ loc_83324D74:
 extern "C" REX_FUNC(sub_834096A0) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
+	// [pwhl] face-off ends the celebration, including skips
+	nhl::pwhl::EndJailbreak();
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
 	// [pwhl] No Escape: the face-off's lineup gets the retained skaters back

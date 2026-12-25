@@ -3,6 +3,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include "shared/app/macos/guest_pages.h"
 #endif
 
 #include <algorithm>
@@ -427,11 +429,18 @@ std::string StampKey() {
 }
 
 void ApplyDataPatches(uint8_t* base) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   for (const auto& w : g_data) {
     uint8_t* at = base + w.address;
+#ifdef __APPLE__
+    uintptr_t lo, hi;
+    const auto start = reinterpret_cast<uintptr_t>(at);
+    if (!nhl::mac::ReadableRegion(start, lo, hi) || w.bytes.size() > hi - start ||
+        (w.expect && w.expect->size() > hi - start)) {
+#else
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(at, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) {
+#endif
       REXLOG_WARN("[mods] {}: {:08X} is not in the game's memory: skipped", w.from, w.address);
       continue;
     }
@@ -442,6 +451,12 @@ void ApplyDataPatches(uint8_t* base) {
     }
     // The image's read-only sections (constants, strings) are read-only pages here too: opened for the write, as
     // Xenia writes its patches into the image before the game runs.
+#ifdef __APPLE__
+    if (!nhl::mac::WriteData(at, w.bytes.data(), w.bytes.size())) {
+      REXLOG_WARN("[mods] {}: {:08X} could not be updated", w.from, w.address);
+      continue;
+    }
+#else
     DWORD old = 0;
     if (!VirtualProtect(at, w.bytes.size(), PAGE_READWRITE, &old)) {
       REXLOG_WARN("[mods] {}: {:08X} cannot be written: skipped", w.from, w.address);
@@ -449,6 +464,7 @@ void ApplyDataPatches(uint8_t* base) {
     }
     std::memcpy(at, w.bytes.data(), w.bytes.size());
     VirtualProtect(at, w.bytes.size(), old, &old);
+#endif
     REXLOG_INFO("[mods] {}: wrote {} byte(s) at {:08X}", w.from, w.bytes.size(), w.address);
   }
 #else

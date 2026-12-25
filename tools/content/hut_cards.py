@@ -357,7 +357,9 @@ def roster_jerseys(db):
 
 def team_cards(game, static, arts, db, uniforms):
     """Jersey and logo cards only for teams the game has the art for (a card without it
-    stops HUT's item lists waiting for the picture). A logo card is 6000000 + its team's art
+    stops HUT's item lists waiting for the picture), and a jersey card only with the picture of the very jersey it
+    is: a roster update can give a team a jersey with no picture while its old one's is still there (SHL team 65 in
+    the 2026-12-19 roster: a pack with its card left the club's New Items blank for good, issue 541). A logo card is 6000000 + its team's art
     id: My Collection draws a logo card's picture from its DBID (online/client/hut/uniforms.cpp,
     sub_82FE5670), and the server maps it back to the team (UltimateTeam.LogoOf).
     NHL 12's home and away jersey cards (Static/source; not its alternative ones, 6500000-6500248, which the game
@@ -365,16 +367,25 @@ def team_cards(game, static, arts, db, uniforms):
     Classic teams, ...) and every team's other jerseys (OTHER_JERSEYS)."""
     jerseys, logos = art_teams(game, arts), logo_teams(game, arts)
     clubs = {team for team, league in db_leagues(db).items() if league not in NO_TEAM_CARDS}
-    kit_rows, badge_rows = [], []
+    kit_rows, badge_rows, no_picture = [], [], []
+    art = jersey_art(game, arts, db)
+
+    def drawn(row):
+        """The jersey a home or away card is (as the servers' UniformOf: the team's, else Anaheim's numbers)."""
+        team = int(row["teamid"])
+        if (team, uniforms.get(team, uniforms[0])[row["isaway"] == "t"]) in art:
+            return True
+        no_picture.append(int(row["carddbid"]))
+        return False
     kits = filter_dump(static / "source" / "nhl12_kitcards.sql", static / "fcc12_kitcards.sql",
                        lambda r: int(r["carddbid"]) < OTHER_JERSEYS and has_art(int(r["teamid"]), jerseys)
-                       and not kit_rows.append(int(r["carddbid"])))
+                       and drawn(r) and not kit_rows.append(int(r["carddbid"])))
     badges = filter_dump(static / "source" / "nhl12_badges.sql", static / "fcc12_badges.sql",
                          lambda r: has_art(int(r["teamid"]), logos) and not badge_rows.append(arts[int(r["teamid"])]),
                          lambda r: {**r, "carddbid": 6000000 + arts[int(r["teamid"])]})
     have_kits, have_logos = set(kit_rows), set(badge_rows)
     new_kits, new_badges = [], []
-    art = jersey_art(game, arts, db)
+    print(f"{len(no_picture)} jersey cards left out, the game has no picture of the jersey: {no_picture}")
     for team in sorted(clubs & jerseys):
         for dbid, away, number in ((6300000 + team, "f", uniforms.get(team, (None,))[0]),
                                    (6400000 + team, "t", uniforms.get(team, (None, None))[1])):

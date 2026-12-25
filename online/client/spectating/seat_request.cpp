@@ -64,6 +64,12 @@ namespace {
 // The position a list join asked for was taken first (two joiners at once): the chooser opens by
 // itself once more, for another (OfferChooser).
 bool g_reoffer = false;  // under g_mutex
+bool g_auto_offered = false;  // under g_mutex
+// A join from the launcher or the in-game lobby list (WantSeat): the position picked there ("*":
+// none picked). Kept across the role's start (ResetSeats), used once.
+bool g_want = false;
+bool g_from_list = false;  // this spectate came from a list join (until the next Watch)
+std::string g_wanted;
 }  // namespace
 
 std::string SeatText(int index) {
@@ -122,6 +128,8 @@ void OnSeats(const std::string& rsopen, const std::string& rswait, const std::st
   const size_t last = rsjoin.rfind(':');
   const bool joining = !Self().empty() && last != std::string::npos && rsjoin.substr(last + 1) == Self();
 
+  bool offer = false;
+  {
   std::lock_guard lock(g_mutex);
   if (open != g_open || (rsopen == "-") != g_full)
     REXLOG_INFO("[seat] open positions now '{}'", rsopen);  // rigs and reports read the chooser's offer by it
@@ -151,6 +159,9 @@ void OnSeats(const std::string& rsopen, const std::string& rswait, const std::st
     g_refused_at = now;
   }
   if (g_refused && now - g_refused_at > kRefusedShown) g_refused = false;
+  offer = nhl::observer::On() && !Playing() && (!nhl::observer::FromWebsiteWatch() || g_want || g_from_list);
+  }
+  if (offer) OfferChooser();
 }
 
 bool AskSeat(int index) {
@@ -205,21 +216,15 @@ void PickButton(PickInput input) {
     }
     if (g_pick >= 0 && g_pick != before) REXLOG_INFO("[seat] choosing {}", SeatText(g_pick));  // rigs steer by it
   }
-  if (ask != -2) AskSeat(ask);
+  if (ask != -2 && !AskSeat(ask) && ask >= 0) {
+    std::lock_guard lock(g_mutex);  // no stream yet: still choosing
+    g_pick = ask;
+  }
 }
 
 // A spectator who came from the game browser's Join Mid-Game: the chooser opens by itself, once a
-// match, as soon as Blaze lists an open position (also while the copy still catches up: the relay
+// match, as soon as Blaze lists an open position (also while the copy still loads or catches up: the relay
 // places a claim only once its game plays live). A website Watch only watches: BACK opens it.
-namespace {
-bool g_auto_offered = false;  // under g_mutex
-// A join from the launcher or the in-game lobby list (WantSeat): the position picked there ("*":
-// none picked). Kept across the match's reset, used once.
-bool g_want = false;
-bool g_from_list = false;  // this spectate came from a list join (until the next Watch)
-std::string g_wanted;
-}  // namespace
-
 void WantSeat(const std::string& seat) {
   std::lock_guard lock(g_mutex);
   g_want = g_from_list = true;
@@ -260,7 +265,11 @@ void OfferChooser() {
     g_auto_offered = true;
     g_want = false;
   }
-  if (ask >= 0) AskSeat(ask);
+  if (ask >= 0 && !AskSeat(ask)) {  // no stream yet: again with the next news from Blaze
+    std::lock_guard lock(g_mutex);
+    g_want = true;
+    g_auto_offered = false;
+  }
 }
 
 SeatView Seats() {

@@ -43,6 +43,16 @@ struct GameIdentity {
     let name, id, ticket, token: String
 }
 
+// Only the fields accepted by the match server may cross the helper socket.
+struct LiveScore: Codable {
+    enum Side: String, Codable { case home, away }
+    enum Position: String, Codable { case C, RW, LW, RD, LD, G }
+    let away, home, period, clock: String
+    let away_score, home_score: Int
+    let side: Side?
+    let position: Position?
+}
+
 final class RinkSideService {
     let server: URL
     private let session: URLSession
@@ -57,7 +67,7 @@ final class RinkSideService {
     }
     deinit { session.invalidateAndCancel() }
 
-    private func fetch(_ route: String, fields: [String:String]? = nil, token: String? = nil,
+    private func fetch(_ route: String, fields: (any Encodable)? = nil, token: String? = nil,
                        query: [URLQueryItem] = []) async throws -> Data {
         var url = server.appendingPathComponent(route)
         if !query.isEmpty { url.append(queryItems: query) }
@@ -86,6 +96,50 @@ final class RinkSideService {
         try JSONDecoder().decode(T.self, from: await fetch(route, token: token, query: query))
     }
 
+    // Only the helper has the account credential. Accept game operations at the
+    // configured service, never a caller-supplied URL, headers or credentials.
+    func gameRequest(route: String, method: String, body: String, token: String) async throws -> Data {
+        struct Response: Encodable { let status: Int; let body: String }
+        guard let parts = URLComponents(string: route), parts.scheme == nil, parts.host == nil,
+              parts.fragment == nil, parts.percentEncodedPath == parts.path,
+              route.utf8.count <= 1024 else { throw ServiceError("Invalid game route") }
+        let path = parts.path
+        let allowed: Bool
+        switch method {
+        case "GET":
+            allowed = ["/api/me", "/api/chat", "/api/online", "/api/friends", "/api/lobbies",
+                       "/api/release", "/api/card-backgrounds", "/api/spectate/pending",
+                       "/api/discord/app"].contains(path) ||
+                      path.range(of: #"^/api/players/[A-Za-z0-9_]{1,15}$"#, options: .regularExpression) != nil
+        case "POST":
+            allowed = ["/api/chat", "/api/live", "/api/join", "/api/netstats", "/api/desync",
+                       "/api/activity", "/api/card-backgrounds", "/api/card-backgrounds/secret",
+                       "/api/spectate/ack", "/api/friends"].contains(path)
+        case "DELETE":
+            allowed = path.range(of: #"^/api/friends/[A-Za-z0-9_]{1,15}$"#, options: .regularExpression) != nil
+        default: allowed = false
+        }
+        guard allowed else { throw ServiceError("Unsupported game request") }
+        var url = server.appendingPathComponent(String(path.dropFirst()))
+        // The socket also carries chat and live scores. Never hold it for a long poll.
+        if path == "/api/spectate/pending" {
+            url.append(queryItems: [.init(name: "wait", value: "0")])
+        } else if let query = parts.queryItems {
+            url.append(queryItems: query)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        request.httpMethod = method
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if method == "POST" {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(body.utf8)
+        }
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= 256 * 1024 else { throw ServiceError("Game response too large") }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return try JSONEncoder().encode(Response(status: status, body: String(decoding: data, as: UTF8.self)))
+    }
+
     func login(_ name: String, _ password: String) async throws -> GameIdentity {
         struct Account: Decodable { let username, id_name, token: String }
         struct Ticket: Decodable { let ticket: String }
@@ -100,6 +154,10 @@ final class RinkSideService {
             throw URLError(.cannotParseResponse)
         }
         return GameIdentity(name: login.username, id: login.id_name, ticket: result.ticket, token: login.token)
+    }
+
+    func postLiveScore(_ score: LiveScore, token: String) async throws {
+        _ = try await fetch("api/live", fields: score, token: token)
     }
 
     func postMessage(_ text: String, token: String, game: UInt64 = 0) async throws {

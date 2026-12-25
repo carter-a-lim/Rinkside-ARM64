@@ -13,6 +13,9 @@
 // missed that way), so each wait times out and the walk goes on, with the rig's timings.
 
 #include <algorithm>
+#ifdef __APPLE__
+static int _putenv_s(const char* key, const char* value) { return setenv(key, value, 1); }
+#endif
 #include <cctype>
 #include <chrono>
 #include <condition_variable>

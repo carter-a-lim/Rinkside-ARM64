@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -24,7 +25,8 @@ constexpr double kWaitFor = 45.0;  // seconds to wait for the server to count th
 constexpr auto kPollEvery = std::chrono::seconds(2);
 
 std::mutex g_mutex;
-std::optional<Card> g_card;           // showing
+std::optional<Card> g_card;           // showing, or fading out (closed_at)
+std::atomic<double> g_showing_until{0};  // Showing(): no end while it is up
 std::optional<name_tags::OtpLine> g_start_line;  // taken when the Team Play match started
 std::string g_start_tag;
 bool g_was_team_play = false;
@@ -37,6 +39,13 @@ std::string Gamertag() {
   if (name.empty())
     if (const char* v = std::getenv("NHL_PROFILE_NAME")) name = v;
   return name;
+}
+
+bool Up() { return g_card && !g_card->closed_at; }  // g_mutex held
+
+void Put(const Card& card) {  // g_mutex held
+  g_card = card;
+  g_showing_until = std::numeric_limits<double>::infinity();
 }
 
 bool Contains(std::string_view hay, std::string_view needle) {
@@ -96,8 +105,9 @@ void Poll(uint64_t serial, std::string tag, long long known_game) {
       // game (the card says how much it gave).
       if (line && line->last_game > 0 && (known_game < 0 || line->last_game != known_game)) {
         std::lock_guard lock(g_mutex);
-        if (g_card && g_card->serial == serial) {
+        if (Up() && g_card->serial == serial) {
           g_card->after = *line;
+          g_card->counted_at = Now();
           if (!g_card->before || g_card->before->level < 1)
             g_card->before = Before(*line, line->last_xp_game + line->last_xp_win + line->last_xp_grade + line->last_xp_stats);
           REXLOG_INFO("[level-card] {}: game {} counted after {} asks: +{} XP ({} game, {} win, {} grade, {} stats), level {} -> {} ({}/{})",
@@ -110,7 +120,7 @@ void Poll(uint64_t serial, std::string tag, long long known_game) {
       }
       if (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() > kWaitFor) {
         std::lock_guard lock(g_mutex);
-        if (g_card && g_card->serial == serial) g_card->gave_up = true;
+        if (Up() && g_card->serial == serial) g_card->gave_up = true;
         REXLOG_WARN("[level-card] {}: the server did not count the match in {:.0f} s ({} asks)", tag, kWaitFor, asks);
         return;
       }
@@ -122,14 +132,15 @@ void Poll(uint64_t serial, std::string tag, long long known_game) {
 void Show(const std::string& reason, bool walkover = false) {
   const std::string tag = Gamertag();
   std::lock_guard lock(g_mutex);
-  if (g_card) return;
+  if (Up()) return;
   Card c;
   c.serial = ++g_serial;
   c.gamertag = tag;
   c.shown_at = Now();
   c.walkover = walkover;
   if (g_start_line && g_start_tag == tag) c.before = g_start_line;
-  g_card = c;
+  c.no_start_line = !c.before || c.before->level < 1;
+  Put(c);
   g_team_play_seen = false;
   REXLOG_INFO("[level-card] shown over {} for {} (start line: {})", reason, tag,
               c.before ? fmt::format("level {} {}/{}, game {}", c.before->level, c.before->level_xp, c.before->level_next,
@@ -144,15 +155,16 @@ void Show(const std::string& reason, bool walkover = false) {
 
 void Hide(const std::string& reason) {
   std::lock_guard lock(g_mutex);
-  if (!g_card) return;
+  if (!Up()) return;
   REXLOG_INFO("[level-card] closed ({}) after {:.1f} s", reason, Now() - g_card->shown_at);
-  g_card.reset();
+  g_card->closed_at = Now();  // Current() drops it once it has faded out
+  g_showing_until = g_card->closed_at + kFadeOut;
   g_polling = 0;
 }
 
 bool HasWalkoverCard() {
   std::lock_guard lock(g_mutex);
-  return g_card && g_card->walkover;
+  return Up() && g_card->walkover;
 }
 
 // A Team Play match started: the line as it stands, for the card's "before".
@@ -191,8 +203,9 @@ void StartTest() {
         c.shown_at = Now();
         const auto after = TestLine();
         c.after = after;
+        c.counted_at = c.shown_at;
         c.before = Before(after, after.last_xp_game + after.last_xp_win + after.last_xp_grade + after.last_xp_stats);
-        g_card = c;
+        Put(c);
         REXLOG_INFO("[level-card] test card: level {} -> {} ({}/{})", c.before->level, after.level, after.level_xp, after.level_next);
       }
       std::this_thread::sleep_for(std::chrono::seconds(every - 1));
@@ -204,6 +217,8 @@ void StartTest() {
 }  // namespace
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+bool Showing() { return Now() < g_showing_until.load(std::memory_order_relaxed); }
 
 bool Enabled() {
   static const bool on = [] {
@@ -236,7 +251,7 @@ void OnAptTrace(std::string_view text) {
   bool showing = false, ours = false;
   {
     std::lock_guard lock(g_mutex);
-    showing = g_card.has_value();
+    showing = Up();
     ours = g_team_play_seen || team_play;
   }
   if (native && !showing && ours)
@@ -248,12 +263,14 @@ void OnAptTrace(std::string_view text) {
 bool HoldsInput() {
   // The match ends in the middle of play, with the player's thumb on A.
   std::lock_guard lock(g_mutex);
-  return g_card && g_card->walkover && Now() - g_card->shown_at < 3.5;
+  return Up() && g_card->walkover && Now() - g_card->shown_at < 3.5;
 }
 
 std::optional<Card> Current() {
   if (!Enabled()) return {};
+  if (!Showing()) return {};
   std::lock_guard lock(g_mutex);
+  if (g_card && g_card->closed_at && Now() - g_card->closed_at >= kFadeOut) g_card.reset();
   return g_card;
 }
 

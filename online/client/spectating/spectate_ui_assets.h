@@ -13,7 +13,8 @@ namespace nhl::branding {
 // What fe/ion/game/rinkside/rsstate.big tells the menus (_global.rsSpec).
 struct SpectateState {
   // go: load the match now (a spectator that joined it in progress skips the lobby screens).
-  bool on = false, catching = false, pending = false, failed = false, go = false;
+  // leave: quit the match being watched, as the pause menu does.
+  bool on = false, catching = false, pending = false, failed = false, go = false, leave = false;
   int watchers = 0, camera = 0;
   // Joining the match (online/client/spectating/midjoin.h SeatView): open[i] the position i (team * 6 + seat,
   // G LD RD LW C RW) may be asked for; seat the one asked for (-1 none); seat_state its

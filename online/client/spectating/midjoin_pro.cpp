@@ -6,7 +6,7 @@
 // written the same way at the hand-over, into both of the match's team tables:
 // - gd's (gd + 124 + 4 * team), which names, looks and stats are read from;
 // - the match's own copy (*0x83C1D610 + 38520 * team), which the skater's ratings are read from.
-// The skater then reads his ratings again (sub_83328858 does it for all forty at the start), and
+// The skater then reads his ratings and his hand again (sub_83328858 does the ratings for all forty at the start), and
 // the renderer rebuilds his model. Nothing here draws a random number or depends on the copy, so
 // every copy ends with the same skater.
 #include "online/client/spectating/midjoin_pro.h"
@@ -29,6 +29,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/diagnostics/probe.h"
 #include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/midjoin_controls.h"
 #include "online/client/spectating/observer.h"
 
 REX_EXTERN(__imp__sub_836B09C8);
@@ -44,6 +45,7 @@ constexpr uint32_t kTeamSize = 38520;
 constexpr uint32_t kProfile = 0x83BC8564;      // u32: the signed-in user's profile
 constexpr uint32_t kHasPro = 35392;            // its byte: it has a created player
 constexpr uint32_t kObjects = 0x83C1D278;      // u32[40]: the match's skaters, team * 20 + roster index
+constexpr uint32_t kHand = 304;                // u32 in a skater's object: 0 or 1
 constexpr uint32_t kPlayer = 624;              // a roster player's part of the team table
 constexpr uint32_t kSecondTable = 12480;       // that part's place in the other kind of roster (sub_82C36BE8)
 constexpr uint8_t kGoalie = 4;                 // the player's position byte (+121; sub_83211B40)
@@ -128,6 +130,13 @@ void Ratings(PPCContext& ctx, uint8_t* base, uint32_t team, uint32_t roster) {
   c.r4.u64 = roster;
   sub_82A24750(c, base);
   REX_STORE_U8(part + 40, uint8_t(REX_LOAD_U16(c.r3.u32 + 96)));
+  // The hand he shoots with. The game sets it only as it resets a skater for a faceoff (sub_83510510, sub_83510958),
+  // before the hand-over: he held his own stick the wrong way round until the next whistle.
+  const uint32_t hand = REX_LOAD_U16(c.r3.u32 + (roster < 18 ? 398 : 438)) != 0;
+  if (REX_LOAD_U32(object + kHand) != hand) {
+    REXLOG_INFO("[pro] team {} skater {} shoots with the other hand now: {} -> {}", team, roster, REX_LOAD_U32(object + kHand), hand);
+    REX_STORE_U32(object + kHand, hand);
+  }
 }
 
 bool Seat(PPCContext& ctx, uint8_t* base, uint32_t team, uint32_t roster, const std::vector<uint8_t>& bytes) {
@@ -211,6 +220,12 @@ std::vector<uint8_t> OwnPro(PPCContext& ctx, uint8_t* base, uint32_t entry) {
 }
 
 void KeepPro(const std::string& join, std::vector<uint8_t> player) {
+  Controls controls;
+  if (player.size() % kProSize == controls.size()) {
+    std::copy(player.end() - controls.size(), player.end(), controls.begin());
+    player.resize(player.size() - controls.size());
+    KeepControls(join, controls);
+  }
   std::lock_guard lock(g_mutex);
   g_kept[join] = std::move(player);
 }

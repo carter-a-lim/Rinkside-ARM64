@@ -134,6 +134,7 @@ fn listed_attributes(cfg: &Config, g: &Game) -> Option<Vec<(String, String)>> {
         let m = a.get_or_insert_with(Vec::new);
         set_attr(m, "RSLIVE", "1".into());
         set_attr(m, "RSMODE", observers::mode(g).into());
+        set_attr(m, "RSGID", g.id().to_string()); // the game's Spectate names it (spectate_ui_assets.inc)
         set_attr(m, "RSWCH", g.observers.len().to_string());
         // A match that takes joins (RSMID "1") shows how many positions are open now (RSNOPEN;
         // "0": full, it can only be watched) and which (RSOPEN, "H:LW,A:G"). Not before the

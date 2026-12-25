@@ -396,6 +396,7 @@ do {
     // wake the guest mixer in bursts and can return silent intro blocks
     // even when the output queue is full.
     let defaults = ["RINKSIDE_SETTINGS_ROOT": settingsRoot,
+                    "NHL_OFFICIALS_STRIDES": bundle.appendingPathComponent("Contents/Resources/officials").path,
                     "SDL_AUDIO_DEVICE_SAMPLE_FRAMES": "256",
                     "XE_METAL_UPSCALING": "system",
                     "RINKSIDE_METAL_SHADER_DIR": game.appendingPathComponent("_compiled/shaders").path,

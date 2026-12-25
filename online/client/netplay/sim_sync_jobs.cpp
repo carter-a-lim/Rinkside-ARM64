@@ -25,7 +25,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef __APPLE__
+#include "shared/app/macos/frame_trace.h"
+#include <chrono>
+#else
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -73,17 +78,30 @@ bool InSimPass() { return t_in_pass; }
 extern "C" REX_FUNC(sub_828ADFD8) {
   t_in_pass = true;
   g_pass_sp = ctx.r1.u32;
+#ifdef __APPLE__
+  const auto started = g_timer ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#else
   LARGE_INTEGER t0{}, t1{};
   ULONG64 c0 = 0, c1 = 0;
   if (g_timer) {
     QueryPerformanceCounter(&t0);
     QueryThreadCycleTime(GetCurrentThread(), &c0);
   }
+#endif
   nhl::probe::SimPass(ctx, base);  // the probe's timing around __imp__sub_828ADFD8
   t_in_pass = false;
   ++g_passes;
   bool report = g_passes % 600 == 0;
   if (g_timer) {
+#ifdef __APPLE__
+    static double wall = 0;
+    wall += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+    if (report) {
+      REXLOG_INFO("[det] sim pass: 600 passes, mean {:.1f} us, {} A ticks", wall / 600, t_a_ticks);
+      t_a_ticks = 0;
+      wall = 0;
+    }
+#else
     QueryPerformanceCounter(&t1);
     QueryThreadCycleTime(GetCurrentThread(), &c1);
     static LARGE_INTEGER freq{};
@@ -110,6 +128,7 @@ extern "C" REX_FUNC(sub_828ADFD8) {
       wall = cycles = tick_wall = tick_cycles = 0;
       passes = ticks = 0;
     }
+#endif
   }
   if (g_sync && report)
     REXLOG_INFO("[det] syncjobs: {} passes, {} jobs run on the sim thread, {} audio kicks left to workers, "
@@ -162,5 +181,8 @@ extern "C" REX_FUNC(sub_8340A670) {
   nhl::observer::SpectatorATick(base);
   __imp__sub_8340A670(ctx, base);
   OvertimeAfterATick(ctx, base);
+#ifdef __APPLE__
+  nhl::mac::frame_trace::live_play.store(ReadPlayState(base).live(), std::memory_order_relaxed);
+#endif
   nhl::test_events::AfterATick(ctx, base);
 }

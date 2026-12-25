@@ -13,7 +13,9 @@ fi
 sign() { codesign --force "${options[@]}" --sign "$identity" "$1"; }
 shopt -s nullglob
 game="$app/Contents/Helpers/RinkSide.app"
-for binary in "$game/Contents/MacOS/"{*.dylib,nhllegacy}; do sign "$binary"; done
+for binary in "$game/Contents/MacOS/"*.dylib; do sign "$binary"; done
+codesign --force "${options[@]}" --entitlements "$(dirname "$0")/audio-input.plist" \
+    --sign "$identity" "$game/Contents/MacOS/nhllegacy"
 sign "$game"
 sign "$app/Contents/MacOS/nhl-legacy-builder"
 framework="$app/Contents/Frameworks/Sparkle.framework"

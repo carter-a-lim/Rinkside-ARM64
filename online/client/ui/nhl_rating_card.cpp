@@ -1,5 +1,7 @@
 #include "online/client/ui/nhl_rating_card.h"
 #include "online/client/profile/account.h"
+#include "online/client/profile/level_card.h"
+#include "online/client/ui/nhl_rank_card.h"
 
 #include <imgui.h>
 
@@ -10,17 +12,16 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <rex/logging.h>
 
-#include "online/client/ui/nhl_chat_overlay.h"
 #include "online/client/social/chat.h"
 #include "shared/performance/frame_pacing.h"
 
@@ -29,20 +30,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// The launcher's ranks (launcher/app/src/profile.rs, rank_index): lower bound, color, icon
-// resource (shared/assets/branding/branding.rc.in).
-struct Rank {
-  const char* name;
-  int from;
-  uint32_t color;
-  int resource;
-};
-constexpr Rank kRanks[] = {
-    {"Rookie", 0, 0xA6B8CC, 10206},     {"Prospect", 900, 0x66D6AD, 10207},
-    {"Starter", 1100, 0x66B8FF, 10208}, {"All-Star", 1300, 0xC294F5, 10209},
-    {"Hall of Fame", 1500, 0xF0BF59, 10210},
-};
-constexpr int kRankCount = int(std::size(kRanks));
+// The ranks' icons, Rookie .. Hall of Fame (shared/assets/branding/branding.rc.in).
+constexpr int kIconResources[] = {10206, 10207, 10208, 10209, 10210};
+constexpr int kRankCount = int(std::size(kIconResources));
 constexpr int kIconPixels = 192;
 
 struct Icon {
@@ -50,16 +40,6 @@ struct Icon {
   bool ready = false;
 };
 Icon g_icons[kRankCount];
-
-int RankIndex(const std::string& name) {
-  for (int i = 0; i < kRankCount; ++i)
-    if (name == kRanks[i].name) return i;
-  return -1;
-}
-
-ImU32 Color(uint32_t rgb, float alpha) {
-  return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, int(std::clamp(alpha, 0.0f, 1.0f) * 255));
-}
 
 // The icon PNG from the exe's resources, scaled to size x size straight RGBA.
 std::vector<uint8_t> DecodeIcon(int resource, int size) {
@@ -91,19 +71,16 @@ std::vector<uint8_t> DecodeIcon(int resource, int size) {
 }
 
 void DrawIcon(ImDrawList* draw, int rank, ImVec2 center, float size, float alpha) {
-  if (rank < 0 || !g_icons[rank].ready) return;
+  if (rank < 0 || rank >= kRankCount || !g_icons[rank].ready) return;
   const ImVec2 a(center.x - size / 2, center.y - size / 2), b(center.x + size / 2, center.y + size / 2);
   draw->AddImage(ImGui::GetIO().Fonts->TexRef, a, b, g_icons[rank].uv0, g_icons[rank].uv1,
-                 IM_COL32(255, 255, 255, int(alpha * 255)));
+                 IM_COL32(255, 255, 255, int(std::clamp(alpha, 0.0f, 1.0f) * 255)));
 }
 
-// A soft disc of light behind the icon (stacked translucent circles).
-void Glow(ImDrawList* draw, ImVec2 center, float radius, uint32_t rgb, float alpha) {
-  for (int i = 10; i >= 1; --i)
-    draw->AddCircleFilled(center, radius * float(i) / 10.0f, Color(rgb, alpha * 0.06f), 48);
-}
+// Play has to have stopped this long: the game's own cuts between play and its menus don't bring a card up.
+constexpr double kPlayOver = 1.5;
 
-constexpr float kSlideIn = 0.35f, kHold = 10.0f, kFadeOut = 0.8f;
+bool Playing() { return nhl::chat::Connected() && nhl::frame_pacing::InGameplay(); }
 
 }  // namespace
 
@@ -118,7 +95,7 @@ void NhlRatingCard::AddIcons(ImFontAtlas* atlas) {
   std::vector<uint8_t> decoded[kRankCount];
   ImFontAtlasRectId ids[kRankCount];
   for (int i = 0; i < kRankCount; ++i) {
-    decoded[i] = DecodeIcon(kRanks[i].resource, kIconPixels);
+    decoded[i] = DecodeIcon(kIconResources[i], kIconPixels);
     ids[i] = decoded[i].empty() ? ImFontAtlasRectId_Invalid : atlas->AddCustomRect(kIconPixels, kIconPixels);
   }
   // Build now so the icon pixels can be written before the drawer uploads the
@@ -146,7 +123,25 @@ NhlRatingCard::NhlRatingCard(rex::ui::ImGuiDrawer* drawer) : rex::ui::ImGuiDialo
 
 NhlRatingCard::~NhlRatingCard() { shared_->stop = true; }
 
+// NHL_RATING_CARD_TEST_LINE: a card for each made-up result in turn, for ever.
+void NhlRatingCard::PlayTestLines(std::shared_ptr<Shared> shared, std::string lines) {
+  const char* every = std::getenv("NHL_RATING_CARD_TEST");
+  const int seconds = std::max(10, every ? std::atoi(every) : 0);
+  for (size_t at = 0; !shared->stop;) {
+    for (int i = 0; i < seconds * 4 && !shared->stop; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    if (shared->stop) return;
+    const size_t end = std::min(lines.find(';', at), lines.size());
+    const std::string line = lines.substr(at, end - at);
+    at = end + 1 >= lines.size() ? 0 : end + 1;
+    const auto result = TestRankedResult(line.c_str());
+    REXLOG_INFO("[rating-card] test result {}: {:+} to {}", line, result.change, result.rating);
+    std::lock_guard lock(shared->mutex);
+    shared->pending = result;
+  }
+}
+
 void NhlRatingCard::Poll(std::shared_ptr<Shared> shared) {
+  if (const char* lines = std::getenv("NHL_RATING_CARD_TEST_LINE"); lines && *lines) return PlayTestLines(std::move(shared), lines);
   if (nhl::account::Username().empty()) return;
   const bool preview = std::getenv("NHL_RATING_CARD_TEST") != nullptr;
   std::optional<std::string> seen;  // the latest counted game when we started
@@ -156,7 +151,7 @@ void NhlRatingCard::Poll(std::shared_ptr<Shared> shared) {
   while (!shared->stop) {
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     const auto now = std::chrono::steady_clock::now();
-    const bool playing = nhl::chat::Connected() && nhl::frame_pacing::InGameplay();
+    const bool playing = Playing();
     if (playing) last_played = now;
     // Play just stopped: drop the minute-long wait scheduled during the match, so the
     // 4 s polling starts now (the result is counted ~2 s after the final whistle).
@@ -187,131 +182,46 @@ void NhlRatingCard::Poll(std::shared_ptr<Shared> shared) {
 }
 
 void NhlRatingCard::OnDraw(ImGuiIO& io) {
-  {
+  const double now = ImGui::GetTime();
+  const bool playing = Playing(), covered = nhl::level_card::Showing();
+  if (playing) played_at_ = now;
+  // The level card has the screen: this one steps back, and comes again after it unless it was on its way out.
+  if (shown_ && covered) {
+    const bool again = now - shown_at_ < RankCardSeconds(*shown_) - kRankCardExit;
+    REXLOG_INFO("[rating-card] the level card is up: {}", again ? "waiting for it" : "done");
     std::lock_guard lock(shared_->mutex);
-    if (shared_->pending) {
-      shown_ = std::move(shared_->pending);
-      shared_->pending.reset();
-      shown_at_ = ImGui::GetTime();
-    }
+    if (again && !shared_->pending) shared_->pending = std::move(shown_);
+    shown_.reset();
   }
-  if (!shown_) return;
-  const auto& r = *shown_;
-  const float t = float(ImGui::GetTime() - shown_at_);
-  if (t > kSlideIn + kHold + kFadeOut) {
+  if (!shown_) {
+    // A result waits here for the end of play and of the level card.
+    std::lock_guard lock(shared_->mutex);
+    if (!shared_->pending) return;
+    if (covered || now - played_at_ < kPlayOver) {
+      if (!held_) REXLOG_INFO("[rating-card] held until {}", covered ? "the level card is gone" : "play is over");
+      held_ = true;
+      return;
+    }
+    shown_ = std::move(shared_->pending);
+    shared_->pending.reset();
+    held_ = false;
+    shown_at_ = now;
+    REXLOG_INFO("[rating-card] drawn: {}, {:+} to {}, {} -> {}{} ({}x{})", RankCardKind(*shown_), shown_->change, shown_->rating, shown_->rank_before,
+                shown_->rank, shown_->forfeit ? ", forfeit" : "", int(io.DisplaySize.x), int(io.DisplaySize.y));
+  }
+  const float total = RankCardSeconds(*shown_);
+  // Play started under it: straight to its way out.
+  if (playing && now - shown_at_ < total - kRankCardExit) {
+    REXLOG_INFO("[rating-card] play started: leaving after {:.1f} s", now - shown_at_);
+    shown_at_ = now - (total - kRankCardExit);
+  }
+  const float t = float(now - shown_at_);
+  if (t >= total) {
+    REXLOG_INFO("[rating-card] done: {} {}", RankCardKind(*shown_), shown_->rating);
     shown_.reset();
     return;
   }
-  const float in = std::clamp(t / kSlideIn, 0.0f, 1.0f);
-  const float ease = 1.0f - (1.0f - in) * (1.0f - in);
-  const float alpha = t > kSlideIn + kHold ? 1.0f - (t - kSlideIn - kHold) / kFadeOut : ease;
-
-  const float s = std::clamp(io.DisplaySize.y / 1080.0f, 0.5f, 3.0f);
-  const float w = 620 * s, h = 210 * s;
-  const float x = (io.DisplaySize.x - w) / 2, y = (-h + (60 * s + h) * ease);
-  ImDrawList* draw = ImGui::GetForegroundDrawList();
-  ImFont* font = ChatFont() ? ChatFont() : ImGui::GetFont();
-  const float base = ChatFont() ? 26.0f : 13.0f;
-
-  const int rank = RankIndex(r.rank);
-  const int before = RankIndex(r.rank_before);
-  const bool placed = rank >= 0;
-  const uint32_t accent = placed ? kRanks[rank].color : 0xF26A21;
-
-  // Panel: the menus' navy with an accent stripe in the rank color.
-  draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(8, 20, 38, int(230 * alpha)));
-  draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + 4 * s), Color(accent, alpha));
-  draw->AddRectFilled(ImVec2(x, y + h - 2 * s), ImVec2(x + w, y + h), Color(0xF26A21, alpha * 0.9f));
-
-  // Icon column; a promotion glows and pulses.
-  const ImVec2 icon(x + 110 * s, y + h / 2 + 4 * s);
-  if (placed) {
-    if (r.promoted) {
-      const float pulse = 0.75f + 0.25f * std::sin(t * 4.0f);
-      Glow(draw, icon, 105 * s * pulse, accent, alpha);
-    }
-    DrawIcon(draw, rank, icon, 160 * s, alpha);
-  } else {
-    draw->AddCircle(icon, 62 * s, Color(0x8FA3BF, alpha * 0.8f), 48, 3 * s);
-    const char* q = "?";
-    const ImVec2 qs = font->CalcTextSizeA(base * 2.4f * s, FLT_MAX, 0, q);
-    draw->AddText(font, base * 2.4f * s, ImVec2(icon.x - qs.x / 2, icon.y - qs.y / 2), Color(0xFFFFFF, alpha * 0.9f), q);
-  }
-
-  // Text column.
-  const float tx = x + 225 * s;
-  float ty = y + 18 * s;
-  const auto text = [&](const std::string& str, float size, uint32_t rgb, float a, float at_x, float at_y) {
-    draw->AddText(font, size * s, ImVec2(at_x + 1.5f * s, at_y + 1.5f * s), IM_COL32(0, 0, 0, int(160 * a * alpha)),
-                  str.c_str());
-    draw->AddText(font, size * s, ImVec2(at_x, at_y), Color(rgb, a * alpha), str.c_str());
-    return font->CalcTextSizeA(size * s, FLT_MAX, 0, str.c_str());
-  };
-  // A rank from Unranked is the end of placement, not a promotion.
-  std::string header = r.promoted && placed ? (before < 0 ? "RANK REVEALED" : "PROMOTED")
-                       : r.forfeit           ? "RANKED RESULT  -  FORFEIT"
-                                             : "RANKED RESULT";
-  text(header, base * 0.7f, r.promoted && placed ? accent : 0x9FB3CC, 1.0f, tx, ty);
-  ty += 26 * s;
-
-  // Rating counting from the old value, then the change.
-  const float count = std::clamp((t - kSlideIn) / 1.2f, 0.0f, 1.0f);
-  const int shown_rating = int(std::lround(r.rating - r.change * (1.0f - count)));
-  const ImVec2 big = text(std::to_string(shown_rating), base * 2.1f, 0xFFFFFF, 1.0f, tx, ty);
-  char delta[16];
-  std::snprintf(delta, sizeof(delta), "%+d", r.change);
-  text(delta, base * 1.2f, r.change >= 0 ? 0x6CE38A : 0xFF6B6B, 1.0f, tx + big.x + 14 * s, ty + big.y * 0.32f);
-  ty += big.y + 2 * s;
-
-  if (placed) {
-    std::string name = kRanks[rank].name;
-    std::transform(name.begin(), name.end(), name.begin(), ::toupper);
-    const ImVec2 rn = text(name, base * 0.95f, accent, 1.0f, tx, ty);
-    if (r.promoted && before >= 0 && before != rank) {
-      // Where it came from: the old rank's small icon and name.
-      std::string from = kRanks[before].name;
-      std::transform(from.begin(), from.end(), from.begin(), ::toupper);
-      const float fx = tx + rn.x + 18 * s;
-      text("FROM", base * 0.55f, 0x8FA3BF, 1.0f, fx, ty + 6 * s);
-      DrawIcon(draw, before, ImVec2(fx + 62 * s, ty + rn.y / 2), 30 * s, alpha);
-      text(from, base * 0.55f, kRanks[before].color, 1.0f, fx + 82 * s, ty + 6 * s);
-    }
-    ty += rn.y + 10 * s;
-    // Progress through this rank towards the next.
-    const int lower = kRanks[rank].from;
-    const int upper = rank + 1 < kRankCount ? kRanks[rank + 1].from : lower;
-    const float bw = w - (tx - x) - 30 * s, bh = 10 * s;
-    const auto fraction = [&](float rating) {
-      return upper > lower ? std::clamp((rating - lower) / float(upper - lower), 0.0f, 1.0f) : 1.0f;
-    };
-    const float from_f = r.promoted ? 0.0f : fraction(float(r.rating - r.change));
-    const float fill = from_f + (fraction(float(r.rating)) - from_f) * count;
-    draw->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + bw, ty + bh), IM_COL32(255, 255, 255, int(40 * alpha)), 4 * s);
-    draw->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + bw * fill, ty + bh), Color(accent, alpha), 4 * s);
-    ty += bh + 6 * s;
-    char next[64];
-    if (upper > lower && r.to_next && !r.next_rank.empty())
-      std::snprintf(next, sizeof(next), "%d TO %s", *r.to_next, r.next_rank.c_str());
-    else
-      std::snprintf(next, sizeof(next), "TOP RANK");
-    std::string label = next;
-    std::transform(label.begin(), label.end(), label.begin(), ::toupper);
-    text(label, base * 0.55f, 0x9FB3CC, 1.0f, tx, ty);
-  } else {
-    // Still placing: one pip per placement game.
-    char label[48];
-    std::snprintf(label, sizeof(label), "PLACEMENT %d/%d", r.placement_played, r.placement_required);
-    const ImVec2 pl = text(label, base * 0.95f, 0xFFFFFF, 1.0f, tx, ty);
-    ty += pl.y + 12 * s;
-    for (int i = 0; i < r.placement_required && i < 10; ++i) {
-      const ImVec2 c(tx + 9 * s + i * 26 * s, ty + 6 * s);
-      if (i < r.placement_played)
-        draw->AddCircleFilled(c, 8 * s, Color(0xF26A21, alpha), 20);
-      else
-        draw->AddCircle(c, 8 * s, Color(0x8FA3BF, alpha), 20, 2 * s);
-    }
-    text("RANK REVEALED AFTER PLACEMENT", base * 0.5f, 0x9FB3CC, 1.0f, tx, ty + 20 * s);
-  }
+  DrawRankCard(ImGui::GetForegroundDrawList(), *shown_, t, io.DisplaySize);
 }
 
 }  // namespace nhl::ui

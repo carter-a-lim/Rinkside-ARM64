@@ -20,6 +20,8 @@ namespace nhl::observer {
 // True on an observer whose match uses the 2-player comm: every OSDK mode but the team modes
 // 3/5/7/8/9/10, the test sub_8313D450 makes when it picks the comm.
 bool PairComm(uint8_t* base);
+// The match's mode, which its players' menus set and this copy's did not.
+void TakeGameMode(uint8_t* base);
 // StartMatch prep: forget the pair's slots, gate and saved inputs.
 void ResetPair();
 // One TICK frame through the 2-player comm's rules; keeps the feeder's slot map current.

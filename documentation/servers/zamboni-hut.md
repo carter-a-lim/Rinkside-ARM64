@@ -41,12 +41,15 @@ Blaze host: `documentation/servers/blaze.md`.
    tables (`UltimateDatabase.CreateTables`, all `IF NOT EXISTS`) so a new database starts with HUT on.
    `ResetClubs`: when the code's `ClubsGeneration` is above the one stored in `hut_reset`, deletes every club in one
    transaction (`hut_watching`, `hut_offer_info`, `hut_trade_info`, `hut_sales`, `hut_cards`, `hut_squad_info`, `hut_gamer_info`,
-   `hut_version_info`, `hut_general_info`, `hut_tournaments`, `hut_name_reservations`, and the `HutSeason` user
-   settings), stores the generation and logs `clubs reset to generation N`; an advisory lock keeps the two
+   `hut_general_info`, `hut_tournaments`, `hut_name_reservations`, `hut_credit_grants`, and the `HutSeason` user
+   settings), raises every `hut_version_info` (a game left running reads its decks again), stores the generation and logs `clubs reset to generation N`; an advisory lock keeps the two
    blue/green slots from both doing it. Every player then gets Name Your Team, the Starter Pack and
    `HutStartingCredits` (name reservations go too, because `IsFirstTeam` gives the starting coins only to a
    player with at most one reservation). Generation 1 (2026-11-27): the end of the unlimited-coins sandbox.
-   Raise it to make everyone start over again.
+   Generation 2 (2026-12-24): everyone starts over on the new packs, odds and prices. Raise it to make everyone start
+   over again. The first start of such a build does it, wherever it is deployed, and `--rollback` does not bring clubs
+   back: dump the `hut_*` tables and `user_settings` first (no daily backup has them), and have the old slot stopped,
+   not draining (its players could save parts of an old club again). Check: `rinkside-blaze-harness hutreset`.
 2. `LoadStaticTables`: for each `Static/*.sql` (ordered), if its SHA-256 differs from `hut_static_files`, it
    rewrites `public.fcc12_` to `public.fcc_`, then in one transaction drops and recreates the table and bulk
    imports the `COPY` rows (so blue/green slots keep serving the old table until the new one is complete). After
@@ -115,16 +118,16 @@ read any club's card only to show it. Responses often carry `mUserId = 0` (the c
 | 701 | ISStart | `ISStartAsync` | list a card: `HutTradeManager.InsertTrade`; a start or buy-out (0 = none) over the card's `PriceCeiling` is listed at the ceiling (see Key flows: auction coin transfers) |
 | 702 | ISSearch | `ISSearchAsync` | `SearchTradesAsync` |
 | 703 | ISViewTrade | `ISViewTradeAsync` | `ViewTradeAsync`; `REM` 1 clears a finished trade of the caller's (as seller or bidder) from the trade pile (`HardDeleteTrade`) |
-| 704 | ISOfferTrade | `ISOfferTradeAsync` | bid or card offer: `InsertOffer`; refused (`TRADE_MISMATCH`) on one's own listing, above the card's price ceiling, or after 3 buys from that seller in 24 hours |
+| 704 | ISOfferTrade | `ISOfferTradeAsync` | bid or card offer: `InsertOffer`; each refusal has its own error (Key flows, Auction refusals) |
 | 705 | ISGetOffers | `ISGetOffersAsync` | `SearchOffersAsync` |
 | 706 | ISAdminOffer | `ISAdminOfferAsync` | seller accepts or rejects an offer |
-| 707 | squadLoad | `SquadLoadAsync` | a squad (own and make active, or another user's by `mUserId`); another club with no squad id: its active squad (see Key flows). Made active only if the squad is the caller's: older servers unset every squad of a club given a squad id it did not own, and such a club was never an offline opponent (repaired at startup: a club with no active squad gets its first) |
+| 707 | squadLoad | `SquadLoadAsync` | a squad (own and make active, or another user's by `mUserId`); another club with no squad id: its active squad (see Key flows), refused (`UNKNOWN`: "This team does not have a valid roster") when its lineup is not full. Made active only if the squad is the caller's: older servers unset every squad of a club given a squad id it did not own, and such a club was never an offline opponent (repaired at startup: a club with no active squad gets its first) |
 | 708 | squadSave | `SquadSaveAsync` | `HutManager.SaveSquadInfo`: `SQID` 0 inserts a new squad, any other id updates that squad of the caller's (`CARDHOUSE_ERR_UNKNOWN` if it is not theirs) |
 | 709 | getSquadList | `GetSquadListAsync` | squad summaries; active squad first |
 | 710 | squadRename | `SquadRenameAsync` | |
 | 711 | squadLoadActive | `SquadLoadActiveAsync` | active squad plus active badge/kit/stadium cards |
 | 712 | squadDelete | `SquadDeleteAsync` | `HardDeleteSquad` |
-| 713 | squadSearch | `SquadSearchAsync` | Single Player's opponents (the game's EAUHL 24/7 league): up to 10 random other clubs, each with its active squad, or its first when none is active. An empty list leaves only the game's own teams (rig 2026-12-20: Krefeld in place of the other club) |
+| 713 | squadSearch | `SquadSearchAsync` | Single Player's opponents (the game's EAUHL 24/7 league): up to 10 random other clubs, each with its active squad, or its first when none is active, of the squads with a full lineup (Key flows, Opponents without a goalie). An empty list leaves only the game's own teams (rig 2026-12-20: Krefeld in place of the other club) |
 | 800 | stickerBookStats2 | `StickerBookStats2Async` | collection counts per context (top, per league/year); with `AHSD` set, `AHST` holds the Auction Assistant's prices of the card `VALU` names (`HutTradeManager.AuctionHistory`) |
 | 802 | stickerBookSearch | `StickerBookSearchAsync` | `HutManager.GetCardList(userId, request)`; with `AHSD`, `AHST` holds the Auction Assistant's prices of the cards found |
 | 803 | activateCard | `ActivateCardAsync` | make a kit/logo/other card active (kit state from the card's own home/away byte, not the client's guess) |
@@ -158,7 +161,7 @@ touch when adding an RPC; then add Request/Response structs and the handler over
 | `hut_cards` | `card_id` (bigserial) | one row per owned card (`user_id`, `db_id`, `deck_type`, `state_id`, `sub_type`, rating, attributes, stats, `list_training_cards`, `uses_remaining`, `team_id`, `changed_team` (the team a Change Team card gave, else NULL), ...); index `(user_id, deck_type, sub_type)` |
 | `hut_trade_info` | `trade_id` | auction listing: `card_id`, `starting_price`, `highest_bid`, `buy_out_price`, `trade_state`, `duration_seconds`, `created_at_seconds`; index `(trade_state)` |
 | `hut_offer_info` | `offer_id` | bids and card offers: `trade_id`, `offer_state`, `credits`, `card_ids`; index `(trade_id)` |
-| `hut_credit_grants` | `user_id` | accounts that had the starting credits (kept by `resetUser`) |
+| `hut_credit_grants` | `user_id` | accounts that had the starting credits (kept by `resetUser`, emptied by the `ClubsGeneration` reset) |
 | `hut_watching` | `(user_id, trade_id)` | watch list |
 | `hut_sales` | `sale_id` | every trade done, for good (see Key flows: Sales ledger) |
 | `hut_tournaments` | `(user_id, tournament_type)` | `tournament_data BYTEA` (opaque client blob) |
@@ -270,8 +273,23 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   70: 1,500; 70-74: 3,000; 75-79: 7,500; 80-84: 25,000; 85-89: 60,000; 90+: 150,000; non-players 5,000; rares half
   again), above what packs make such a card worth. A dearer listing goes up at the ceiling; a bid or offer over it is
   refused. There is no lowest price (0 is a listing without a start). A club cannot bid on its own listing and buys at
-  most 3 cards from one seller in 24 hours (`PairBuysPerDay`, counted in `hut_sales`). The game's only word for a
-  refusal is "There was a server error and your request was not processed".
+  most 3 cards from one seller in 24 hours (`PairBuysPerDay`, counted in `hut_sales`).
+- **Auction refusals** (`InsertOffer`, 704; #540): the auction screens show the text of the server's error code (guest
+  `sub_82F95520` maps code to key), so the code is the message. Until 2026-12-23 every refusal but missing coins was
+  `TRADE_MISMATCH`, "An error has occurred. Please try again.". `NOT_ENOUGH_CREDITS` and `TRADE_CLOSED` (bought, ended,
+  or its time ran out) have the game's own texts; the others get theirs from `tools/content/roster_default.py`
+  `HUT_TRADE_ERRORS`, in the roster pack (with an older pack they stay generic): `PERMISSION_DENIED` 3 buys from the
+  seller in 24 hours, `CARD_MISMATCH` over the price ceiling, `TRADE_YOUR_CARD`, `TRADE_CARD_ALREADY_OFFERED` (25) an
+  offered card that is not free, `TRADE_MISMATCH` not over the standing bid. Deploy the servers before that pack: an
+  older server answers `TRADE_MISMATCH` for all of them.
+  A listing's own prices are always payable: a new card set re-rates owned cards, and a buy-out over the new, lower
+  ceiling was refused until the listing ran out. The high bidder's own bid is refunded before the new one is charged.
+- **Opponents without a goalie** (#515): a squad keeps the ids of cards its club has sold, quick sold or put on the Trade
+  Pile, and `squadLoad` returns an empty card for them; the game then has no player there (guest `sub_82F82DE0`), so such a
+  club played with six skaters and no goalie. Places 1-18 of `players` are the skaters, 19-20 the goalies, the rest
+  scratches. `FULL_LINEUP` (`hut/store.rs`; `HutManager.FullLineup`) wants 20 different cards of the club's own
+  collection there, goalies in the last two only. A squad id given with 707 is loaded as it is (online games).
+  Check for both: `rinkside-blaze-harness hutmarket`.
 - **Sales ledger** (`hut_sales`, 2026-12-21): every trade done is written there by `ExecuteTrade` (type, coins, number of
   cards given, both clubs, time) and stays. The trade's own rows do not: the game clears a closed trade as soon as one
   side has seen it (`ISViewTrade` `REM` 1), which took the last price and the day's count with it.
@@ -485,7 +503,34 @@ packs' `KitAlternative`): `6500000 + 50000 if light (away) + number * 1000 + tea
 home or away from that DBID (`online/client/hut/uniforms.cpp`), and the servers send the number as the card's jersey
 (`other_jersey` / `UltimateTeam.OtherJersey`, used by `UniformOf`), so the club plays in that jersey. NHL 12's own
 alternative kit rows (6500000-6500248, which the game never drew) are dropped. A jersey's picture is
-`jersey_<style>_<art>_<picture>` from its `stockteamjerseys` row (`RLVc`, `TccF`), not its number. Arena cards
+`jersey_<style>_<art>_<picture>` from its `stockteamjerseys` row (`RLVc`, `TccF`), not its number.
+
+A card whose picture is missing hangs the list it is in. A card counts as loaded when all its pictures are
+(`cardsmain.big` `BaseCard.onAssetLoaded`), it asks for its own ones with the image loader's 20-frame timeout off
+(`stdcontrols.big` `Cafe2_ImageLoader.setImage(file, callback, useTimeout = false)`), and a list shows its cards and
+takes input only when every card has loaded. In New Items (a pack's cards until they are moved, the first screen while
+there are any) that is all of Hockey Ultimate Team, at every entry: the right count, an empty list, no way out.
+Signing in again does not help: a club's free jerseys leave New Items for the collection only at its first getDeckInfo
+of a server run (`keep_kits_and_badges_in_collection`), and after a server restart the card hangs My Collection instead.
+SHL team 65's jerseys (6300065, 6400065) did it until 2026-12-23 (issue 541): the 2026-12-19 roster names
+`jersey_0_81_4` and `_5` for them, the game has only `jersey_1_81_0` and `_1`. So `team_cards` keeps a jersey card
+only with the picture of the very jersey it is, and prints those it leaves out: **run it again with every roster
+update that changes jerseys**. At start both servers turn an owned jersey card the set no longer has into another of
+its side that the club lacks, of its team, else its league (`UltimateTeamHost.ReplaceUndrawableJerseys`, Rust
+`schema::replace_undrawable_jerseys`); the card keeps its id, pile and state, and the club's versions rise. Check:
+`rinkside-blaze-harness hutpacks`, section "jerseys with no picture".
+
+A card sent without its stats hangs the list the same way (issues 541, 549, 2026-12-24). The game reads the cards of
+New Items one after another into one record it clears once (`sub_82FB01B0`), and `sub_82FAAC00` writes only the stats
+(`STAT`) and strings (`STRD`) a card brings, so a card with an empty list keeps those of the card before it. A jersey,
+logo or arena card takes `STAT[0]` as its asset and `STAT[3]` as its kind (`sub_82F991C8`): a jersey after a coach asked
+for the jersey of the coach's boost mask, which most teams lack (the game log has `jersey_1_-1_0.big` not found), and a
+logo after a +2 training card was drawn as a jersey. Any pack with gear could do it. Restarting the game did not
+help: jerseys and logos leave New Items at a club's first sign-in after a server start only. So every card is sent with all 6
+stats and 4 strings, whatever is stored (`Hut::complete` / `HutHelper.Complete`, for new cards and read ones); a club
+that was stuck is freed as its list is read again. Check: `rinkside-blaze-harness hutcards`, section "whole cards".
+
+Arena cards
 (6200000-6200005) draw `cards/cards_stadium/cards_stadium_<n>` and `stadium_backgrounds/common_<level>`. Their
 "Capacity" read "undefined" until the client's kind tests (`sub_82F99A40` and the jersey and logo ones, which read
 the card's +672 kind byte the server does not send) answered by the DBID range too (`online/client/hut/uniforms.cpp`):

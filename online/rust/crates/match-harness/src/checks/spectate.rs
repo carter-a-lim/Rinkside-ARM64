@@ -39,6 +39,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "spectate.slots_polled_routed_and_draining",
                 covers: &["test_slots.ObserverSlotsTest.test_blaze_apis", "test_slots.ObserverSlotsTest.test_polled_and_routed_per_slot",
                           "test_slots.WatchDrainingSlotTest.test_draining_slot_not_offered"], run: slots_polled },
+        Check { name: "spectate.private_games", covers: &[], run: private_games },
         Check { name: "spectate.one_url_is_todays_observers",
                 covers: &["test_slots.ObserverSlotsTest.test_one_url_is_todays_observers"], run: one_url },
         // --- the rink feed ---
@@ -142,6 +143,11 @@ fn blaze(list: Value) -> R<(Fake, Arc<Mutex<(u16, Value)>>)> {
         if req.path.ends_with("/spectatable") {
             let (st, v) = s2.lock().unwrap().clone();
             Reply::json(st, &v)
+        } else if req.path.ends_with("/join-grant") {
+            // The lobby's password is "secret"; the match server says who is a friend.
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if b["password"] == json!("secret") || b["friend"] == json!(true) { Reply::json(200, &json!({})) }
+            else { Reply::json(403, &json!({"error": "wrong password"})) }
         } else {
             Reply::empty(404)
         }
@@ -369,10 +375,12 @@ fn watch_flow(c: &Ctx) -> R {
     let (st, p) = s.get_t("/api/spectate/pending", &token)?;
     eq!((st, p["gameId"].clone(), p["mode"].clone()), (200, json!("42"), json!("teamplay")), "{p}");
     eq!(p["id"], sent["id"]);
-    eq!(s.get_t("/api/spectate/pending", &token)?, (204, Value::Null));
+    // Handed out again until a game says what became of it: the one that took it may have closed.
+    eq!(s.get_t("/api/spectate/pending", &token)?, (200, p.clone()));
     eq!(s.post_t("/api/spectate/ack", json!({"id": p["id"], "result": "nope"}), &token)?.0, 400);
     eq!(s.post_t("/api/spectate/ack", json!({"id": "made-up", "result": "busy"}), &token)?.0, 404);
     eq!(s.post_t("/api/spectate/ack", json!({"id": p["id"], "result": "busy"}), &token)?.0, 200);
+    eq!(s.get_t("/api/spectate/pending", &token)?, (204, Value::Null));
     let (_, st2) = s.get_t("/api/spectate/status", &token)?;
     eq!((st2["state"].clone(), st2["client"].clone(), st2["gameId"].clone()), (json!("busy"), json!(true), json!("42")), "{st2}");
     eq!(s.post_t("/api/spectate", json!({"gameId": "42"}), &token)?.1["status"], json!("sent"));
@@ -425,7 +433,7 @@ fn request_expires(c: &Ctx) -> R {
     let token = e.s.register("user_1")?;
     eq!(e.s.post_t("/api/spectate", json!({"gameId": "42"}), &token)?.0, 200);
     eq!(e.s.get_t("/api/spectate/status", &token)?.1["state"], json!("waiting"));
-    std::thread::sleep(Duration::from_secs(62)); // SPECTATE_TTL 60 s
+    std::thread::sleep(Duration::from_secs(182)); // SPECTATE_TTL 180 s
     eq!(e.s.get_t("/api/spectate/status", &token)?.1["state"], json!("expired"));
     eq!(e.s.get_t("/api/spectate/pending", &token)?.0, 204);
     Ok(())
@@ -573,6 +581,36 @@ fn slots_polled(c: &Ctx) -> R {
     ensure!(v.next_data(Duration::from_secs(2)).is_none(), "a delay-30 game's batch came at once");
     drop(v);
     drop(s);
+    Ok(())
+}
+
+/// Spectate on a match that is on no public list: its password or a friend in it lets the account
+/// watch, as they let it join. One Blaze does not call watchable, or one's own, is refused.
+fn private_games(c: &Ctx) -> R {
+    let e = Env::new(c, json!({}))?;
+    let live = |id: &str, player: &str, access: &str, watch: bool| {
+        let mut g = game(id, &[player]);
+        g["join"] = json!({"ok": false, "why": "every position is taken", "access": access, "in_progress": true, "watch": watch, "open": []});
+        g
+    };
+    let (viewer, friend) = (e.s.register("Dee_1")?, e.s.register("Fay_1")?);
+    presence(&e.s, None, json!([live("61", "Ann_1", "password", true), live("62", "Fay_1", "friends", true),
+                                live("63", "Ann_1", "public", false), live("64", "Dee_1", "public", true)]), false)?;
+    let watch = |body: Value| e.s.post_t("/api/spectate", body, &viewer);
+    eq!(lobbies_game(&e.s, "61")?.unwrap()["join"]["watch"], json!(true));
+    eq!(watch(json!({"gameId": "61"}))?.0, 403);
+    eq!(watch(json!({"gameId": "61", "password": "nope"}))?.0, 403);
+    eq!(watch(json!({"gameId": "61", "password": "secret"}))?.0, 200);
+    eq!(e.s.get_t("/api/spectate/pending", &viewer)?.1["seat"], json!(""));
+    eq!(watch(json!({"gameId": "62"}))?.0, 403);
+    eq!(watch(json!({"gameId": "63"}))?.0, 404);
+    eq!(watch(json!({"gameId": "64"}))?.0, 409);
+    eq!(e.s.post_t("/api/friends", json!({"username": "Fay_1"}), &viewer)?.0, 200);
+    eq!(e.s.post_t("/api/friends", json!({"username": "Dee_1"}), &friend)?.0, 200);
+    eq!(watch(json!({"gameId": "62"}))?.0, 200);
+    presence(&e.s, None, json!([live("61", "Ann_1", "public", true)]), true)?;
+    eq!(lobbies_game(&e.s, "61")?.unwrap()["join"]["watch"], json!(false), "a draining server's game");
+    eq!(watch(json!({"gameId": "61"}))?.0, 404);
     Ok(())
 }
 

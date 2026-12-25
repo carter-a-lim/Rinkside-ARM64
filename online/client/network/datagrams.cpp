@@ -21,8 +21,8 @@
 #include <rex/system/xevent.h>
 #include <rex/kernel/xboxkrnl/threading.h>
 #include "shared/diagnostics/dev_watch.h"
-#include "online/client/social/voice.h"
 #endif
+#include "online/client/social/voice.h"
 #include "online/client/network/direct_path.h"
 #include "online/client/network/peer_address.h"
 #include "online/client/spectating/observer.h"
@@ -375,9 +375,7 @@ void TunnelReceive() {
       continue;
     }
     if (buf[4] == 11 || buf[4] == 13) {  // voice chat (online/client/social/voice.h)
-#ifndef __APPLE__
       nhl::voice::OnTunnelPacket(buf.data(), n);
-#endif
       continue;
     }
     if (buf[4] == 17) {  // PROBE-START: ping a player directly (online/client/network/direct_path.h)

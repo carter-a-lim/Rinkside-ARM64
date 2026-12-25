@@ -39,6 +39,7 @@
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/observer.h"
 #include "online/client/network/online.h"
+#include "online/client/ui/nhl_spectator_menu.h"
 
 namespace {
 
@@ -185,7 +186,7 @@ u32 NhlXamInputGetState(u32 user_index, u32 flags,
       static const bool mixed = std::getenv("NHL_DEV_PAD_KBM") != nullptr;
       if (mixed) nhl::menu_kbm::Apply(actual_user_index, &result, dst);
       if (result == kXErrorSuccess && (nhl::g_block_guest_input.load(std::memory_order_relaxed) ||
-                                       nhl::g_chat_typing.load(std::memory_order_relaxed) || nhl::level_card::HoldsInput())) {
+                                       nhl::g_chat_typing.load(std::memory_order_relaxed) || nhl::level_card::HoldsInput() || nhl::spectator_menu::HoldsInput())) {
         std::memset(dst, 0, sizeof(*dst));
       }
       if (result == kXErrorSuccess) nhl::menu_kbm::FilterButtons(dst);
@@ -216,7 +217,7 @@ u32 NhlXamInputGetState(u32 user_index, u32 flags,
   // big-endian guest fields too). Reporting every slot as connected would make
   // the game see extra pads join.
   if ((nhl::g_block_guest_input.load(std::memory_order_relaxed) ||
-       nhl::g_chat_typing.load(std::memory_order_relaxed) || nhl::level_card::HoldsInput() ||
+       nhl::g_chat_typing.load(std::memory_order_relaxed) || nhl::level_card::HoldsInput() || nhl::spectator_menu::HoldsInput() ||
        (InputNeedsFocus() && !HasFocus())) &&
       input_state && result == kXErrorSuccess) {
     rex::input::X_INPUT_STATE* dst = input_state;

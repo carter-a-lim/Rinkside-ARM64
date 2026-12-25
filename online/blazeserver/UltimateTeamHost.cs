@@ -41,6 +41,7 @@ public class UltimateTeamHost : IServerProvider
             MigrateTraining(connectionString);
             FillConsumableAttributes(connectionString);
             RenumberLogoCards(connectionString);
+            ReplaceUndrawableJerseys(connectionString);
             UltimateTeam.JerseyNumbers = LoadJerseyNumbers(connectionString);
             UltimateTeam.KitUniforms = LoadKitUniforms(connectionString);
             UltimateTeam.BadgeTeams = LoadBadgeTeams(connectionString);
@@ -178,13 +179,16 @@ public class UltimateTeamHost : IServerProvider
     // no club (CARDHOUSE_ERR_NO_PLAYER_INFO) and opens Name Your Team and the Starter Pack.
     // The generation is stored in hut_reset, so the other blue/green slot and later starts
     // leave the new clubs alone. Generation 1 (2026-11-27): the end of the unlimited-coins
-    // sandbox, every club starts on HutStartingCredits.
-    public const int ClubsGeneration = 1;
+    // sandbox, every club starts on HutStartingCredits. Generation 2 (2026-12-24): everyone starts
+    // over on the new packs, odds and prices; hut_credit_grants goes too, or nobody who had the
+    // starting coins before would get them. hut_version_info stays and is raised: a game left running
+    // holds its decks by these numbers, and a new club counting from 1 again could match them.
+    public const int ClubsGeneration = 2;
 
     private static readonly string[] ClubTables =
     {
         "hut_watching", "hut_offer_info", "hut_trade_info", "hut_sales", "hut_cards", "hut_squad_info",
-        "hut_gamer_info", "hut_version_info", "hut_general_info", "hut_tournaments", "hut_name_reservations"
+        "hut_gamer_info", "hut_general_info", "hut_tournaments", "hut_name_reservations", "hut_credit_grants"
     };
 
     private static void ResetClubs(string connectionString)
@@ -215,6 +219,9 @@ public class UltimateTeamHost : IServerProvider
                            "ELSE (SELECT COUNT(*) FROM hut_gamer_info) END") is long n ? n : 0;
         foreach (var table in ClubTables)
             Run($"DO $$ BEGIN IF to_regclass('public.{table}') IS NOT NULL THEN DELETE FROM {table}; END IF; END $$");
+        Run("DO $$ BEGIN IF to_regclass('public.hut_version_info') IS NOT NULL THEN UPDATE hut_version_info SET " +
+            "escrow_version = COALESCE(escrow_version, 0) + 1, general_version = COALESCE(general_version, 0) + 1, " +
+            "unassigned_version = COALESCE(unassigned_version, 0) + 1; END IF; END $$");
         Run("DO $$ BEGIN IF to_regclass('public.user_settings') IS NOT NULL THEN " +
             $"DELETE FROM user_settings WHERE config_key = '{Components.Blaze.SportsSeasonsComponent.SettingKey}'; END IF; END $$");
         Run("DELETE FROM hut_reset");
@@ -280,6 +287,32 @@ public class UltimateTeamHost : IServerProvider
             "  WHERE h.sub_type = 13 AND h.team_id = b.teamid AND h.db_id = 6000000 + h.team_id AND h.db_id <> b.carddbid; " +
             "END IF; END $$", conn);
         cmd.ExecuteNonQuery();
+    }
+
+    // A jersey card the card set no longer has (tools/content/hut_cards.py leaves out one whose picture the game
+    // lacks) keeps the list it is in blank and without input for good; in New Items, the first screen, that is all
+    // of Hockey Ultimate Team (issue 541). It becomes another jersey of its side, one the club lacks, if there is one
+    // of its team, else of its league; the card stays the same one (id, pile, active or listed). The clubs' versions rise, so the
+    // game reads its lists again. Same SQL as Rust hut/schema.rs UNDRAWABLE_JERSEYS.
+    private static void ReplaceUndrawableJerseys(string connectionString)
+    {
+        using var conn = new NpgsqlConnection(connectionString);
+        conn.Open();
+        using var cmd = new NpgsqlCommand(
+            "WITH bad AS (SELECT card_id, user_id, db_id, team_id, formation_id FROM hut_cards h WHERE sub_type = 11 " +
+            "  AND NOT EXISTS (SELECT 1 FROM fcc_kitcards k WHERE k.carddbid = h.db_id)), " +
+            "pick AS (SELECT b.card_id, b.db_id AS old_id, k.carddbid, k.teamid FROM bad b CROSS JOIN LATERAL ( " +
+            "  SELECT f.carddbid, f.teamid FROM fcc_kitcards f WHERE f.isaway = (b.formation_id = 1) AND (NOT f.alternative OR f.teamid = b.team_id) " +
+            "  ORDER BY EXISTS (SELECT 1 FROM hut_cards o WHERE o.user_id = b.user_id AND o.db_id = f.carddbid), f.teamid <> b.team_id, " +
+            "    (SELECT l.leagueid FROM fcc_leagues l WHERE l.teamid = f.teamid LIMIT 1) IS DISTINCT FROM " +
+            "    (SELECT l.leagueid FROM fcc_leagues l WHERE l.teamid = b.team_id LIMIT 1), random() LIMIT 1) k), " +
+            "moved AS (UPDATE hut_cards h SET db_id = p.carddbid, team_id = p.teamid FROM pick p " +
+            "  WHERE h.card_id = p.card_id AND h.db_id = p.old_id RETURNING h.user_id), " +
+            "raised AS (UPDATE hut_version_info SET escrow_version = escrow_version + 1, general_version = general_version + 1, " +
+            "  unassigned_version = unassigned_version + 1 WHERE user_id IN (SELECT user_id FROM moved)) " +
+            "SELECT COUNT(*) FROM moved", conn);
+        if (cmd.ExecuteScalar() is long and > 0 and var n)
+            Logger.Info($"HUT: {n} jersey cards with no picture became another jersey");
     }
 
     private static Dictionary<uint, uint> LoadBadgeTeams(string connectionString)

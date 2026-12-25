@@ -39,7 +39,8 @@ enum Kind {
     GoalieLoss,
     /// A skater's game not won that went to overtime or a shootout (games.ovrt / games.shoo).
     SkaterOvertimeLoss,
-    /// The average over the last 10 games at this position.
+    /// The average over the last 10 games at this position. A grade outside 0..100 is left out: the
+    /// game reports one that is no number as 0x80000000, and crashes on an average made from it (#538).
     Last10(&'static str, i64),
     /// The player level's XP (`level`), summed over the games since EashlLevelSince.
     Xp,
@@ -574,7 +575,7 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forf
             Kind::Xp => format!("COALESCE(SUM({}) FILTER (WHERE created_at >= TIMESTAMP '{since}'), 0) \
                 + COALESCE((SELECT SUM(xp_game + xp_win) FROM unreported WHERE created_at >= TIMESTAMP '{since}'), 0)", game_xp()),
             Kind::LastXp(part) => format!("COALESCE((SELECT {part}_xp FROM latest), 0)"),
-            Kind::Last10(c, p) => format!("COALESCE(ROUND((SELECT AVG({c}) FROM (SELECT {c} FROM mine WHERE {} \
+            Kind::Last10(c, p) => format!("COALESCE(ROUND((SELECT AVG({c}) FROM (SELECT {c} FROM mine WHERE {} AND COALESCE({c}, 0) BETWEEN 0 AND 100 \
                 ORDER BY created_at DESC LIMIT 10) w)), 0)", at_position(p)),
         };
         format!("CAST({x} AS BIGINT)")

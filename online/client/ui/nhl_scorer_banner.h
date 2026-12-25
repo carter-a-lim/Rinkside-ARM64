@@ -35,6 +35,7 @@ class NhlScorerBanner : public rex::ui::ImGuiDialog {
   double cut_at_ = -1;     // card time of the last camera cut (b.cuts), -1 none
   uint32_t cuts_seen_ = 0;
   float visible_ = 1.0f;    // fades to 0 while the scorer is out of the shot
+  float hidden_ = 0;        // seconds it spent faded out: the card stays that much longer
   ImVec2 last_off_{};       // where he was, out of the shot (for the log)
   ImVec2 anchor_{};          // the scorer's point on screen, followed smoothly
   bool have_anchor_ = false;

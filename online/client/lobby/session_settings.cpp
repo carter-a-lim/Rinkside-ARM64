@@ -42,6 +42,9 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
+#ifdef __APPLE__
+#include "shared/app/macos/guest_pages.h"
+#endif
 #include <rex/types.h>
 
 #ifdef _WIN32
@@ -99,6 +102,12 @@ void StoreWord(uint8_t *p, uint32_t value) {
 // A word of the game's image (the text tables are in its read-only data).
 void StoreImage(uint8_t *base, uint32_t va, uint32_t value) {
   uint8_t *p = base + va;
+#ifdef __APPLE__
+  uint32_t word;
+  StoreWord(reinterpret_cast<uint8_t*>(&word), value);
+  if (!nhl::mac::WriteData(p, &word, sizeof(word)))
+    REXLOG_WARN("[session] cannot update setting at {:08X}", va);
+#else
 #ifdef _WIN32
   DWORD old = 0;
   const bool changed = VirtualProtect(p, 4, PAGE_READWRITE, &old) != 0;
@@ -106,6 +115,7 @@ void StoreImage(uint8_t *base, uint32_t va, uint32_t value) {
   StoreWord(p, value);
 #ifdef _WIN32
   if (changed) VirtualProtect(p, 4, old, &old);
+#endif
 #endif
 }
 

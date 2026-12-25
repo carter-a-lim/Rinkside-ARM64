@@ -79,7 +79,7 @@ The launcher stores its own session and configuration in
 requests to the community service include the same hashed device identifier
 as the standalone Mac client. A private pipe carries the session to the
 native entry point. Only the game ticket goes to the game process. The
-helper handles authenticated chat requests in the background.
+helper handles authenticated chat requests and [live score reports](../../documentation/macos.md#live-scores-and-player-positions) in the background.
 
 The bundled game and standalone app share [player profiles](../../documentation/macos.md#player-profiles).
 Your favorite team and in-game controls are saved separately for offline play

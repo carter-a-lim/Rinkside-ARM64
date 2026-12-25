@@ -42,6 +42,9 @@
 #include <rex/logging.h>
 
 #include "generated/default/nhllegacy_init.h"
+#ifdef __APPLE__
+#define compare Compare
+#endif
 
 namespace {
 

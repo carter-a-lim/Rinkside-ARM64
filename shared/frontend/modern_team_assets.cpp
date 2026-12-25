@@ -8,14 +8,21 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef __APPLE__
+#include "shared/app/macos/community.h"
+#include <unistd.h>
+#else
 #include <wincodec.h>
 #include <windows.h>
 #include <wrl/client.h>
+#endif
 
 namespace nhl::modern {
 namespace {
 using Bytes = std::vector<uint8_t>;
+#ifndef __APPLE__
 using Microsoft::WRL::ComPtr;
+#endif
 std::atomic<unsigned> ready{0};
 uint32_t Word(std::span<const uint8_t> b, size_t p) {
   if (p > b.size() || b.size() - p < 4)
@@ -123,6 +130,9 @@ std::vector<Entry> Parse(const Bytes &input) {
     throw std::runtime_error("unexpected BIG directory size");
   return entries;
 }
+#ifdef __APPLE__
+Bytes Pixels(unsigned resource) { return nhl::mac::BrandingImage(resource, 256); }
+#else
 void Check(HRESULT hr) {
   if (FAILED(hr))
     throw std::runtime_error("PNG decode failed");
@@ -162,6 +172,7 @@ Bytes Pixels(unsigned resource) {
       converter->CopyPixels(nullptr, 256 * 4, UINT(rgba.size()), rgba.data()));
   return rgba;
 }
+#endif
 // Same 2D tiled address equation as the SDK's texture_util::GetTiledOffset2D.
 size_t Offset(unsigned x, unsigned y) {
   const unsigned macro = ((x >> 5) + (y >> 5) * 8) << 9;
@@ -231,9 +242,11 @@ bool Holds(const std::filesystem::path &path, const Bytes &bytes) {
 void PrepareAssets(const std::filesystem::path &compiled_root,
                    const std::filesystem::path &writable_cache) {
   ready.store(0);
+#ifndef __APPLE__
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(com) && com != RPC_E_CHANGED_MODE)
     return;
+#endif
   try {
     const std::filesystem::path relatives[] = {
         "fe/ion/artassets/teamlogos", "fe/ion/artassets/teamlogosreflection"};
@@ -252,15 +265,24 @@ void PrepareAssets(const std::filesystem::path &compiled_root,
           if (Holds(output, bytes))
             continue;
           auto temporary = output;
+#ifdef __APPLE__
+          temporary += "." + std::to_string(getpid()) + ".tmp";
+#else
           temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+#endif
           std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
           file.write(reinterpret_cast<const char *>(bytes.data()),
                      bytes.size());
           file.close();
+#ifdef __APPLE__
+          if (!file || std::rename(temporary.c_str(), output.c_str())) {
+            std::remove(temporary.c_str());
+#else
           if (!file ||
               !MoveFileExW(temporary.c_str(), output.c_str(),
                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             DeleteFileW(temporary.c_str()); // else it is left in _mods and mounted
+#endif
             throw std::runtime_error("logo cache write failed");
           }
         }
@@ -275,8 +297,10 @@ void PrepareAssets(const std::filesystem::path &compiled_root,
   } catch (const std::exception &e) {
     REXLOG_WARN("[modern-team] asset setup: {}", e.what());
   }
+#ifndef __APPLE__
   if (SUCCEEDED(com))
     CoUninitialize();
+#endif
 }
 bool ArtReady(int id) {
   for (unsigned i = 0; i < std::size(kTeams); ++i)

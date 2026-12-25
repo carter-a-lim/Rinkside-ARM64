@@ -3,7 +3,7 @@
 // it (online/client/ui/nhl_level_card.cpp draws an opaque backdrop, so the native bar never shows): the
 // level badge, the XP this match gave in parts (played, win, grade, stats) and the bar moving to the
 // new total, a level up when there is one. The native screen still runs underneath: the player's A
-// press advances it as before, the screen changes and our card goes with it. So: the match ends,
+// press advances it as before, the screen changes and our card fades out over the next one. So: the match ends,
 // A, our card, A, on.
 //
 // Data: the player's Team Play line (online/client/profile/name_tags.h FetchOtpLine: level, XP, the latest game's XP)
@@ -42,12 +42,21 @@ struct Card {
   bool walkover = false;        // every opponent left: over the game's message box, not its progress screen
   bool gave_up = false;         // the server never counted the match (kWaitFor passed)
   double shown_at = 0;          // seconds (steady clock) when it showed
+  double counted_at = 0;        // when `after` came in (0: not yet)
+  double closed_at = 0;         // when the game moved on (0: up): it stops where it is and fades out over kFadeOut
+  bool no_start_line = false;   // `before` was not known until `after` came
 };
 
 bool Enabled();
 
 // Every ActionScript trace line (shared/frontend/apt_trace.cpp).
 void OnAptTrace(std::string_view text);
+
+// How long a closed card takes to go: it keeps the screen covered at first, while the game's next screen comes up.
+inline constexpr double kFadeOut = 0.75;
+
+// Whether the card is on the screen, its fade out included. Cheap, any thread: the rank card waits for it.
+bool Showing();
 
 // The card to draw now, if any.
 std::optional<Card> Current();

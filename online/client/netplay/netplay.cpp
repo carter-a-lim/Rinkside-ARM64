@@ -1008,6 +1008,11 @@ bool OnFrameThread() {
 }
 
 #ifdef __APPLE__
+// Direct Play advances this many virtual 60 Hz refreshes on every swap.
+uint32_t FrameVBlanks() {
+  return Active() && g.clock_mode != ClockMode::kOff ? std::max(1u, 60u / g.fps) : 0;
+}
+
 Status ConnectionStatus() {
   if (diverged.load()) return Status::Desynced;
   if (g.peer_gone.load()) return Status::Disconnected;

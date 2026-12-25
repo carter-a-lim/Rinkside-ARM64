@@ -1,6 +1,9 @@
 // In-game voice chat (online/client/social/voice.h).
 #include "online/client/social/voice.h"
 
+#ifdef __APPLE__
+#include "shared/app/macos/social.h"
+#else
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -8,6 +11,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <opus.h>
 
@@ -27,7 +31,9 @@
 #include <fmt/format.h>
 #include <rex/logging.h>
 
+#ifndef __APPLE__
 #include "shared/renderer/core/nhl_input_gate.h"
+#endif
 #include "shared/renderer/core/nhl_settings.h"
 #include "online/client/network/online.h"
 #include "online/client/social/voice_device.h"
@@ -76,7 +82,11 @@ struct Settings {
 Settings& S() {
   static Settings* s = [] {
     auto* s = new Settings;
+#ifdef __APPLE__
+    s->enabled = nhl::LoadBool("voice", false);
+#else
     s->enabled = nhl::LoadBool("voice", true);
+#endif
     s->mode = nhl::LoadInt("voice_mode", int(Mode::kOpenMic), 0, 1);
     s->ptt_key = nhl::LoadInt("voice_ptt_key", 0x56, 1, 254);
     s->sensitivity = nhl::LoadInt("voice_sensitivity", 1, 0, 2);
@@ -339,8 +349,10 @@ class Engine {
  private:
   // ---- service thread: joins the game's voice, opens and closes the devices -------------
   void Service() {
+#ifndef __APPLE__
     SetThreadDescription(GetCurrentThread(), L"Voice");
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // for listing the microphones
+#endif
     Clock::time_point last_devices{};
     Clock::time_point last_join{}, last_open{}, last_stats = Clock::now();
     uint64_t joined_game = 0;
@@ -593,11 +605,15 @@ class Engine {
 
   static bool PushToTalkHeld() {
     // Only while the game window has the keyboard, and not while typing in the chat box.
+#ifdef __APPLE__
+    return nhl::social::PushToTalkHeld();
+#else
     const HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
     if (pid != GetCurrentProcessId() || nhl::g_chat_typing.load(std::memory_order_relaxed)) return false;
     return (GetAsyncKeyState(S().ptt_key.load()) & 0x8000) != 0;
+#endif
   }
 
   void OnCaptured(const float* s, size_t n) {
@@ -756,7 +772,11 @@ void SetInputDevice(const std::string& name) {
     InputName() = name;
   }
   nhl::SaveSetting("voice_input_device", name);
+#ifdef __APPLE__
+  REXLOG_INFO("[voice] microphone: {}", name.empty() ? "the system default" : name);
+#else
   REXLOG_INFO("[voice] microphone: {}", name.empty() ? "the Windows default" : name);
+#endif
   E().ReopenCapture();
 }
 
@@ -819,6 +839,7 @@ void SetMuted(const std::string& name, bool muted) {
 }
 
 std::string KeyName(int vk) {
+#ifndef __APPLE__
   switch (vk) {
     case VK_CAPITAL: return "Caps Lock";
     case VK_LMENU: return "Left Alt";
@@ -829,8 +850,11 @@ std::string KeyName(int vk) {
     case VK_MBUTTON: return "Middle mouse";
     default: break;
   }
+#endif
   if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, char(vk));
+#ifndef __APPLE__
   if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+#endif
   char buf[16];
   std::snprintf(buf, sizeof(buf), "Key %d", vk);
   return buf;

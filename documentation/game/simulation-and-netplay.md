@@ -399,6 +399,24 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
 - Hook points: `sub_834665C0` (`Locked<CheckedRefresh>` -> `ObserverCameraRefresh`, then `CamProbeRefreshed`), `sub_83434080`, `sub_83468230`, `sub_83468D50` (`CamProbeCutInOrientation` first), `sub_834677A0` (`CamProbeCutIn` then `Locked<CamGateCutIn>`), `sub_83467988` (`Locked<CamGateCutInKill>`), `sub_83454C70`, `sub_83454748` (`Locked<CamGateReset>`). `ObserverCameraRefresh` is in `online/client/spectating/observer_camera.cpp`; probes are in `shared/diagnostics/camera_probe.cpp` (`NHL_CAM_PROBE=1`).
 - Sim and render threads.
 
+### 7.1a `online/client/match/goal_camera.cpp` (NHL_GOAL_CAM_HOLD)
+
+- The gameplay camera lingers after an EASHL goal (club games, Drop-In, lobby sessions; not matchmade Online Team Play) before the celebration close-up (renderer.md 7). Presentation only: the sim
+  thread creates, updates and kills the cut-in on its own schedule, so skipping, the input gate (vf+0x280, director +416 / +20) and the
+  replay's timing are untouched, and copies with and without the hold stay in sync (`tools/e2e/goal_camera_online.ps1`).
+- The scorer's own celebrations do not depend on that input gate: the game takes them up to the end of the hold, over a live cut-in
+  too (`tools/e2e/goal_celebration_test.ps1`). From the goal a human scorer is in state 24 (+0x90); 20 A ticks (0.67 s) after it
+  `sub_833A6AE8` starts the automatic arms-up (action 50, `sub_833A6768`), after which nothing of his own comes, unless the right stick is
+  pushed up or he celebrates already (`sub_834E9E28`: animation states 54-59). Seen: LT rides the stick (56), X 58, Y and B 54.
+- How a cut-in reaches the screen: each A tick the sim's cut-in view is snapshotted (`sub_8336E8A8`); the render thread blends two
+  snapshots into its own copy (`sub_83373118`: director +336 position, +352 angles, +368 fov, byte +428 = a cut-in is live). Each frame
+  `sub_83467E18` (vf+0x28, render thread) reads +428 and sets +507 "cut-in on screen", which the view getters read. The hold zeroes +428
+  just before that call, the game's own "no cut-in" path; the next frame's blend writes it again.
+- The slow turn towards the scorer changes the angles (`sub_834553D8`) and fov (`sub_83434790`) only inside the renderer's view build
+  `sub_836673D8`, on that thread, so nothing else that asks the director sees it.
+- One sim-visible side path: `sub_834665C0` stores +501 (gameplay camera shown) in camera state +832, read by a camera's
+  constructor; during a hold a sim pass gets 0 there, as it would with the cut-in on screen (`camera_director_lock.cpp`).
+
 ### 7.2 `shared/gameplay/shootout_camera.cpp` (NHL_SO_CAM_ORIG)
 
 - Shootout cameras (`Camera_GameplayShootout1/2/3`, constructors `sub_834467E0` / `sub_83447178` / `sub_83447AC8`, updates `sub_834469B0` / `sub_83447300` / `sub_83447C50`) frame the shooter (`sub_83431398()` returns the player index; 0..19 home, 20..39 away) and mirror along the rink when state byte +833 is set. The game's orientation was wrong online.

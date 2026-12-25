@@ -15,7 +15,8 @@
 // the stream closes, the clock goes back to x1, role and camera state reset (the feeder resets
 // at the next StartMatch anyway) and every hook calls through again.
 //
-// RequestLeave uses paths the game already has, on this copy only (nothing it does is sent):
+// RequestLeave quits by the pause menu's own route, from the match's script. When that does not take it out, it
+// uses paths the game already has, on this copy only (nothing it does is sent):
 // - in the match, the feeder pushes one record that drops every player, so the stock drop
 //   handler (sub_83146CE8 -> sub_831423E0) finds no humans left, ends the match (QM+0x40,
 //   comm shut) and the game leaves as when every opponent disconnects;
@@ -40,6 +41,7 @@
 #include "shared/performance/frame_pacing.h"
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/observer.h"
+#include "online/client/spectating/team_records.h"
 #include "online/client/network/online.h"
 
 namespace {
@@ -51,7 +53,13 @@ const bool g_env = [] {
 }();
 
 std::atomic<bool> g_active{g_env};
-std::atomic<bool> g_leave{false};
+// RequestLeave's time. The match's script then quits as the pause menu does (spectate_ui_assets.inc, "leave");
+// past kMenuLeaveMs, or before the match is up, LeaveRequested starts the way out below.
+std::atomic<int64_t> g_leave_at{0};
+constexpr int64_t kMenuLeaveMs = 8000;
+// The script looks once a second and says when it has quit; the game's own quit follows at once.
+std::atomic<bool> g_quit{false}, g_script_quit{false};
+std::atomic<int64_t> g_match_ms{0};  // the match's state last ran (sub_829EE838)
 std::atomic<int> g_delay{-1}, g_watchers{0};
 std::atomic<uint32_t> g_behind{0};
 std::atomic<int> g_left{-1};  // CatchUpSecondsLeft
@@ -91,6 +99,21 @@ std::atomic<bool> g_go{false};  // the joined game's RSGO
 std::atomic<bool> g_from_watch{false};  // this spectating began with the website's Watch
 std::atomic<uint16_t> g_relay_port{0};  // the current game's RSREL port
 
+// A match that ended (or whose game closed) under a spectator: nothing takes their copy out of it, which has no
+// end screens of its own. It leaves by itself once they have seen the end (LeaveEnded).
+constexpr int64_t kSeeEndMs = 8000;
+std::atomic<int64_t> g_ended_at{0};
+std::atomic<int64_t> g_watched_end{0};  // the same moment, kept for the box that follows (WatchEnded)
+
+// The game turns a spectator's local pad off (sub_8314DAE0: NhlLocal + 432 = 0) and never on again: without this the
+// menus after the match take no button.
+void LocalPadOn() {
+  auto* kernel = REX_KERNEL_STATE();
+  uint8_t* base = kernel && kernel->memory() ? kernel->memory()->virtual_membase() : nullptr;
+  if (!base) return;
+  if (const uint32_t local = REX_LOAD_U32(0x83D18BEC)) REX_STORE_U8(local + 432, 1);
+}
+
 // Off for this game; the caller holds g_mutex.
 void TurnOff(const char* why) {
   g_session.Stopped();
@@ -99,6 +122,7 @@ void TurnOff(const char* why) {
   nhl::observer::StopStream();
   nhl::observer::NormalSpeed();
   nhl::observer::ResetCamera();
+  LocalPadOn();
   g_behind.store(0);
   g_left.store(-1);
 }
@@ -109,6 +133,11 @@ namespace nhl::observer {
 
 bool On() { return g_active.load(std::memory_order_relaxed); }
 
+bool WatchEnded() {
+  const int64_t at = g_watched_end.load();
+  return at && NowMs() - at < 60000;
+}
+
 void Abort(const char* why) {
   std::lock_guard lock(g_mutex);
   TurnOff(why);
@@ -116,6 +145,10 @@ void Abort(const char* why) {
 
 void OnGame(uint32_t game, const std::function<std::string(const char*)>& attribute) {
   g_watchers.store(game ? Number(attribute("RSWCH"), 0) : 0, std::memory_order_relaxed);
+  if (game) {
+    const std::string league = attribute("MudCompetitionId");
+    NoteOwnTeams(attribute("OSDK_gameMode") == "6" || (!league.empty() && league != "0"));
+  }
   const bool go = game && attribute("RSGO") == "1";
   if (g_go.exchange(go, std::memory_order_relaxed) != go) {
     if (go) nhl::midjoin::GoComes();
@@ -143,10 +176,14 @@ void OnGame(uint32_t game, const std::function<std::string(const char*)>& attrib
         g_session.Stopped();
         return;
       }
+      g_ended_at.store(0);
       ResetRole();
+      nhl::midjoin::ResetSeats();
+      nhl::midjoin::ForgetHumans();
+      StartInput();
       g_from_watch.store(from_watch);
       g_mode = mode;
-      g_leave.store(false);
+      g_leave_at.store(0);
       g_delay.store(Number(attribute("RSDLY"), -1));
       g_active.store(true);
       // RSREL's port at the address this copy's game reaches the relay on (XNetServerToInAddr:
@@ -164,8 +201,12 @@ void OnGame(uint32_t game, const std::function<std::string(const char*)>& attrib
       break;
     }
     case SpectateSession::kStop:
+      if (On() && !nhl::midjoin::Playing() && !g_leave_at.load() && NowMs() - g_match_ms.load() < 2000) {
+        g_ended_at.store(NowMs());
+        g_watched_end.store(NowMs());
+      }
       TurnOff("left the game");
-      g_leave.store(false);
+      g_leave_at.store(0);
       g_delay.store(-1);
       break;
     case SpectateSession::kNothing:
@@ -178,7 +219,33 @@ std::string Mode() {
   return g_mode;
 }
 
-bool LeaveRequested() { return g_leave.load(std::memory_order_relaxed); }
+bool LeaveRequested() {
+  const int64_t at = g_leave_at.load(std::memory_order_relaxed);
+  return On() && at && NowMs() - at > kMenuLeaveMs;
+}
+bool Leaving() { return (On() || g_ended_at.load(std::memory_order_relaxed)) && g_leave_at.load(std::memory_order_relaxed) != 0; }
+
+// Of a match that ended: true once this copy quits it, by the script or, when that never answers, without it.
+static bool LeaveEnded(int64_t ended, int64_t now) {
+  if (now - ended < kSeeEndMs) return false;
+  if (!g_leave_at.load()) {
+    g_script_quit.store(false);
+    g_leave_at.store(now);
+    REXLOG_INFO("[observer] the match has ended: leaving it");
+  }
+  if (!g_script_quit.load() && now - g_leave_at.load() < kMenuLeaveMs) return false;
+  g_ended_at.store(0);
+  g_leave_at.store(0);
+  return true;
+}
+
+bool TakeQuit() {
+  const int64_t now = NowMs();
+  g_match_ms.store(now, std::memory_order_relaxed);
+  if (const int64_t ended = g_ended_at.load(std::memory_order_relaxed)) return LeaveEnded(ended, now);
+  return Leaving() && g_script_quit.load(std::memory_order_relaxed) && !LeaveRequested() && !g_quit.exchange(true);
+}
+void ScriptQuit() { g_script_quit.store(true); }
 
 // The wait a joiner sees: how fast the replay gained on live play over the last seconds says how
 // long the rest takes. The match time behind (until 2026-12-20) said neither, and rose while the
@@ -262,9 +329,33 @@ bool RemoteSpectatePending() {
 }
 
 void RequestLeave() {
-  if (!On() || g_leave.exchange(true)) return;
+  if (!On() || g_leave_at.load()) return;
+  g_quit.store(false);
+  g_script_quit.store(false);
+  g_leave_at.store(NowMs() - g_match_ms.load() < 2000 ? NowMs() : NowMs() - 2 * kMenuLeaveMs);
   REXLOG_INFO("[observer] leave requested");
   NormalSpeed();
 }
 
 }  // namespace nhl::observer
+
+// Every state of the match runs this first (r3 the state). A player's Exit sets their 0x40 menu bit, which comes
+// back to every copy in the next record; on theirs the state then calls sub_829EEA90: the network session left,
+// "ended by" set to this player (so no "opponent left" popup, *0x83BCEB94 +164) and the match closed. A
+// spectator sends no records, so it is called here, once the script has closed the match's screens.
+REX_EXTERN(__imp__sub_829EE838);
+REX_EXTERN(sub_829EEA90);
+extern "C" REX_FUNC(sub_829EE838) {
+  const uint32_t state = ctx.r3.u32;
+  __imp__sub_829EE838(ctx, base);
+  if (!nhl::observer::TakeQuit()) return;
+  REXLOG_INFO("[observer] leaving: this copy quits the match");
+  // The session is left once the match report is answered. With more than two humans in the match sub_829A7328 makes
+  // one only for a player whose own 0x40 bit is up, which marks the report as a quitter's: without it a spectator
+  // stayed in the game, and the next Spectate was refused as busy (run lv1 2026-12-23). Blaze keeps none of theirs.
+  const uint32_t online_game = REX_LOAD_U32(0x83B6DCFC);
+  if (const uint32_t report = online_game ? REX_LOAD_U32(online_game + 20) : 0) REX_STORE_U8(report + 723, 1);
+  PPCContext c = ctx;
+  c.r3.u64 = state;
+  sub_829EEA90(c, base);
+}

@@ -26,12 +26,17 @@
 // after its archive swap, so r4 there is exactly the archive about to be read. An archive is
 // +4 the buffer and +8 the cursor, which a take or a read leaves at the end: used = +8 - +4.
 
+#ifdef __APPLE__
+#include "shared/app/macos/stream.h"
+#include "shared/app/macos/guest_pages.h"
+#else
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include "online/client/spectating/c1.h"
 
@@ -150,6 +155,10 @@ void nhl::c1::SendLineup(uint8_t* base, const char* why) {
       .detach();
 }
 
+void nhl::c1::SendTeams(std::vector<uint8_t> packed) {
+  std::thread(SendToRelay, nhl::observer::RelayPort(), std::string("RSTD 1"), std::move(packed), std::string("team records")).detach();
+}
+
 void nhl::c1::SendJoinKnown(const std::string& join) {
   const uint16_t port = nhl::observer::RelayPort();
   if (!port) return;
@@ -159,12 +168,19 @@ void nhl::c1::SendJoinKnown(const std::string& join) {
 namespace {
 
 void SendToRelay(uint16_t port, std::string hello, std::vector<uint8_t> body, std::string what) {
+#ifdef __APPLE__
+  SOCKET s = StreamSocket();
+  if (s == INVALID_SOCKET) return;
+  StreamTimeout(s, SO_SNDTIMEO, 5000);
+  StreamTimeout(s, SO_RCVTIMEO, 5000);
+#else
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   const DWORD timeout_ms = 5000;
   setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof timeout_ms);
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof timeout_ms);
+#endif
   sockaddr_in relay{}, local{};
   relay.sin_family = local.sin_family = AF_INET;
   relay.sin_port = htons(port);
@@ -186,7 +202,9 @@ void SendToRelay(uint16_t port, std::string hello, std::vector<uint8_t> body, st
     while (answer.size() < 64 && recv(s, &c, 1, 0) == 1 && c != '\n') answer += c;
   }
   closesocket(s);
+#ifndef __APPLE__
   WSACleanup();
+#endif
   if (answer == "OK")
     REXLOG_INFO("[c1] {} sent to the relay ({} bytes)", what, body.size());
   else
@@ -197,6 +215,12 @@ void SendToRelay(uint16_t port, std::string hello, std::vector<uint8_t> body, st
 // the address this copy plays from. INVALID_SOCKET when it cannot connect. Holds a WSAStartup
 // reference that CloseRelay gives back.
 SOCKET ConnectRelay(uint16_t port) {
+#ifdef __APPLE__
+  SOCKET s = StreamSocket();
+  if (s == INVALID_SOCKET) return INVALID_SOCKET;
+  StreamTimeout(s, SO_SNDTIMEO, kAgreeWaitMs);
+  StreamTimeout(s, SO_RCVTIMEO, kAgreeWaitMs);
+#else
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return INVALID_SOCKET;
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -204,7 +228,12 @@ SOCKET ConnectRelay(uint16_t port) {
   const DWORD timeout_ms = kAgreeWaitMs;
   setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof timeout_ms);
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof timeout_ms);
+#endif
+#ifdef __APPLE__
+  const int nodelay = 1;
+#else
   const BOOL nodelay = TRUE;
+#endif
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof nodelay);
   sockaddr_in relay{}, local{};
   relay.sin_family = local.sin_family = AF_INET;
@@ -215,7 +244,9 @@ SOCKET ConnectRelay(uint16_t port) {
   if ((bind_local && bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0) ||
       connect(s, reinterpret_cast<sockaddr*>(&relay), sizeof relay) != 0) {
     closesocket(s);
+#ifndef __APPLE__
     WSACleanup();
+#endif
     return INVALID_SOCKET;
   }
   return s;
@@ -224,7 +255,9 @@ SOCKET ConnectRelay(uint16_t port) {
 void CloseRelay(SOCKET s) {
   if (s == INVALID_SOCKET) return;
   closesocket(s);
+#ifndef __APPLE__
   WSACleanup();
+#endif
 }
 
 void AwaitPro(uint16_t port, std::string join) {
@@ -233,8 +266,12 @@ void AwaitPro(uint16_t port, std::string join) {
   while (mine == asks && nhl::midjoin::Announced(join)) {
     const SOCKET s = ConnectRelay(port);
     // The relay answers once the joiner is live, or gives up after 45 s (stream.rs PRO_WAIT).
+#ifdef __APPLE__
+    if (s != INVALID_SOCKET) StreamTimeout(s, SO_RCVTIMEO, 50000);
+#else
     const DWORD timeout_ms = 50000;
     if (s != INVALID_SOCKET) setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof timeout_ms);
+#endif
     std::string message = "RSJR 2\n";
     for (int i = 0; i < 4; ++i) message += char(uint8_t(join.size() >> (8 * i)));
     message += join;
@@ -397,10 +434,15 @@ bool GuestReadable(uint8_t* base, uint32_t address, size_t size) {
   if (now - t_readable_at > std::chrono::milliseconds(50)) t_readable_count = 0;
   for (size_t i = 0; i < t_readable_count; ++i)
     if (from >= t_readable[i].first && to <= t_readable[i].second) return true;
+#ifdef __APPLE__
+  uintptr_t start, end;
+  if (!nhl::mac::ReadableRegion(from, start, end)) return false;
+#else
   MEMORY_BASIC_INFORMATION mbi{};
   if (!VirtualQuery(host, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
       (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
   const uintptr_t start = reinterpret_cast<uintptr_t>(mbi.BaseAddress), end = start + mbi.RegionSize;
+#endif
   if (!t_readable_count) t_readable_at = now;
   if (t_readable_count < t_readable.size()) t_readable[t_readable_count++] = {start, end};
   return to <= end;
@@ -521,6 +563,9 @@ constexpr char kGaussTag[4] = {'G', 'A', 'U', '1'};
 constexpr uint32_t kGauss = 0x83C87110;  // u8: one is kept; +4 float: it
 constexpr char kStoppageTag[4] = {'S', 'T', 'P', '1'};
 constexpr char kTeamsTag[4] = {'T', 'M', 'S', '1'};
+constexpr char kControlsTag[4] = {'C', 'T', 'L', '1'};
+constexpr char kChemistryTag[4] = {'C', 'H', 'M', '1'};
+constexpr uint32_t kChemistryAt = 0x54C;  // in a player object: what sub_83502318 adds to each of his 29 ratings
 // The injured skaters' handling at a stoppage (sub_833D9578: +0 its state, 3 = done; +4, +8 its timers), asked before
 // play goes on: done on the players' copies, a newcomer's would start it. And where the last stoppage was (x, y, z).
 constexpr std::array<uint32_t, 6> kStoppage{0x83C7292C, 0x83C72930, 0x83C72934, 0x83C1FC70, 0x83C1FC74, 0x83C1FC78};
@@ -548,6 +593,19 @@ void AgreeRatings(uint8_t* base, const nhl::c1::Checkpoint& first) {
     }
     if (words) differ += fmt::format(" {}:{}", object, words);
   }
+  std::string chemistry;
+  for (const auto& [object, values] : first.chemistry) {
+    uint32_t player = 0;
+    if (object >= 40 || !ReadU32(base, kObjects + 4 * object, player) || !GuestReadable(base, player, 0x7A8)) continue;
+    bool same = true;
+    for (size_t i = 0; i < values.size(); ++i) {
+      const uint32_t at = player + kChemistryAt + 4 * uint32_t(i), value = uint32_t(int32_t(values[i]));
+      same = same && REX_LOAD_U32(at) == value;
+      REX_STORE_U32(at, value);
+    }
+    if (!same) chemistry += fmt::format(" {}", object);
+  }
+  if (!chemistry.empty()) REXLOG_INFO("[c1] checkpoint X {}: line chemistry taken for skater(s){}", first.x, chemistry);
   if (first.has_gauss) {
     REX_STORE_U8(kGauss, uint8_t(first.gauss[0]));
     REX_STORE_U32(kGauss + 4, first.gauss[1]);
@@ -734,6 +792,21 @@ std::vector<uint8_t> Serialize(const Checkpoint& c) {
     out.insert(out.end(), kTeamsTag, kTeamsTag + 4);
     for (const uint32_t id : {c.teams.team[0], c.teams.team[1], c.teams.uniform[0], c.teams.uniform[1]}) Put32(out, id);
   }
+  // One for each of the humans above, in their order; the first byte 0 where none is known.
+  out.insert(out.end(), kControlsTag, kControlsTag + 4);
+  for (const HumanEntry& h : c.humans) {
+    const auto controls = h.controls.value_or(nhl::midjoin::Controls{});
+    out.push_back(h.controls ? 1 : 0);
+    out.insert(out.end(), controls.begin(), controls.end());
+  }
+  if (!c.chemistry.empty()) {
+    out.insert(out.end(), kChemistryTag, kChemistryTag + 4);
+    Put32(out, uint32_t(c.chemistry.size()));
+    for (const auto& [object, values] : c.chemistry) {
+      Put32(out, object);
+      for (const int8_t v : values) out.push_back(uint8_t(v));
+    }
+  }
   return out;
 }
 
@@ -851,6 +924,28 @@ std::optional<Checkpoint> Parse(const std::vector<uint8_t>& bytes) {
     r.at += 4;
     for (uint32_t* id : {&c.teams.team[0], &c.teams.team[1], &c.teams.uniform[0], &c.teams.uniform[1]}) *id = r.U32();
     c.teams.set = r.ok;
+  }
+  if (r.ok && r.at + 4 + 7 * c.humans.size() <= bytes.size() && std::memcmp(bytes.data() + r.at, kControlsTag, 4) == 0) {
+    r.at += 4;
+    for (HumanEntry& h : c.humans) {
+      std::array<uint8_t, 1> known{};
+      nhl::midjoin::Controls controls{};
+      r.Bytes(known);
+      r.Bytes(controls);
+      if (known[0]) h.controls = controls;
+    }
+  }
+  if (r.ok && r.at + 8 <= bytes.size() && std::memcmp(bytes.data() + r.at, kChemistryTag, 4) == 0) {
+    r.at += 4;
+    const uint32_t count = r.U32();
+    for (uint32_t i = 0; r.ok && i < count && i < 40; ++i) {
+      const uint32_t object = r.U32();
+      std::array<uint8_t, 29> raw{};
+      r.Bytes(raw);
+      std::array<int8_t, 29> values{};
+      for (size_t w = 0; w < raw.size(); ++w) values[w] = int8_t(raw[w]);
+      if (r.ok) c.chemistry.emplace_back(object, values);
+    }
   }
   return c;
 }
@@ -977,7 +1072,11 @@ extern "C" REX_FUNC(sub_8331E8A8) {
           g_trail_x.back() = nhl::probe::RecordHash(REX_RAW_ADDR(REX_LOAD_U32(inner + 4) + read * 0xFC));
         }
         // The rig compares this with the joiner's own trail (tools/e2e/otp_match.ps1).
+#ifdef __APPLE__
+        REXLOG_INFO("{}", fmt::format("[c1] X {}, records up to it: {:08x}", g_x, fmt::join(g_trail_x, " ")));
+#else
         REXLOG_INFO("[c1] X {}, records up to it: {:08x}", g_x, fmt::join(g_trail_x, " "));
+#endif
       }
     }
     if (const uint16_t port = nhl::observer::RelayPort(); port && g_agree && !nhl::observer::On()) StartPreConnect(port);
@@ -1055,7 +1154,13 @@ nhl::c1::Checkpoint Take(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t 
     std::array<uint32_t, 16> penalty{};
     for (size_t w = 0; w < penalty.size(); ++w) penalty[w] = REX_LOAD_U32(PenaltyAt(player, w));
     c.penalties.emplace_back(i, penalty);
+    std::array<int8_t, 29> chemistry{};
+    for (size_t w = 0; w < chemistry.size(); ++w)
+      chemistry[w] = int8_t(REX_LOAD_U32(player + kChemistryAt + 4 * uint32_t(w)));
+    c.chemistry.emplace_back(i, chemistry);
   }
+  // Ultimate Team only: no other match has any.
+  if (nhl::online::OnlineGameMode() != 6) c.chemistry.clear();
   c.rng = nhl::det::SimRngNow(base);
   c.has_gauss = true;
   // A used one is of no matter, and differs.

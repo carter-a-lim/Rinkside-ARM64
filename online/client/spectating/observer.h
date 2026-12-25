@@ -16,6 +16,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -23,6 +24,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "online/client/spectating/midjoin_controls.h"
 
 struct PPCContext;
 
@@ -40,7 +43,7 @@ bool CatchingUp();
 // stream is open.
 bool SendJoinReady();
 // Before it: the player this copy brings into the match (midjoin_pro.h; empty: none).
-bool SendOwnPro(const std::vector<uint8_t>& player);
+bool SendOwnPro(std::vector<uint8_t> player, const nhl::midjoin::Controls& controls);
 // A spectator asks for an open position ("H:RW"; "" withdraws): 'S', u8 length, the text on the
 // same stream. Blaze claims it (or refuses) and announces it in RSWAIT / RSJOIN. False when no
 // stream is open.
@@ -53,9 +56,10 @@ uint32_t BehindTicks();
 int DelaySeconds();
 // Leaves the game by a stock path, then the role resets (observer_session.cpp).
 void RequestLeave();
-// Camera presets (observer_camera.cpp): 0 broadcast, 1 follow puck, 2 follow player. The
+// Camera presets (observer_camera.cpp): 0 broadcast, 1 follow puck, 2 follow player, 3 classic. The
 // followed player moves by `dir` (+1 / -1) over the 40 player slots.
 // Fallback bindings while spectating: Q/E or LB/RB (previous/next preset), Tab or Y (next player).
+inline constexpr int kCameraPresets = 4;
 int CameraPreset();
 void SetCameraPreset(int preset);
 void NextFollowPlayer(int dir);
@@ -86,6 +90,8 @@ bool FromWebsiteWatch();
 
 // The role is on: every hook tests this, never the startup environment.
 bool On();
+// A match ended under a spectator within the last minute (or their connection to it did).
+bool WatchEnded();
 // Stops the role for the current game (logged); every hook then calls through. A later game
 // whose setup carries RSOBS turns it on again.
 void Abort(const char* why);
@@ -98,11 +104,20 @@ std::string Mode();
 // RequestLeave was called for the current game: setup stops waiting (observer.cpp) and the
 // feeder drops every player (observer_feed.cpp).
 bool LeaveRequested();
+// Asked to stop watching: the match's script quits (spectate_ui_assets.inc).
+bool Leaving();
+// From the match's state, every tick. True once per request, when the match's script has quit: the game's own quit is due.
+bool TakeQuit();
+// The match's script has quit.
+void ScriptQuit();
 // For the feeder: how far the sim is behind LIVE, in relay ticks.
 void NoteBehind(uint32_t ticks);
 // Role and camera state that must not outlive a game (observer.cpp, observer_camera.cpp).
 void ResetRole();
 void ResetCamera();
+// The spectator's own buttons (observer_camera.cpp), from the start of the role: the menu and the
+// position chooser work while the match still loads.
+void StartInput();
 
 // Feeder (observer_feed.cpp).
 // Connects to the relay's stream with this token; replaces any earlier stream. `wait`: the
@@ -140,6 +155,9 @@ bool JoinApplyXEntry(uint8_t* base, uint32_t skip_object);
 // A copy that joined the match live has loaded its checkpoint and plays on from it (or never
 // joined late): its later faceoffs are the players'. False up to and during that load's restore.
 bool JoinSettled();
+// This copy's match has begun to run: past the loading screens, there is something to watch.
+inline std::atomic<bool> g_match_runs{false};
+inline bool MatchRuns() { return g_match_runs.load(std::memory_order_relaxed); }
 // AI0's update, each A tick before it runs (online/client/netplay/sim_sync_jobs.cpp): a spectator's intermission
 // screens get A taps.
 void SpectatorATick(uint8_t* base);

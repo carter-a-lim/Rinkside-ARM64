@@ -9,6 +9,10 @@ rasteriser, on any machine with a C++20 compiler, and shows the pictures of shar
                                        and launcher/app/ui/banners.js (their names and challenges)
   card_previews.py goal                the scorer card shown over a player who scores: goal.png, each state and its opening
   card_previews.py badges              the level badges, every tier: badges.png
+  card_previews.py progress            the post-game rank card and level card, every state at its key moments: progress-rank.png,
+                                       progress-level.png, progress-sizes.png (other screens), progress/<state>.png up close;
+                                       --only <words> for some states, --at <s> for one moment. Exit 1 when a state draws
+                                       nothing, goes past the screen or the vertex budget, or the rank card covers the middle
   card_previews.py sheet --only a,b --at 2.5 --out DIR   a closer look at some
 
 Run `launcher` after changing a background or adding one, and commit what it writes.
@@ -42,6 +46,7 @@ UI = REPO / "online/client/ui"
 LAUNCHER = REPO / "launcher/app/ui"
 ART = REPO / "shared/assets/card-art"
 IMGUI = "v1.92.0"
+PROGRESS_BUDGET = 24000  # vertices of a rank or level card: the game's draw list holds 65535 with all else on it
 BUDGET = 4000  # vertices as a lobby card (nhl_scorer_backgrounds.h)
 MOVES, ALIKE = 0.3, 12.0  # the rig's own thresholds (tools/e2e/card_backgrounds_sheet.ps1)
 STILL_AT = 2.0  # the moment a picture shows; some have a better one
@@ -64,15 +69,16 @@ def build(work: Path) -> Path:
         sys.exit("no C++ compiler (set CXX)")
     exe = work / ("previews.exe" if os.name == "nt" else "previews")
     sources = [imgui / f for f in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp")]
-    sources += [UI / "nhl_scorer_backgrounds.cpp", UI / "nhl_card_art.cpp", UI / "nhl_scorer_card.cpp", UI / "nhl_level_badge.cpp", HERE / "previews.cpp"]
-    headers = [p.stat().st_mtime for p in [*UI.glob("nhl_card_*.h"), UI / "nhl_scorer_backgrounds.h", UI / "nhl_scorer_card.h", UI / "nhl_level_badge.h", *(HERE / "stubs").rglob("*.h")]]
+    sources += [UI / "nhl_scorer_backgrounds.cpp", UI / "nhl_card_art.cpp", UI / "nhl_scorer_card.cpp", UI / "nhl_level_badge.cpp",
+                UI / "nhl_progress_kit.cpp", UI / "nhl_rank_card.cpp", UI / "nhl_level_card.cpp", HERE / "previews.cpp"]
+    headers = [p.stat().st_mtime for p in [*UI.glob("nhl_*.h"), *(REPO / "online/client/profile").glob("*.h"), REPO / "shared/renderer/core/rinkside_style.h", *(HERE / "stubs").rglob("*.h")]]
 
     def compile_one(src: Path) -> Path:
         obj = work / (src.stem + ".o")
         ours = src.parent != imgui
         if obj.exists() and obj.stat().st_mtime > max([src.stat().st_mtime, *(headers if ours else [0])]):
             return obj
-        subprocess.run([cxx, "-std=c++20", "-O2", *(["-Wall", "-Wextra", "-Werror"] if ours else []), f"-I{HERE / 'stubs'}", f"-I{REPO}",
+        subprocess.run([cxx, "-std=c++20", "-O2", *(["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else []), *(["-Wall", "-Wextra", "-Werror"] if ours else []), f"-I{HERE / 'stubs'}", f"-I{REPO}",
                         "-isystem", str(imgui), "-c", str(src), "-o", str(obj)], check=True)
         return obj
 
@@ -104,6 +110,9 @@ class Previews:
         self.env["CARD_ART"] = str(art)
         for png in (REPO / "shared/assets/level-badges").glob("*.png"):
             (art / f"{png.stem.upper()}.rgba").write_bytes(Image.open(png).convert("RGBA").tobytes())
+        for i, name in enumerate(("rookie", "prospect", "starter", "all-star", "hall-of-fame")):  # as the game's atlas has them
+            icon = Image.open(REPO / f"shared/assets/branding/ranks/{name}.png").convert("RGBA").resize((192, 192), Image.LANCZOS)
+            (art / f"rank{i}.rgba").write_bytes(icon.tobytes())
         self.env["CARD_BADGES"] = str(art)
         self.env["CARD_PIRACY"] = f"{picture.width}x{picture.height}:{raw}"
         self.rows = [json.loads(line) for line in self.run("list").decode().splitlines()]
@@ -213,6 +222,120 @@ def goal(p: Previews, out: Path) -> None:
     print(out / "goal.png")
 
 
+# State -> (what the card gets, its key moments): see previews.cpp for both.
+RANK_MOMENTS = ("0.15", "0.35", "0.9", "1.3", "3.0", "e0.3")
+TURN_MOMENTS = ("0.35", "1.4", "1.95", "2.04", "2.15", "2.35", "2.7", "4.5", "e0.25")
+RANK_STATES = {
+    "win": ("1186,18", RANK_MOMENTS), "loss": ("1142,-21", RANK_MOMENTS), "no change": ("1000,0", RANK_MOMENTS), "rookie": ("742,-12", RANK_MOMENTS),
+    "win by forfeit": ("1312,9,0,0,1", RANK_MOMENTS), "loss by forfeit": ("1040,-24,0,0,1", RANK_MOMENTS), "top rank": ("1688,14", RANK_MOMENTS),
+    "near the top": ("1493,17", RANK_MOMENTS), "placement first": ("1016,16,1,5", RANK_MOMENTS), "placement last": ("1054,19,4,5", RANK_MOMENTS),
+    "demoted": ("1289,-22", ("0.35", "1.2", "1.75", "2.05", "2.2", "2.6", "4.0", "e0.25")),
+    "demoted to rookie": ("893,-14", ("0.35", "1.2", "1.75", "2.05", "2.2", "2.6", "4.0", "e0.25")),
+    "promoted prospect": ("908,21", TURN_MOMENTS), "promoted starter": ("1118,24", TURN_MOMENTS), "promoted all-star": ("1307,15", TURN_MOMENTS),
+    "promoted hall of fame": ("1504,19", TURN_MOMENTS),
+    "revealed prospect": ("1071,17,5,5", ("0.35", "1.0", "1.6", "1.74", "1.85", "2.1", "2.5", "4.5", "e0.25")),
+    "revealed all-star": ("1320,22,5,5", ("0.35", "1.0", "1.6", "1.74", "1.85", "2.1", "2.5", "4.5", "e0.25")),
+}
+LEVEL_MOMENTS = ("0.15", "0.6", "1.6", "2.2", "3.0", "d0.5", "c0.2", "c0.5")
+UP_MOMENTS = ("0.6", "2.0", "3.0", "u-0.1", "u0.06", "u0.25", "u0.8", "u1.6", "d0.5")
+LEVEL_STATES = {
+    "ordinary": ("7,380,520,3260,100,50,78,45", LEVEL_MOMENTS), "loss": ("33,300,1040,20000,100,0,31,12", LEVEL_MOMENTS),
+    "waiting": ("7,380,520,3260,100,50,78,45,waiting", ("0.15", "0.6", "2", "10", "c0.3")),
+    "gave up": ("7,380,520,3260,100,50,78,45,gave_up", ("0.6", "46")), "no start line": ("12,200,620,6000,100,50,78,45,no_start", LEVEL_MOMENTS),
+    "walkover": ("9,310,560,3260,100,50,0,0,walkover", LEVEL_MOMENTS), "level up": ("8,60,540,3533,100,50,78,45", UP_MOMENTS),
+    "tier up silver": ("20,90,780,11000,100,50,78,45", UP_MOMENTS), "tier up gold": ("40,40,1180,31000,100,50,78,45", UP_MOMENTS),
+    "tier up platinum": ("60,40,1580,60000,100,50,78,45", UP_MOMENTS), "tier up diamond": ("80,40,1980,95000,100,50,78,45", UP_MOMENTS),
+    "legend": ("100,0,0,139000,100,50,78,45", UP_MOMENTS), "at the top": ("100,0,0,150000,100,50,78,45", LEVEL_MOMENTS),
+}
+SCREENS = ((640, 360), (1024, 768), (1920, 1080), (2560, 1080), (3840, 2160))
+
+
+PROGRESS_SIZE = {"rank": (1280, 720), "level": (960, 540)}
+
+
+def progress(p: Previews, out: Path, only: list[str], at: float | None) -> bool:
+    font = ImageFont.truetype(str(LAUNCHER / "assets/fonts/Archivo.ttf"), 14)
+    bad: list[str] = []
+    close = out / "progress"
+    shutil.rmtree(close, ignore_errors=True)
+    close.mkdir()
+
+    def shots(card: str, line: str, w: int, h: int, moments) -> list:
+        raw, got = p.run("progress", card, line, w, h, *moments), []
+        while raw:
+            head, raw = raw.split(b"\n", 1)
+            got.append((json.loads(head), Image.frombytes("RGB", (w, h), raw[:w * h * 3])))
+            raw = raw[w * h * 3:]
+        return got
+
+    def judge(card: str, name: str, moments, got) -> None:
+        for moment, (info, _) in zip(moments, got):
+            what = f"{card} {name} at {moment} ({info['t']:.2f} s)"
+            if info["changed"] < (0.0003 if moment[0] in "ec" or info["t"] < 0.3 else 0.01):
+                bad.append(f"{what}: draws nothing")
+            if not 0 < info["vertices"] < PROGRESS_BUDGET:
+                bad.append(f"{what}: {info['vertices']} vertices")
+            if info["outside"] > 1:
+                bad.append(f"{what}: {info['outside']:.0f} pixels past the screen")
+            if card == "rank" and info["low"] > 0.42:
+                bad.append(f"{what}: covers the middle (down to {info['low']:.0%})")
+
+    states = [(card, name, line, [str(at)] if at is not None else moments) for card, table in (("rank", RANK_STATES), ("level", LEVEL_STATES))
+              for name, (line, moments) in table.items() if not only or any(o in f"{card} {name}" for o in only)]
+    sizes = [(card, name, table[name][0], w, h, moment) for card, table, name, moment in
+             (("rank", RANK_STATES, "win", "2.5"), ("rank", RANK_STATES, "promoted hall of fame", "3.2"), ("level", LEVEL_STATES, "tier up silver", "u0.8"),
+              ("level", LEVEL_STATES, "ordinary", "d0.5")) for w, h in SCREENS] if not only else []
+    with ThreadPoolExecutor(4) as pool:
+        drawn = list(pool.map(lambda s: shots(s[0], s[2], *PROGRESS_SIZE[s[0]], s[3]), states))
+        other = list(pool.map(lambda s: shots(s[0], s[2], s[3], s[4], [s[5]]), sizes))
+    most = 0
+    for card, crop, cell in (("rank", 0.40, (640, 144)), ("level", 1.0, (426, 240))):
+        rows = [(s, got) for s, got in zip(states, drawn) if s[0] == card]
+        if not rows:
+            continue
+        w, h = PROGRESS_SIZE[card][0], int(PROGRESS_SIZE[card][1] * crop)
+        cols = 3 if card == "rank" else 5
+        height = sum(24 + -(-len(got) // cols) * (cell[1] + 4) for _, got in rows)
+        sheet_ = Image.new("RGB", (cols * (cell[0] + 4), height), (18, 20, 26))
+        pen, y = ImageDraw.Draw(sheet_), 0
+        for (_, name, line, moments), got in rows:
+            judge(card, name, moments, got)
+            most = max(most, *(info["vertices"] for info, _ in got))
+            pen.text((4, y + 4), f"{name.upper()}   {line}", fill=(240, 200, 120), font=font)
+            y += 24
+            for i, (info, im) in enumerate(got):
+                part = im.crop((0, 0, w, h))
+                x0, y0 = i % cols * (cell[0] + 4), y + i // cols * (cell[1] + 4)
+                sheet_.paste(part.resize(cell, Image.LANCZOS), (x0, y0))
+                pen.text((x0 + 5, y0 + 3), f"{info['t']:.2f} s", fill=(255, 255, 255), font=font, stroke_width=2, stroke_fill=(0, 0, 0))
+            y += -(-len(got) // cols) * (cell[1] + 4)
+            up_close = Image.new("RGB", (w, h * len(got)))
+            for i, (_, im) in enumerate(got):
+                up_close.paste(im.crop((0, 0, w, h)), (0, i * h))
+            up_close.save(close / f"{card}-{name.replace(' ', '-')}.png")
+        sheet_.save(out / f"progress-{card}.png")
+        print(out / f"progress-{card}.png")
+    if sizes:
+        x = y = 0
+        sheet_ = Image.new("RGB", (sum(int(300 * w / h) + 4 for w, h in SCREENS), 4 * 304), (18, 20, 26))
+        for i, ((card, name, _, w, h, moment), got) in enumerate(zip(sizes, other)):
+            if i and i % len(SCREENS) == 0:
+                x, y = 0, y + 304
+            judge(card, f"{name} on {w}x{h}", [moment], got)
+            im = got[0][1]
+            if (w, h) == (640, 360):
+                im.save(close / f"{card}-{name.replace(' ', '-')}-640x360.png")
+            sheet_.paste(im.resize((int(300 * w / h), 300), Image.LANCZOS), (x, y))
+            ImageDraw.Draw(sheet_).text((x + 5, y + 280), f"{w} x {h}", fill=(255, 255, 255), font=font, stroke_width=2, stroke_fill=(0, 0, 0))
+            x += int(300 * w / h) + 4
+        sheet_.save(out / "progress-sizes.png")
+        print(out / "progress-sizes.png")
+    for line in bad:
+        print("FAIL", line)
+    print(f"{'FAIL' if bad else 'PASS'}: {len(states)} states, {sum(map(len, drawn)) + len(other)} moments, most {most} vertices (of {PROGRESS_BUDGET})")
+    return not bad
+
+
 def launcher(p: Previews) -> None:
     folder = LAUNCHER / "assets/banners"
     folder.mkdir(parents=True, exist_ok=True)
@@ -237,7 +360,7 @@ def launcher(p: Previews) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["check", "launcher", "sheet", "goal", "badges"])
+    ap.add_argument("what", choices=["check", "launcher", "sheet", "goal", "badges", "progress"])
     ap.add_argument("--out", type=Path, default=REPO / "out/card-previews")
     ap.add_argument("--only", default="")
     ap.add_argument("--at", type=float)
@@ -248,6 +371,8 @@ def main() -> None:
         sheet(p, [i for i in a.only.split(",") if i] or [r["id"] for r in p.rows], a.at, a.out / "sheet.png")
         print(a.out / "sheet.png")
         return
+    if a.what == "progress":
+        sys.exit(0 if progress(p, a.out, [o.strip() for o in a.only.split(",") if o.strip()], a.at) else 1)
     if a.what == "badges":
         Image.frombytes("RGB", (1680, 800), p.run("badges", 1680, 800, a.at or 0.4)).save(a.out / "badges.png")
         return print(a.out / "badges.png")

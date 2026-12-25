@@ -13,6 +13,8 @@ public static class HutHelper
     // +56..+79, so the 10 that NHL 14 sent ran over the jersey numbers (JERS +80, JERO +81)
     // and every player in the owner's team wore 0.
     public const int StatSlots = 6;
+    // And 4 strings (a coach's names; sub_82FAAC00).
+    private const int StringSlots = 4;
 
     // A player card's training (TRNG) is its five category boosts (skater: skating, shooting,
     // hands, checking, defence; goalie: high, low, quickness, positioning, rebound control):
@@ -28,6 +30,22 @@ public static class HutHelper
         for (var i = 0; i < TrainingSlots; ++i)
             if (slot < 0 || slot == i) boosts[i] = Math.Min(MaxTraining, boosts[i] + amount);
         return boosts;
+    }
+
+    // What a card, new or read, is sent with beyond its row: a coach's face, its jersey number, and every
+    // stat and string. The game reads a list of cards into one record and writes only what it is sent
+    // (sub_82FAAC00), so a card with fewer keeps those of the card before it: a jersey after a coach took his
+    // STAT[0] as its jersey, one the team has not, and New Items hung for good (issues 541, 549).
+    public static void Complete(ref CardData card)
+    {
+        HutCoach.Fill(ref card);
+        // A jersey card's number is the jersey it is: its team's current home or away jersey
+        // (the game's uniform id is team * 100 + it; online/client/hut/uniforms.cpp reads it).
+        card.mJerseyNumber = card.mCardSubTypeId == CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_KIT
+            ? (byte)UltimateTeam.UniformOf(card, away: card.mFormationId == 1)
+            : UltimateTeam.JerseyOf(card.mCardDbId);
+        card.mListStats = (card.mListStats ?? new List<int>()).Concat(new int[StatSlots]).Take(StatSlots).ToList();
+        card.mListStrings = (card.mListStrings ?? new List<string>()).Concat(Enumerable.Repeat("", StringSlots)).Take(StringSlots).ToList();
     }
 
     public static CardData ReadCardData(NpgsqlDataReader reader)
@@ -58,12 +76,7 @@ public static class HutHelper
             mUsesRemaining = (byte)reader.GetInt16(reader.GetOrdinal("uses_remaining"))
         };
         cardData.mGrade = Grade(cardData.mRating, cardData.mRareFlag);
-        HutCoach.Fill(ref cardData);
-        // A jersey card's number is the jersey it is: its team's current home or away jersey
-        // (the game's uniform id is team * 100 + it; online/client/hut/uniforms.cpp reads it).
-        cardData.mJerseyNumber = cardData.mCardSubTypeId == CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_KIT
-            ? (byte)UltimateTeam.UniformOf(cardData, away: cardData.mFormationId == 1)
-            : UltimateTeam.JerseyOf(cardData.mCardDbId);
+        Complete(ref cardData);
         if (cardData.mDiscardPrice <= 0 || IsFreeCard(cardData)) cardData.mDiscardPrice = QuickSellPrice(cardData);
         HutCoach.AddTo(ref cardData, reader.GetInt64(reader.GetOrdinal("user_id")));
         return cardData;

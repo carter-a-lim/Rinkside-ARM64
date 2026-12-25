@@ -186,6 +186,79 @@ pub fn limits(t: &mut T, exe: &Exe) -> R {
     Ok(())
 }
 
+/// The two team records of a HUT or GM Connected match: from a player before the first round, to who watches
+/// already and to who comes later, ahead of everything else.
+pub fn teams(t: &mut T, exe: &Exe) -> R {
+    const TEAMS: u8 = 7;
+    let dir = scratch(t, "obs-teams");
+    let mut l = Lobby::open(t, exe, 4, 2, GAME, &env(&dir))?;
+    let port = l.relay.port;
+    let (ok, s) = open(addr(6), port, GAME, "@Observer1");
+    t.check(ok == "OK", "an observer joins before the match")?;
+    let early = Frames::read(s.unwrap());
+    let body = [b"RSTD".as_slice(), &[7u8; 9000]].concat();
+    let send = |from, size: u32, b: &[u8]| observe::send(from, port, "RSTD 1", size, b).0;
+    t.check(send(addr(9), body.len() as u32, &body) == "NO not-a-player", "team records from an address no player has: NO not-a-player")?;
+    t.check(send(addr(2), 90000, &[]) == "NO bad-size", "over 80 KB: NO bad-size")?;
+    t.check(send(addr(2), 8, b"XXXXXXXX") == "NO bad-teams", "not team records: NO bad-teams")?;
+    t.check(send(addr(2), body.len() as u32, &body) == "OK", "a player's: OK")?;
+    l.games[0].lobby(&[0x21]);
+    t.check(l.wait(3000, |l| l.games[1].lobbies().contains(&vec![0x21])), "the lobby goes on as before the match")?;
+    t.check(early.of(LOBBY).is_empty() && early.of(TEAMS).is_empty(), "nothing in the stream before the first round")?;
+    l.start()?;
+    l.play(600, &[0, 1]);
+    t.check(until(3000, || early.of(TEAMS).len() == 1), "who watched already gets them with the match")?;
+    t.check(early.of(TEAMS)[0].body[1..] == body[..], "as uploaded")?;
+    let (ok, s) = open(addr(7), port, GAME, "@Observer2");
+    t.check(ok == "OK", "an observer joins the match")?;
+    let late = Frames::read(s.unwrap());
+    t.check(until(3000, || !late.of(TICK).is_empty()) && late.all()[0].kind == TEAMS && late.all()[0].body[1..] == body[..], "who comes later gets them first")?;
+    Ok(())
+}
+
+/// A full lobby is over 1000 messages, which a joiner gets at once, and their game answers each. In
+/// production that counted as a flood and threw out 117 of 193 joiners (2026-12-23 and 24).
+pub fn full_lobby(t: &mut T, exe: &Exe) -> R {
+    const MESSAGES: usize = 1200;
+    let dir = scratch(t, "obs-full-lobby");
+    let mut l = Lobby::open(t, exe, 4, 2, GAME, &env(&dir))?;
+    for i in 0..MESSAGES {
+        l.games[0].lobby(&(i as u16).to_be_bytes());
+        if i % 20 == 0 {
+            sleep_ms(5);
+            l.pump();
+        }
+    }
+    t.check(l.wait(10000, |l| l.games[1].lobbies().len() == MESSAGES), "the players have the whole lobby")?;
+    let (ok, s) = open(addr(6), l.relay.port, GAME, "@Observer1");
+    t.check(ok == "OK", "an observer joins")?;
+    let f = Frames::read(s.unwrap());
+    let mut obs = Game::new(addr(6), l.server(), 1);
+    obs.connect();
+    t.check(until(3000, || { obs.pump(); l.pump(); obs.accepted }), "its game is accepted")?;
+    obs.lobby(&[0x11]);
+    let mut answered = 0;
+    let all = until(10000, || {
+        l.pump();
+        obs.pump();
+        for _ in answered..obs.got.len() {
+            obs.keepalive(0);
+        }
+        answered = obs.got.len();
+        obs.lobbies().len() >= MESSAGES || obs.disconnected
+    });
+    t.check(all && !obs.disconnected && !f.ended(), format!("it answers every message and stays ({} of {MESSAGES})", obs.lobbies().len()))?;
+    // A flood that answers nothing still ends it.
+    for i in 0..6000 {
+        obs.keepalive(0);
+        if i % 200 == 0 {
+            sleep_ms(2);
+        }
+    }
+    t.check(until(3000, || { obs.pump(); l.pump(); f.ended() }), "a flood drops it")?;
+    Ok(())
+}
+
 /// DelayAndLive through a relay: a lobby message forwarded in the match is a LOBBY frame in
 /// tick order; at the stop what is left still goes out.
 pub fn in_match(t: &mut T, exe: &Exe) -> R {

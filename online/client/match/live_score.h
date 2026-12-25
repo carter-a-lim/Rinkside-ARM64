@@ -1,6 +1,6 @@
 // The live score of an online game, for the website's and launcher's game lists. It is read
 // from the game's own scorebug state, the values it hands the scorebug overlay (the hook of
-// sub_829B3D70 in online/client/lobby/lobby_pictures.cpp), not from what the overlay draws:
+// sub_829B3D70 in online/client/match/live_score.cpp), not from what the overlay draws:
 // overlay packs and mods restyle that (Classic Broadcast, 0.33.12, silently broke the reader
 // of the stock overlay's text boxes). While a signed-in player's game shows it, the board
 // goes to the match server (POST /api/live) every few seconds; the server shows it on the

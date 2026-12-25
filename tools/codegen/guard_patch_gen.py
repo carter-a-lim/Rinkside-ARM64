@@ -68,7 +68,8 @@ def main():
     for func in sorted(by_func):
         path, first = funcs[func]
         text += apply(func, gmc32_gen.function_lines(path, first), by_func[func]) + [""]
-    pathlib.Path(args.out).write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
+    with pathlib.Path(args.out).open("w", encoding="utf-8", newline="\n") as output:
+        output.write("\n".join(text) + "\n")
     print(f"{sum(map(len, by_func.values()))} changes in {len(by_func)} functions -> {args.out}")
 
 

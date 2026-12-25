@@ -4,13 +4,29 @@ How RinkSide is built: the toolchain, `CMakeLists.txt`, the scripts under `tools
 patched ReXGlue SDK (`sdk/*.patch`, `tools/build/setup_sdk.ps1`), the code generator that turns the
 game's `default.xex` into `generated/`, and the build caches. The whole-system picture is in
 [architecture.md](architecture.md). This page covers the Windows game (Clang, Ninja and MSVC libraries).
-Linux runs that build through Proton or Wine. See [Apple Silicon](macos.md) for the native offline build.
+Linux runs that build through Proton or Wine. See [Apple Silicon](macos.md) for the native Metal build.
 
 The build has three stages, in this order:
 
 1. **SDK**: fetch the public ReXGlue SDK at a pinned commit, apply `sdk/*.patch`, build and install it (`setup_sdk.ps1`, `_ffx_sdk_configure.bat`, `_ffx_dll_build.bat`, `_ffx_sdk_build_install.bat`).
 2. **Codegen**: run `rexglue.exe codegen nhllegacy_manifest.toml` on the vanilla `default.xex`. This writes `generated/` (about 181-185 recompiled `.cpp` files, `nhllegacy_init.h`, `rexglue.cmake`).
 3. **Game**: CMake configure and build `nhllegacy.exe` against the SDK install (`_game_ffx_build.bat` dev, `_build_vk_opt.bat` optimized, `_build_vk_pgogen.bat` / `_build_vk_pgo.bat` PGO).
+
+## Shared engine sources
+
+Register gameplay, saves, rules and online logic in
+[tools/build/engine.cmake](../tools/build/engine.cmake). The Apple Silicon and
+Vulkan clients both consume the core and game groups. The minimal D3D target
+continues to use only the core group. Keep rendering, platform services and
+SDK-specific generated code in the platform configurations. The shared
+[Opus dependency](../tools/build/opus.cmake) pins the same codec for both devices.
+
+Mac configuration checks the gameplay and client directories for unassigned
+C++ files. If it fails, put the new source in the combined list. For a genuinely
+platform-specific implementation, classify it in
+[the Mac configuration](../tools/build/macos/engine.cmake) and describe its
+counterpart. This catches omitted files. It cannot detect a conditional inside
+a shared file or prove that two machines stay synchronized at runtime.
 
 ## Where is ...
 

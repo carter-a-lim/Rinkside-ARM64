@@ -243,6 +243,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   bool theme_in_header_ = true;  // else the picker is on the Graphics page (four tabs)
   bool system_dark_ = false;     // Windows' app theme, for kMenuSystem
   double system_checked_ = -1e9;
+  bool was_spectating_ = false;    // the last frame's: the menu closes when it starts
   bool was_visible_ = false;       // opened this frame: refresh the account tabs
   double friends_polled_at_ = -1e9;  // ImGui time of the last friends refresh
   double lobbies_polled_at_ = -1e9;  // and of the Lobbies page's list

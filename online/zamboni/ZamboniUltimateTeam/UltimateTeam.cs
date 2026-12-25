@@ -51,12 +51,12 @@ public static class UltimateTeam
     // away one + number * 1000 + team): its number. The game names the jersey from the DBID too
     // (online/client/hut/uniforms.cpp).
     public static uint? OtherJersey(CardData kit) =>
-        kit.mCardId != 0 && kit.mCardDbId >= 6500000 && kit.mCardDbId < 6600000 ? kit.mCardDbId % 50000 / 1000 : null;
+        kit.mCardDbId >= 6500000 && kit.mCardDbId < 6600000 ? kit.mCardDbId % 50000 / 1000 : null;
 
     public static uint UniformOf(CardData kit, bool away)
     {
         if (OtherJersey(kit) is uint number) return number;
-        var team = kit.mCardId != 0 ? kit.mTeamId : 0;
+        var team = kit.mCardDbId != 0 ? kit.mTeamId : 0;
         if (!KitUniforms.TryGetValue(team, out var uniforms) && !KitUniforms.TryGetValue(0, out uniforms)) return 0;
         return away ? uniforms.Away : uniforms.Home;
     }

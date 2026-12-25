@@ -496,6 +496,15 @@ pub fn db(report: &Report, core: SocketAddr, fake: &FakeMatch, pg: &Pg) {
             && fake.calls("/api/server/club-game").len() == 1, format!("{ra} / {rb}"));
         let (_, v) = stats(&mut home, "StatPerformanceTracker", &[h as i128], &[("pos", 4)])?;
         report.check("EASHL Drop-In: the OTP player report counts too", v.first().is_some_and(|x| x.1[0] == "2" && x.1[7] == "3"), format!("{:?}", v.first().map(|x| &x.1[..9])));
+        // The game now and then reports a grade that is no number (0x80000000): averaged in, the EASHL hub
+        // looks its letter up far outside the table and the game crashes (#538).
+        for bad in ["2147483648", "-2147483648"] {
+            pg.sql(&format!("UPDATE reports_otp SET sovr = {bad} WHERE game_id = {gid} AND user_id = {h}")).map_err(e)?;
+            let (_, v) = stats(&mut home, "StatClubRulesPlayer", &[h as i128], &[])?;
+            report.check(&format!("EASHL stats: a grade of {bad} is left out of the ratings"), v.first().is_some_and(|x| x.1[2] == "80" && x.1[20] == "80"),
+                format!("{:?}", v.first().map(|x| (&x.1[2], &x.1[20]))));
+        }
+        pg.sql(&format!("UPDATE reports_otp SET sovr = 70 WHERE game_id = {gid} AND user_id = {h}")).map_err(e)?;
         leave(&mut away, gid)?;
         leave(&mut home, gid)?;
 

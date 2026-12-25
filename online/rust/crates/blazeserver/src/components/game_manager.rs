@@ -298,8 +298,8 @@ pub async fn join_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
             return Err(code(GM_ERR_PROTOCOL_MISMATCH));
         }
         // Reached from a friend's invite or session (not the game browser): a friends' game
-        // takes them (join_access).
-        if found != Some(r.game_id as u64) && game.data.game_state == GameState::IN_GAME {
+        // takes them (join_access). Not a Watch or Join pressed on a page: the match server grants those to friends.
+        if !website_watch(&r) && found != Some(r.game_id as u64) && game.data.game_state == GameState::IN_GAME {
             srv.join_grants.add(&p.name, id);
         }
         let admitted = crate::state::join_access::may_join(srv, game, &p);
@@ -322,6 +322,13 @@ pub async fn join_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
             && observers::spectatable_for(&srv.cfg, game, admitted) {
             spectate(srv, &mut gm, id, &p, None)?;
             return joined(id);
+        }
+        // Never a player in it instead: a match being played that can't be watched stays closed to them, and so
+        // does a head-to-head or a league's match, whichever player hosts it.
+        if game.data.game_state == GameState::IN_GAME
+            && (website_watch(&r) || !observers::takes_players(game)) {
+            log_info!("GameManager", "{}: joinGame {id} refused (the match can't be watched)", p.name);
+            return Err(code(GM_ERR_GAME_IN_PROGRESS));
         }
         refuse_new_game(srv, &p.name, "joinGame")?;
         let in_game = game.data.game_state == GameState::IN_GAME;

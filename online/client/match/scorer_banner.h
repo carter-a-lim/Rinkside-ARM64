@@ -34,6 +34,7 @@ struct Banner {
   int player = -1;          // the scorer's global player (team * 20 + roster index), -1 unknown
   uint32_t cuts = 0;        // camera cut-ins since the goal (celebration shots): the card jumps, not glides
   bool off_scorer = false;  // the latest cut-in is on another player (the beaten goalie): no card in that shot
+  bool over = false;        // the game went on to the next thing (story, faceoff): the card stops waiting for its shot
 };
 
 // Where a player is on screen: the game's own indicator table (the point its on-ice label
@@ -41,6 +42,15 @@ struct Banner {
 struct ScreenPoint {
   float x = 0, y = 0;
 };
+
+// The scorer's head-room point in the world (metres; y up).
+struct WorldPoint {
+  float x = 0, y = 0, z = 0;
+};
+
+// The longest a card stays from its goal. It is readable for kReadable of that (the overlay's hold):
+// time in shots without the scorer does not count.
+constexpr float kReadable = 6.0f, kLongest = 10.0f;
 
 bool Enabled();
 
@@ -56,6 +66,8 @@ void OnGoal(const std::string& gamertag, int player = -1);
 // scorer, the card moves straight to his new place on screen instead of gliding there; on another
 // player (the beaten goalie) the card stays hidden for that shot.
 void OnCutIn(uint8_t* base, int id, uint32_t target);
+// The goal camera's hold is over: the cut-ins it kept off the screen reach the card now.
+void OnShotShown();
 
 // A new EASHL game started: per-game goal counts start again.
 void OnGameStart();
@@ -73,6 +85,8 @@ void LogLineup(uint8_t* base);
 void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t view);
 // `player`'s point on screen, when the game placed his indicator in the last quarter second.
 std::optional<ScreenPoint> PlayerScreen(int player);
+// The last scorer's place in the last quarter second, when `player` is him (online/client/match/goal_camera.cpp).
+std::optional<WorldPoint> ScorerHead(int player);
 
 // The banner to show now, if any (the overlay keeps it up for its own time).
 std::optional<Banner> Latest();

@@ -50,7 +50,7 @@ foreach ($f in Get-ChildItem -File $Saves) {
 if (-not $seeded) { throw "no old saves in $Saves" }
 
 $env:NHL_MUTE = "1"
-$envs = "NHL_PWHL_RULES=$Rules,NHL_3V3_TEST_PENALTIES=0g0,NHL_3V3_TEST_GAP=300,NHL_3V3_TEST_LIVE=1,NHL_TEST_EMPTY_NETS=1"
+$envs = "NHL_PWHL_RULES=$Rules,NHL_3V3_TEST_PENALTIES=1,NHL_3V3_TEST_GAP=0,NHL_3V3_TEST_LIVE=1,NHL_3V3_TEST_DELAYED=1,NHL_TEST_EVENTS=24:penalty-whistle;95:goal:away;310:goal:away;535:goal:away"
 $benchTag = "pwhl-$Tag"
 Say "bench: $Seconds s of play, env $envs"
 & powershell -ExecutionPolicy Bypass -File (Join-Path $repo "tools\e2e\bench_playnow.ps1") -GameRoot $GameRoot `
@@ -82,12 +82,36 @@ $ruleLines = @(Select-String -Path $log -Pattern "\[pwhl\] rule " | ForEach-Obje
 $ruleLines | Select-Object -First 40 | ForEach-Object { Say "  $_" }
 $penalties = @(Select-String -Path $log -Pattern "\[3v3\] test:" | ForEach-Object { $_.Line -replace '^.*\[3v3\] ', '' })
 $penalties | ForEach-Object { Say "  $_" }
+# A direct penalty-handler call skips presentation. The extra shots cover a saved first attempt.
+$camera = @(Select-String -Path $log -SimpleMatch "[pwhl] Jailbreak camera:")
+$bench = @(Select-String -Path $log -SimpleMatch "[pwhl] Jailbreak bench:")
+$goal = Select-String -Path $log -SimpleMatch "goal by away counted"
+if (-not $goal) { $fail += "the test goal never counted" }
+if (($Rules -band 1) -eq 0 -and ($camera.Count -or $bench.Count)) { $fail += "Jailbreak presentation with the rule off" }
 if ($Rules -eq 0) {
     if ($ruleLines.Count) { $fail += "rules off, but $($ruleLines.Count) rule lines" }
 } else {
     if (($Rules -band 2) -and -not ($ruleLines -match "No Escape: penalized")) { $fail += "No Escape never marked a penalty" }
     if (($Rules -band 2) -and -not ($ruleLines -match "No Escape: (lineup locked|skaters kept)")) { $fail += "No Escape never kept the skaters" }
-    if (($Rules -band 1) -and -not ($penalties -match "power-play goal")) { $fail += "the test's shorthanded goal never came" }
+    if ($Rules -band 1) {
+        $minor = $penalties | Select-String 'minor on team 1 roster slot (\d+)' | Select-Object -First 1
+        if (-not $minor) { $fail += "no away minor" }
+        elseif (-not ($camera.Line -match "player $(20 + [int]$minor.Matches[0].Groups[1].Value) with ")) {
+            $fail += "no Jailbreak camera on the released skater"
+        }
+        if ($bench.Count -ne $camera.Count) { $fail += "expected one bench request per Jailbreak camera" }
+        for ($i = 0; $i -lt $camera.Count; ++$i) {
+            $shot = $camera[$i]
+            if ($shot.Line -notmatch 'player (\d+) with (\d+) and (\d+), scorer (\d+)' -or
+                $Matches[2] -ne $Matches[4] -or $Matches[1] -eq $Matches[2] -or
+                $Matches[1] -eq $Matches[3] -or $Matches[2] -eq $Matches[3]) {
+                $fail += "expected the scorer to lead two distinct teammates: $($shot.Line)"
+            } elseif ($i -lt $bench.Count -and ($bench[$i].LineNumber -ge $shot.LineNumber -or
+                $bench[$i].Line -notmatch "script 18 for scorer $($Matches[4]) ")) {
+                $fail += "wrong away bench script or scorer: $($bench[$i].Line)"
+            }
+        }
+    }
     if (($Rules -band 1) -and -not ($ruleLines -match "Jailbreak")) { $fail += "a shorthanded goal, no Jailbreak" }
 }
 $errors = @(Select-String -Path $log -Pattern "\[pwhl\].*(cannot|could not)|Unhandled|fatal" | ForEach-Object Line)

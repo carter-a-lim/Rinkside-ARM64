@@ -54,9 +54,10 @@ packages a matching local build of this app as a helper. It supplies
 input is empty for offline play or carries a JSON object containing the
 release, community URL, profile identifiers, game ticket and account
 token. Keep that pipe private. The token stays in the Swift helper. It opens
-an anonymous socket pair for the game's standard input. Only typed chat
-requests, chat pages and the lobby summary cross this connection. The
-helper fixes the request routes and uses the existing account service.
+an anonymous socket pair for the game's standard input. This carries chat,
+lobby summaries and requests from the shared account client. The helper
+allows specific methods and routes on the configured community service.
+Profile, match, friend and spectator requests use the same connection.
 The game gets the short-lived game ticket. The helper validates the disc
 and release and uses the same profile roots as a standalone launch.
 
@@ -90,7 +91,9 @@ support C++23. The SDK builds its own SDL and audio dependencies.
    [Metal revision](https://github.com/rexglue/rexglue-sdk/commit/f5a34069d3f0daeb2c7fa5a075a1e0a361ede149)
    from [ReXGlue PR 634](https://github.com/rexglue/rexglue-sdk/pull/634),
    initializes its submodules and applies the Mac patches. Keep the checkout
-   separate from the Windows SDK.
+   separate from the Windows SDK. For an existing Mac checkout, rerun
+   `tools/build/macos/prepare-sdk.sh` before building to install the
+   Metal draw entry point in `rexglue-metal-officials.patch`.
 
    ```bash
    export METAL_TOOLS="/absolute/path/to/metal"
@@ -147,15 +150,29 @@ Use the D-pad, left stick, arrow keys or mouse. Press **A** or **Return**
 to cycle the crowd between Full, Empty seats and Off. Empty seats keeps the
 seats visible. Off hides the seats too. Toggle post-processing, ice and glass
 reflections, shadows, coaches, camera flashes and particles independently.
-**Restore full quality** brings back the full crowd and all seven effects.
+**Four officials** shows two referees and two linesmen. It starts off.
+The change applies locally on the next frame, with the crew appearing once
+the game supplies the meshes. **Restore full quality** brings back the full
+crowd and all seven effects while preserving the officials setting.
 Close with **B**, **Esc**, **F1** or **Done**.
 
 All effects start on. The [shared draw hooks](../shared/performance/perf_mode.cpp)
 apply changes while playing and leave the simulation running. The app saves
-`crowd` and `perf_hide` in
+`crowd`, `perf_hide` and the separate `four_officials` preference in
 `~/Library/Application Support/RinkSide Mac/nhl_enhancements.ini` across
 offline and online sessions. An explicit `RINKSIDE_PROFILE` isolates these
 settings for testing. Resolution, frame cap and V-Sync stay in the launcher.
+
+The [Metal draw wrapper](../shared/gpu/macos/rinkside_metal_officials.h)
+uses the [same formations, skinning and replay history as Vulkan](renderer.md#four-on-ice-officials).
+The title supplies guest memory, the local switch and a goal counter. The
+Mac target omits the Windows scorer banner, so its goal hook just increments
+the counter and calls the game. `NHL_OFFICIALS_TRACE=1` logs the formation
+when available. Check for `[metal-officials] enabled=true` after switching on.
+
+The Mac build omits the lineup position reporter when its source list lacks
+`live_score.cpp`. Builds that include the live score publisher also compile
+the position reporter.
 
 ### Graphics
 
@@ -296,6 +313,20 @@ server-issued `NHL_ONLINE_TICKET`. Use an isolated `RINKSIDE_PROFILE`.
 Leave `NHL_NETPLAY` unset. `NHL_ONLINE_TRACE=1` logs UDP counts and
 roster checks. Keep accounts, tickets and logs private.
 
+### Live scores and player positions
+
+The Mac client builds the [shared score reader](game/frontend-and-assets.md#10-onlineclientmatchlive_scorehcpp-nhllive_score)
+and the same lineup lookup as Windows. The Mac hooks in `shared/app/macos/match.cpp`
+record the local side when the guest builds a new player list and check the lineup at
+faceoffs until the position is known. Club Rules can put a player in a different lineup
+slot from their actual position. The reporting code uses the player they control.
+A new match or leaving the game clears the position. Versus, HUT and Ranked omit it.
+
+For a signed-in player in a joined game, the Swift helper sends the board, side and
+known position to `POST /api/live`. The Mac client doesn't need spectator capture or
+Discord for this. Set `NHL_LIVE_SCORE_LOG=1` to see side and scoreboard updates in
+the log. Play Now can exercise the score reader offline without submitting a report.
+
 ### Diagnosing an online match
 
 The Mac client reads the current Blaze game on the network pump, using the
@@ -333,8 +364,10 @@ In a Club Rules lobby with `Skaters=3`, the [strength hooks](../shared/gameplay/
 select three skaters per side from the opening faceoff and apply the
 [3-on-3 penalty rules](online/eashl-3v3.md). Loading the outdoor rink alone
 does not establish that the on-ice lineups agree. The same code also handles
-NHL regular-season overtime. The Mac target calls the original game penalty
-routines where Windows uses its offline PWHL variants.
+NHL regular-season overtime. Mac now builds the shared offline PWHL rules
+and generates the patched guest functions against the Metal SDK. Jailbreak,
+No Escape and high-sticking settings come from the in-game rules menu.
+Online play still excludes these rules. No new cinematic is part of this change.
 
 For an offline check, launch the packaged game with `NHL_3V3=1` and
 `NHL_3V3_TRACE=1` and play a CPU vs CPU Play Now game. Check the first
@@ -427,6 +460,12 @@ new profiles on both computers. Keep the two first-run setup screens aligned.
    `%LOCALAPPDATA%\RinkSide\Direct Play`. A fresh direct profile should
    face another fresh profile so that the initial questions match.
 
+Direct Play advances its virtual clock on each swap. Mac paces the game thread
+to that interval (two 60 Hz refreshes by default, or 30 swaps per second).
+A faster presentation rate can otherwise advance time too quickly even when
+the two peers agree. This limit only applies to the Direct Play virtual clock.
+Offline and normal online play keep their selected frame rate.
+
 Direct Play uses RinkSide's UDP input transport. The two builds negotiate
 an extension to v3 for simulation input. Look for `simulation pad sync on`
 in both logs. The host repeats recent game controller records and both games
@@ -463,10 +502,14 @@ latency, a Windows peer, a complete match or persistent results. Servers
 that enforce a supported release or machine ID may decline this experimental
 build. Public matchmaking, cross-platform invites, voice, spectating, GM Connected, HUT
 and full club play are unverified or incomplete.
-The Mac F1 menu covers the Windows performance controls. The other Windows
-overlay pages, save migration and arbitrary mod writes to guest memory are
-unavailable. Local builds do not
-update executables. See [distribution builds](macos-release.md).
+The native F1 panel includes performance controls, goal cards and voice chat.
+Voice defaults to off. Select Hold V or Open mic to enable it. F7 toggles
+microphone mute. A live voice session can prompt for microphone permission.
+The game uses the shared Opus mixer with SDL audio devices. Native cards
+and the join chooser use AppKit, with different artwork and controls from
+the Vulkan overlay. The shared save migrations are built in. Test on copies
+of old saves first. Mac mod writes are limited to mapped title data pages.
+Local builds do not update executables. See [distribution builds](macos-release.md).
 Online options may still appear in the original menus. Leave existing saves
 in their original profile. Test franchise play with a new save.
 
@@ -488,6 +531,17 @@ Run `python3 tools/e2e/macos_smoke.py` from the checkout. It checks code signing
 and ARM64 slices, launches the packaged client, presses A through an SDL virtual
 controller, checks the saved language and distinct 720p Metal frames, then exits.
 It also checks the generated splash, title and intro files for stock artwork.
+The smoke and performance scripts set `NHL_TEST_SPECTATE_UI=1` for offline
+runs. Before the game starts, the client simulates one watcher and then zero.
+It opens `cache:\fe\ion\game\rinkside\rsstate.big` for each and compares the
+bytes with the expected menu movie. Look for `[macOS] Spectator state verified`
+on each launch, including after `generated files reused` on the second
+performance run. This check requires no match, account or relay.
+
+For a live late join, look for `RSGO true`, then `[spectate-ui] menus told: on true go true`
+and `[observer] feeder reset at StartMatch`. The lobby event is intentionally
+suppressed while the online menu starts the match. Test crossing an
+intermission and choosing a free position as separate steps.
 The script prints the directory under `out/` containing the log, PPM frames and
 isolated profile. To check another installation or app, pass `--game` or `--app`.
 The executable also accepts `RINKSIDE_GAME` and `RINKSIDE_PROFILE` in its environment.
@@ -503,7 +557,9 @@ measure gameplay separately from startup.
 Run `python3 tools/e2e/macos_performance.py out/macos/RinkSide.app out/game`
 with your app and game paths. This opens the panel via SDL F1, changes every
 row, restarts with the same disposable profile, opens via View + RB and
-restores full quality. Logs and settings snapshots go to `out/evidence/performance/`.
+restores full quality. A third boot switches back to one referee and checks
+that the quality reset preserves this choice too. Logs and settings snapshots
+go to `out/evidence/performance/`.
 
 Run `python3 tools/e2e/macos_profile.py` with the same optional paths to
 test two offline launches using a disposable named player. It changes the
@@ -602,6 +658,47 @@ active play. Compare equal stretches of consecutive live frames, excluding
 the first 100 after puck drop and the last 30 before a stoppage. Check
 the 99th percentile and gaps over 20 ms alongside the mean FPS.
 
+### Animation blend counts on Mac and Windows
+
+The December 22 Mac fault at `0x2FFA4004` came from the byte load at
+`0x832279B0` inside `sub_832278D0`. The loop still had `0x99C5C7F0` transforms
+left. The source flag cursor was `0x2FFA4000` and the transform cursor was
+`0x2FFA3FF00`. With a missing source mask and a zero transform offset these
+start at 16 and 0. Advancing them by six and 96 bytes per pair gives the
+same 134,154,920 pairs and an inferred starting count of `0xA9C3DD40`.
+That resembles a guest pointer. The crash report does not contain the
+original descriptor or a record of its writes.
+
+Both targets translate the same game functions. `sub_82C50D58` obtains a
+count through the animation layout (follow +4, then +40, read +4).
+`sub_82C4F710` can also supply a count from a serialized record.
+`sub_82C4F5D0` saves r10 at +12 of a 16-byte-aligned descriptor. The
+command visitor dispatches via `sub_8321D0A8`. Its callback
+`sub_82C7E2E0` adds the offset in the second operand to the current
+command page, loads descriptor +12, saves it at sp+88 and reloads it
+into r7 before the blend. The source pose comes from a separate slot
+indexed by the first operand. A bad operand pair could explain both
+symptoms. The saved crash alone cannot identify which value changed
+first, or establish a Windows occurrence.
+
+`shared/gameplay/animation_blend.cpp` checks that three times the transform
+count fits the layout and both pose masks using 64-bit arithmetic. It
+skips the blend before the pose writes and the remaining-channel pass
+in `sub_8321F358`. The enclosing command still releases its references.
+The check runs with either one or four officials. The first four anomalies
+log automatically. With `NHL_ANIM_BLEND_TRACE=1`, four ordinary blends also
+log. When `matched=true`, compare `loaded` at the destination lookup with
+`count` at blend entry on the same thread and guest stack. Differences
+narrow corruption to the interval between the two hooks. The diagnostic
+sample never determines whether to execute a blend.
+
+A separate Mac Play Now capture faulted in the child word loop in
+`sub_8321AC88` at guest address `70000000`. Its caller `sub_83243650`
+now checks for a complete scope on the stack at +60 and verifies that the
+child range fits the word vector at +76 before dispatch. An invalid pop
+logs the stack and child range and returns without decrementing the stack.
+This does not establish which command originally damaged the reader.
+
 ### Replay callback on Apple Silicon
 
 At the end of `sub_8361D068`, the renderer tests the current match flag
@@ -618,21 +715,26 @@ existing exit at `0x8361D514`. The first four skips log the cause. Normal
 updates still use the original target and frame delta. The match flag,
 simulation, replay recording and global invalid-call handler are unchanged.
 
-### Command reader on Apple Silicon
+### Command readers on Apple Silicon
 
 A separate offline crash occurred in `sub_83235158` at the 32-bit command
 read at `0x832351E8`. The cursor was `0x6FFFFFFF`, one byte before a protected
 page. A later test reached the same instruction at the start of a
-protected page (`0x7FC80000`). The generator uses `mach_vm_read_overwrite`
+protected page (`0x7FC80000`). A second visitor, `sub_8323E188`, faulted
+on the same kind of read at `0x8323E1E0` when its cursor reached the first
+protected byte at `0x2FFA4000`.
+
+Both visitors use `mach_vm_read_overwrite`
 for the first word when entering a 4 KiB guest page and for any word
 straddling a page boundary. All four bytes must be readable before decoding
 in guest byte order. Other words on that page still use the original load.
 Each visitor tracks only its own most recently checked page.
 
 If the read fails, the visitor returns through its own epilogue so the
-caller still runs cleanup. The first four failures log
-`Stopped unreadable command stream` and the cursor. This prevents a fault
-at the observed read. The cause of the invalid cursors is still unknown.
+caller still runs cleanup. In the second visitor this exits at `0x8323E214`
+before dispatch to `sub_8323ABD8`. Each visitor logs its first four failures
+with the instruction address and cursor. Look for
+`Stopped unreadable command stream`. The cause of the invalid cursors is still unknown.
 
 ### Metal frame preparation and presentation
 

@@ -1,7 +1,7 @@
 # Guest data and other 0x8xxxxxxx addresses
 
-All raw `0x8xxxxxxx` literals (not `sub_` function names) in `offline/`, `online/client/` and `shared/`, `shared/renderer/`, `shared/gpu/`: 242 unique values. Guest memory map as the code shows it: the image is `0x82000000-0x83EA0000` (the data section holds the globals; `online/client/diagnostics/score_probe.cpp` scans the committed image pages `0x82000000-0x84000000`). Function addresses: [function-index.md](function-index.md). Pointer globals are read in code as `REX_LOAD_U32(addr)`; names below are the constants' names in code (`kGameData`, `kNis` ...). "u32:" etc. is the type the code comment states.
-The Kind column is inferred from the address range (the host code names guest functions from `0x82464AA0` to `0x83739050`; `sub_82450000` in `crash_report.cpp` is only an example string): below it read-only data, inside it code, above it `.data`/heap globals. Hex values outside `0x82000000-0x84000000` are error codes, masks or hashes, not guest addresses.
+All raw `0x8xxxxxxx` literals (not `sub_` function names) in `offline/`, `online/client/` and `shared/`, `shared/renderer/`, `shared/gpu/`: 244 unique values. Guest memory map as the code shows it: the image is `0x82000000-0x83EA0000` (the data section holds the globals; `online/client/diagnostics/score_probe.cpp` scans the committed image pages `0x82000000-0x84000000`). Function addresses: [function-index.md](function-index.md). Pointer globals are read in code as `REX_LOAD_U32(addr)`; names below are the constants' names in code (`kGameData`, `kNis` ...). "u32:" etc. is the type the code comment states.
+The Kind column is inferred from the address range (the host code names guest functions from `0x82460570` to `0x83739050`; `sub_82450000` in `crash_report.cpp` is only an example string): below it read-only data, inside it code, above it `.data`/heap globals. Hex values outside `0x82000000-0x84000000` are error codes, masks or hashes, not guest addresses.
 
 ## Where is ...
 
@@ -88,6 +88,7 @@ The Kind column is inferred from the address range (the host code names guest fu
 | `82700C80` |  | instruction inside a lwarx/stwcx. section handled by freelist_lock.cpp (branch target) | code address inside a function (inferred from address) | freelist_lock.cpp |
 | `82700C88` |  | instruction inside a lwarx/stwcx. section handled by freelist_lock.cpp (branch target) | code address inside a function (inferred from address) | freelist_lock.cpp |
 | `82700C90` |  | instruction inside a lwarx/stwcx. section handled by freelist_lock.cpp (branch target) | code address inside a function (inferred from address) | freelist_lock.cpp |
+| `82792FD4` |  | Sentence builder return from the sample lookup | code address inside a function | womens_commentary.cpp |
 | `828A3478` |  | Guard on the engine's free (sub_82714390, reached from 0x828A3478 and every delete). | code address inside a function (inferred from address) | heap_guard.cpp |
 | `82996840` |  | One step of the ION script runtime: the FE pump (sub_82996650) calls vfn +8 of the object at 0x83D945B4 once per 33,333 us due (0x82996840); that slot is this function. | code address inside a function (inferred from address) | menu_probe.cpp |
 | `829A7480` |  | return address of a sub_8360C910 call (own-flag test), kOwnFlagTests in observer_alias.cpp | code address inside a function (inferred from address) | online/observer_alias.cpp |
@@ -249,6 +250,7 @@ The Kind column is inferred from the address range (the host code names guest fu
 | `83D18BE8` | kInputSystem, kNis | u32: NHLInputSystem | guest data / global (inferred from address) | online/c1.h, online/c1_capture.cpp, online/observer_alias.cpp ... |
 | `83D18BEC` | kNhlLocal | u32: NhlLocal (+0x1C4 + 8 x slot: own-flag valid byte) | guest data / global (inferred from address) | online/observer.cpp |
 | `83D18BF1` | kLocalSlot | u8 | guest data / global (inferred from address) | online/c1_capture.cpp, online/observer.cpp, online/observer_alias.cpp |
+| `83D1F7E0` |  | Live render player array, 40 entries of 76 bytes | guest data | womens_commentary.cpp |
 | `83D93714` | kAptFalse | the Apt value false | guest data / global (inferred from address) | language.cpp |
 | `83D93B08` |  | ...0) and, once its XLSP lookup is done, adds a DirtySock remap {any address -> the site's address} (table at *0x83D93B08 + 8, applied by SocketConnect sub_82587210 / sub_825860E0 before the connect).... | guest data / global (inferred from address) | online/client/gm-connected/league_transport.cpp |
 | `83D94190` | kGameSetup | ION_GameSetup's service | guest data / global (inferred from address) | online/client/hut/uniforms.cpp |

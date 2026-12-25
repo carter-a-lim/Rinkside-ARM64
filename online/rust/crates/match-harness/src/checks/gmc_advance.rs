@@ -29,6 +29,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.sent_down_is_listed", run: sent_down, covers: &[] },
         Check { name: "gmc.one_list_each", run: one_list_each, covers: &[] },
         Check { name: "gmc.long_lists_fit", run: long_lists, covers: &[] },
+        Check { name: "gmc.transactions_in_order", run: transactions, covers: &[] },
         Check { name: "gmc.players_added_once", run: added_once, covers: &[] },
         Check { name: "gmc.later_seasons", run: later_seasons, covers: &[] },
     ]
@@ -341,6 +342,28 @@ fn long_lists(c: &Ctx) -> R {
     eq!(top.len(), 5);
     eq!((top[0]["firstname"].clone(), top[0]["lastname"].clone()), (json!("P"), json!("N100")));
     ensure!(int(&top[0]["overallRtg"]) > 0 && top[0].as_object().is_some_and(|o| o.len() == 3), "{}", top[0]);
+    Ok(())
+}
+
+/// The game sorts the transactions it reads by leaguetransactionId, the highest first, with a sort that scrambles equal
+/// ids, and posts every one with the id 1000.
+fn transactions(c: &Ctx) -> R {
+    let g = Gm::start(c, &template())?;
+    let u = g.user("user_7")?;
+    let l = g.create(&u, "L", 0)?;
+    let ids = |v: &Value| arr(&v["leaguetransaction"]).iter().map(|x| (int(&x["n"]), int(&x["leaguetransactionId"]))).collect::<Vec<_>>();
+    let add = |from: i64, to: i64| -> R {
+        let all: Vec<Value> = (from..to).map(|n| json!({"n": n, "leaguetransactionId": 1000, "transactiondate": 42273 + n / 10})).collect();
+        g.lg(&u, l, "leaguetransaction/add", Some(json!({"leaguetransaction": all})))?;
+        Ok(())
+    };
+    add(0, 60)?;
+    let before = ids(&g.lg(&u, l, "leaguetransaction/list", None)?);
+    add(60, 108)?;
+    let after = ids(&g.lg(&u, l, "leaguetransaction/list", None)?);
+    eq!(after.iter().map(|x| x.0).collect::<Vec<_>>(), (0..108).collect::<Vec<_>>());
+    ensure!(after.windows(2).all(|w| w[0].1 < w[1].1), "a later transaction has the higher id: {after:?}");
+    eq!(after[..60].to_vec(), before, "ids stay the same as more are added");
     Ok(())
 }
 

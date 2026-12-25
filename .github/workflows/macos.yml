@@ -2,8 +2,6 @@ name: Mac checks
 on:
   push:
     branches: [macos-apple-silicon, master, staging]
-  pull_request:
-    branches: [master, staging, macos-apple-silicon]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +13,8 @@ concurrency:
 
 jobs:
   launcher:
-    runs-on: macos-15
+    # Keep PRs off the hosted Mac queue. Match the Apple Silicon release image.
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -29,6 +28,7 @@ jobs:
         working-directory: launcher
         run: |
           test "$(uname -m)" = arm64
+          xcrun swiftc -target arm64-apple-macos15.0 -typecheck macos/*.swift
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked -p rinkside -p nhl-legacy-builder
           lipo target/debug/rinkside -verify_arch arm64

@@ -13,11 +13,19 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#ifdef __APPLE__
+#include "shared/app/macos/community.h"
+#include <strings.h>
+using DWORD = uint32_t;
+using INTERNET_PORT = uint16_t;
+constexpr INTERNET_PORT INTERNET_DEFAULT_HTTPS_PORT = 443, INTERNET_DEFAULT_HTTP_PORT = 80;
+#define _stricmp strcasecmp
+#else
 #include <windows.h>
 #include <winhttp.h>
 
 #include "online/client/network/http_session.h"
-
+#endif
 namespace nhl::name_tags {
 namespace {
 using Json = nlohmann::json;
@@ -45,6 +53,7 @@ std::optional<uint32_t> Rgb(const Json &tag, const char *key) {
   return uint32_t(value);
 }
 
+#ifndef __APPLE__
 struct Internet {
   HINTERNET handle = nullptr;
   explicit Internet(HINTERNET h) : handle(h) {}
@@ -53,7 +62,7 @@ struct Internet {
   }
   operator HINTERNET() const { return handle; }
 };
-
+#endif
 struct Server {
   std::wstring host;
   INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
@@ -104,6 +113,18 @@ std::wstring Escaped(const std::string &name) {
 // status, left 0 when no answer came.
 std::optional<Json> GetJson(const Server &server, const std::wstring &path, DWORD timeout_ms,
                             DWORD *status_out = nullptr) {
+#ifdef __APPLE__
+  const std::string url = std::string(server.secure ? "https://" : "http://") +
+      std::string(server.host.begin(), server.host.end()) + ":" + std::to_string(server.port) +
+      std::string(path.begin(), path.end());
+  uint32_t status;
+  auto body = nhl::mac::PublicGet(url, timeout_ms, 256 * 1024, status);
+  if (status_out) *status_out = status;
+  auto json = Json::parse(body, nullptr, false);
+  if (!json.is_object()) return {};
+  return json;
+}
+#else
   const HINTERNET session = HttpSession();
   if (!session) return {};
   Internet connection(WinHttpConnect(session, server.host.c_str(), server.port, 0));
@@ -141,7 +162,7 @@ std::optional<Json> GetJson(const Server &server, const std::wstring &path, DWOR
   if (!json.is_object()) return {};
   return json;
 }
-
+#endif
 bool IsPlayer(const Json &json, const std::string &name) {
   return json.contains("username") && json["username"].is_string() &&
          _stricmp(json["username"].get<std::string>().c_str(), name.c_str()) == 0;

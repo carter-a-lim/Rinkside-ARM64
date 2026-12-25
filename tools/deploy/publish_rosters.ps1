@@ -1,9 +1,11 @@
-# Publishes the community rosters and menu pictures that every launcher installs
+# Publishes the community rosters, pictures and audio that every launcher installs
 # on its own (Install tab / before Play): what tools/content/roster_default.py put in the
 # game folder's _mods becomes
 #   the roster pack   /opt/nhl/match/latest.nhlpack   (tools/content/roster_pack.py)
 #   picture packs     /opt/nhl/updates/art/            (tools/content/art_pack.py)
 # Run tools/content/roster_default.py (with --photos for the pictures) first.
+# art_pack.py generates the English commentary from _compiled before packaging.
+# RINKSIDE_VGMSTREAM overrides the decoder (Windows can fetch a verified copy).
 # The 2026-27 jerseys (a launcher option, tools/content/jerseys_x360.py) are packed from
 # out\jerseys2627 when it is there:
 #   python tools\content\jerseys_x360.py --game <game> --mod "<...>\26-27 Conversion.zip.zip" --out out\jerseys2627 --puckpeak <repo>
@@ -35,7 +37,7 @@ $jerseys = Join-Path $repo "out\jerseys2627"
 # jerseys (0.23.0 was published from a checkout that had no out\jerseys2627).
 if (Test-Path $jerseys) { $options += @("--option", "jerseys2627=$jerseys") }
 elseif (-not $NoJerseys2627) { throw "$jerseys is missing: build it (see the top of this script) or copy it from the dev tree; -NoJerseys2627 publishes without the 2026-27 jerseys" }
-python (Join-Path $repo "tools\content\art_pack.py") --game $Game --out "$out\art" @options
+python (Join-Path $repo "tools\content\art_pack.py") --game $Game --out "$out\art" --require-commentary @options
 if ($LASTEXITCODE) { throw "picture packs failed" }
 
 # Pictures first: a roster that names new photos arrives after them. A chunk's name

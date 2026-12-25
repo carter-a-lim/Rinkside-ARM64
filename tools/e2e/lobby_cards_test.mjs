@@ -61,7 +61,7 @@ const ui = http.createServer((req, res) => {
   if (name === "app.js") {
     const text = data.toString().replace(/\r\n/g, "\n"), hook = "  if (!bridge) {\n";
     if (text.split(hook).length !== 2) throw new Error("app.js: the no-bridge block moved");
-    data = text.replace(hook, `${hook}    window.rigLobbies = (d) => { S = { lobbies: d }; renderLobbies(); };\n`);
+    data = text.replace(hook, `${hook}    window.rigCalls = []; call = (...a) => rigCalls.push(a); window.rigLobbies = (d) => { S = { lobbies: d, signed_in: true, username: "Zed" }; renderLobbies(); };\n`);
   }
   const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" }[path.extname(name)];
   res.writeHead(200, type ? { "Content-Type": type } : {}).end(data);
@@ -128,10 +128,14 @@ try {
   const presence = {
     players: { Ann: "Playing Versus" }, rooms: [], games: [
       { id: "1", mode: "EASHL Club", playing: true, minutes: 31, capacity: 12, players: [...team(away), ...team(home), old],
+        join: { ok: true, why: "", access: "public", in_progress: true, watch: true, open: ["H:LW", "A:LD"] },
         clubs: [{ name: "Night Owls", players: team(away) }, { name: "Ice Dogs", players: [...team(home), old] }] },
-      { id: "2", mode: "Versus", playing: true, minutes: 20, capacity: 2, players: ["Ann", "Bob"], clubs: null },
-      { id: "3", mode: "Ranked", playing: true, minutes: 9, capacity: 2, players: ["Cyr", "Dee"], clubs: null },
-      { id: "4", mode: "Ranked", playing: true, minutes: 9, capacity: 2, players: ["Eve", "Fay"], clubs: null },
+      { id: "2", mode: "Versus", playing: true, minutes: 20, capacity: 2, players: ["Ann", "Bob"], clubs: null,
+        join: { ok: false, why: "only Team Play matches take players", access: "public", in_progress: true, watch: true, open: [] } },
+      { id: "3", mode: "Ranked", playing: true, minutes: 9, capacity: 2, players: ["Cyr", "Dee"], clubs: null,
+        join: { ok: false, why: "every position is taken", access: "password", in_progress: true, watch: true, open: [] } },
+      { id: "4", mode: "Ranked", playing: true, minutes: 9, capacity: 2, players: ["Eve", "Fay"], clubs: null,
+        join: { ok: false, why: "the match is ending", access: "public", in_progress: true, watch: false, open: [] } },
     ],
   };
   step("presence taken", (await call("POST", "/api/server/presence", presence, { "X-Server-Key": "rig-key" }))[0] === 200);
@@ -194,6 +198,19 @@ try {
       for (let e = document.querySelector("#lbGames"); e && e !== document.body; e = e.parentElement) {
         e.hidden = false; for (const s of e.parentElement.children) if (s !== e && e.parentElement !== document.body && s.matches("section, .page")) s.hidden = true; }`);
     check(`launcher ${width}`, await js(READ("#lbGames .lb-card", ".lb-live", ".lb-row", ".lb-people", "b")));
+    // Join and Spectate: which buttons each game has, and what they ask of the launcher.
+    const buttons = await js(`[...document.querySelectorAll("#lbGames .lb-card")].map((c) => [...c.querySelectorAll(".lb-go .btn")].map((b) => b.textContent).join("+") || "none").join(", ")`);
+    step(`launcher ${width}: Join and Spectate where each works`, buttons === "Join match+Spectate, Spectate, Spectate, none", buttons);
+    const calls = await js(`(() => {
+      rigCalls.length = 0;
+      const set = (sel, v) => { const e = document.querySelector(sel); e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); };
+      set('[data-join-team="1"]', "A"); set('[data-join-seat="1"]', "LD"); set('[data-join-pass="3"]', "secret");
+      document.querySelector('[data-join="1"]').click(); document.querySelector('[data-watch="1"]').click();
+      document.querySelector('[data-watch="2"]').click(); document.querySelector('[data-watch="3"]').click();
+      return JSON.stringify(rigCalls); })()`);
+    step(`launcher ${width}: each button asks for its game`, calls === JSON.stringify([
+      ["join_game", { game: "1", seat: "A:LD", password: "" }], ["watch_game", { game: "1", password: "" }],
+      ["watch_game", { game: "2", password: "" }], ["watch_game", { game: "3", password: "secret" }]]), calls);
     await shot(`launcher-${width}`, "#lbGames");
   }
 } catch (e) {

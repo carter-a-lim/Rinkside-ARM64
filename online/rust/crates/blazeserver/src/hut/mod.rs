@@ -35,6 +35,11 @@ pub const CARDHOUSE: u16 = 2148;
 pub const ERR_NO_PLAYER_INFO: u32 = 67684;
 pub const ERR_NOT_ENOUGH_CREDITS: u32 = 329828;
 pub const ERR_NO_SUCH_TRADE: u32 = 1050724;
+pub const ERR_PERMISSION_DENIED: u32 = 198756;
+pub const ERR_CARD_MISMATCH: u32 = 919652;
+pub const ERR_TRADE_CLOSED: u32 = 1181796;
+pub const ERR_TRADE_YOUR_CARD: u32 = 1247332;
+pub const ERR_CARD_ALREADY_OFFERED: u32 = 1640548;
 pub const ERR_TRADE_MISMATCH: u32 = 1706084;
 pub const ERR_NAME_EXISTS: u32 = 2295908;
 pub const ERR_DELETE_LAST_SQUAD: u32 = 2623588;
@@ -232,6 +237,7 @@ async fn try_start(db: &Arc<Db>, cfg: &Config) -> Result<Hut, String> {
     schema::remove_contracts(db).await.map_err(e)?;
     schema::migrate_training(db).await.map_err(e)?;
     schema::fix_up(db).await.map_err(e)?;
+    schema::replace_undrawable_jerseys(db).await.map_err(e)?;
     let jerseys = schema::jersey_numbers(db).await.map_err(e)?;
     log_info!("UltimateTeamHost", "HUT: jersey numbers for {} player cards", jerseys.len());
     let uniforms = schema::kit_uniforms(db).await.map_err(e)?;
@@ -287,11 +293,27 @@ impl Hut {
         if let Some(number) = other_jersey(kit) {
             return number;
         }
-        let team = if kit.card_id != 0 { kit.team_id } else { 0 };
+        let team = if kit.card_db_id != 0 { kit.team_id } else { 0 };
         match self.uniforms.get(&team).or_else(|| self.uniforms.get(&0)) {
             Some((home, a)) => if away { *a } else { *home },
             None => 0,
         }
+    }
+
+    /// What a card, new or read, is sent with beyond its row: a coach's face, its jersey number, and every
+    /// stat and string. The game reads a list of cards into one record and writes only what it is sent
+    /// (sub_82FAAC00), so a card with fewer keeps those of the card before it: a jersey after a coach took his
+    /// STAT[0] as its jersey, one the team has not, and New Items hung for good (issues 541, 549).
+    pub fn complete(&self, c: &mut CardData) {
+        self.fill_coach(c);
+        // A jersey card's number is the jersey it is (team * 100 + it, online/client/hut/uniforms.cpp).
+        c.jersey_number = if c.card_sub_type_id == CardSubType::CARDHOUSE_CARD_TYPE_CUSTOM_KIT {
+            self.uniform_of(c, c.formation_id == 1) as u8
+        } else {
+            self.jersey_of(c.card_db_id)
+        };
+        c.list_stats.get_or_insert_default().resize(STAT_SLOTS, 0);
+        c.list_strings.get_or_insert_default().resize(STRING_SLOTS, String::new());
     }
 
     /// A hut_cards row (HutHelper.ReadCardData).
@@ -324,13 +346,7 @@ impl Hut {
             ..Default::default()
         };
         c.grade = grade(c.rating, c.rare_flag);
-        self.fill_coach(&mut c);
-        // A jersey card's number is the jersey it is (team * 100 + it, online/client/hut/uniforms.cpp).
-        c.jersey_number = if c.card_sub_type_id == CardSubType::CARDHOUSE_CARD_TYPE_CUSTOM_KIT {
-            self.uniform_of(&c, c.formation_id == 1) as u8
-        } else {
-            self.jersey_of(c.card_db_id)
-        };
+        self.complete(&mut c);
         if c.discard_price <= 0 || is_free_card(&c) {
             c.discard_price = quick_sell_price(&c);
         }
@@ -345,7 +361,7 @@ impl Hut {
 /// One of a team's other jerseys (tools/content/hut_cards.py OTHER_JERSEYS: 6500000 + 50000 for an away one +
 /// number * 1000 + team): its number. The game names the jersey from the DBID too (online/client/hut/uniforms.cpp).
 pub fn other_jersey(kit: &CardData) -> Option<u32> {
-    (kit.card_id != 0 && (6_500_000..6_600_000).contains(&kit.card_db_id))
+    (6_500_000..6_600_000).contains(&kit.card_db_id)
         .then(|| kit.card_db_id % 50_000 / 1_000)
 }
 
@@ -360,6 +376,8 @@ pub const PLAYER_CONTRACTS: u8 = 99;
 
 /// NHL Legacy keeps 6 stats per card (more ran over its jersey numbers).
 pub const STAT_SLOTS: usize = 6;
+/// And 4 strings (a coach's names; sub_82FAAC00).
+pub const STRING_SLOTS: usize = 4;
 
 /// Gold from 80, silver from 70, else bronze; items (no rating) gold when rare.
 pub fn grade(rating: u8, rare: u8) -> u8 {

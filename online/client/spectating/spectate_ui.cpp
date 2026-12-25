@@ -45,8 +45,10 @@ int64_t NowMs() {
 nhl::branding::SpectateState Current() {
   nhl::branding::SpectateState s;
   // A spectator who took a position (midjoin) is a player: no spectating tag or menus.
-  s.on = nhl::observer::Active() && !nhl::midjoin::Playing();
+  // A match that ended under them is still left by the spectator's script (observer_session.cpp).
+  s.on = (nhl::observer::Active() && !nhl::midjoin::Playing()) || nhl::observer::Leaving();
   s.catching = s.on && nhl::observer::CatchingUp();
+  s.leave = nhl::observer::Leaving();
   s.camera = s.on ? nhl::observer::CameraPreset() : 0;
   // Players see their watchers; a spectator's own menu shows none.
   s.watchers = s.on ? 0 : std::max(0, nhl::observer::WatchersOnThisGame());
@@ -68,10 +70,11 @@ nhl::branding::SpectateState Current() {
       s.legend_humans = nhl::midjoin::TeamHumans()[seats.pick / 6];
     }
     else if (seats.state != V::kNone) s.legend = 2 + seats.state, s.legend_arg = seats.asked;
-    else if (s.join_menu) s.legend = 1;
+    else if (s.join_menu) s.legend = 9;
     // Joined from the game browser into a match with every position taken: watching, and the
     // chooser opens by itself once one frees up (OfferChooser).
     else if (seats.full && !nhl::observer::FromWebsiteWatch()) s.legend = 7;
+    else s.legend = 8;
   }
   // A Watch join that stopped pending without spectating failed (60 s, or a game joined
   // without RSOBS): shown once. Not when the game itself said so: a box over its own has no text, and
@@ -117,7 +120,7 @@ void Run(const std::string &command) {
     return;
   }
   REXLOG_INFO("[spectate-ui] {}", command);
-  if (command == "cam0" || command == "cam1" || command == "cam2")
+  if (command.size() == 4 && command.starts_with("cam") && command[3] >= '0' && command[3] < '0' + nhl::observer::kCameraPresets)
     nhl::observer::SetCameraPreset(command[3] - '0');
   else if (command == "next")
     nhl::observer::NextFollowPlayer(1);
@@ -224,6 +227,7 @@ bool JoinCardNow(JoinCard* out) {
     c.open = seats.open;
     c.pick = seats.pick;
     c.humans = nhl::midjoin::TeamHumans();
+    if (c.humans[0] + c.humans[1] == 0) c.humans = {-1, -1};  // this copy still loads the match
     c.names = nhl::midjoin::SeatNames();
     c.self = nhl::account::Username();
     // The score: the players' boards from the match server while this copy still replays the match behind

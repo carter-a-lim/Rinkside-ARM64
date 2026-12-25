@@ -1,0 +1,210 @@
+Repository path,Direct target membership,Windows CMakeLists.txt line,Mac configure.cmake line,Audit area,Assessment
+offline/franchise/bagm32.cpp,Both,318,106,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+offline/franchise/career_init_guard.cpp,Both,68,105,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+offline/franchise/fantasy_draft_check.cpp,Windows,316,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+offline/franchise/list_guard.cpp,Both,70,101,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+offline/mods/mods.cpp,Both,41,102,Feature,Shared file mods. Raw guest-memory patching is Windows-only.
+offline/pwhl/pwhl.cpp,Windows,346,,Feature,"Offline rules, expanded IDs, visor and clock patches absent from upstream Mac."
+offline/pwhl/pwhl_patched.gen.cpp,Windows,346,,Feature,"Offline rules, expanded IDs, visor and clock patches absent from upstream Mac."
+offline/pwhl/rinksave/upgrade.cpp,Windows,347,,Feature,Old saves and roster migration. Mac roster_sync skips these calls.
+offline/pwhl/save_convert.cpp,Windows,346,,Feature,Old saves and roster migration. Mac roster_sync skips these calls.
+offline/pwhl/save_migration.cpp,Windows,215,,Feature,Old saves and roster migration. Mac roster_sync skips these calls.
+offline/rosters/player_type_guard.cpp,Both,71,104,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+offline/rosters/roster_upgrade.cpp,Both,40,103,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+offline/rosters/save_migration.cpp,Windows,216,,Feature,Old saves and roster migration. Mac roster_sync skips these calls.
+online/client/diagnostics/desync_trace.cpp,Windows,275,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+online/client/diagnostics/probe.cpp,Windows,283,,Match,Contains a player input slot guard. Mac match.cpp tracks the record index but lacks this guard.
+online/client/diagnostics/probe_digest.cpp,Both,283,58,Build,Mac compilation fails. See build evidence.
+online/client/diagnostics/probe_lcg.cpp,Windows,283,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+online/client/diagnostics/score_probe.cpp,Windows,376,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+online/client/gm-connected/gmc32.cpp,Both,315,107,Match,32-team selection shared. NHL_OFFLINE_ONLY excludes GM roster and ice activation.
+online/client/gm-connected/gmc32_patched.gen.cpp,Windows,315,,Match,Generated 32-team code included through Mac league.cpp. Audit separate Windows callers of named wrappers.
+online/client/gm-connected/gmc_fixes.cpp,Windows,308,,Match,"League advance, roster refresh and draft logic. Also used by offline franchises."
+online/client/gm-connected/gmc_ice.cpp,Both,297,88,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/gm-connected/gmc_members.cpp,Windows,310,,Feature,Extra league management and Team Select changes.
+online/client/gm-connected/gmc_team_select.cpp,Windows,312,,Feature,Extra league management and Team Select changes.
+online/client/gm-connected/gmc_trace.cpp,Windows,306,,Match,Includes calls to named 32-team implementations even without tracing.
+online/client/gm-connected/league_transport.cpp,Both,217,76,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/gm-connected/team_source_guards.cpp,Windows,69,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+online/client/hut/auction_prices.cpp,Windows,330,,Feature,"HUT club creation, presentation, store, pricing or uniforms."
+online/client/hut/hut_boosts.cpp,Windows,324,,Match,"HUT ratings, starter, team share and line chemistry can affect simulation."
+online/client/hut/hut_coins.cpp,Windows,328,,Feature,"HUT club creation, presentation, store, pricing or uniforms."
+online/client/hut/hut_favorite.cpp,Windows,326,,Feature,"HUT club creation, presentation, store, pricing or uniforms."
+online/client/hut/hut_goalie.cpp,Windows,322,,Match,"HUT ratings, starter, team share and line chemistry can affect simulation."
+online/client/hut/hut_store.cpp,Windows,320,,Feature,"HUT club creation, presentation, store, pricing or uniforms."
+online/client/hut/online_lineup.cpp,Windows,218,,Match,"HUT ratings, starter, team share and line chemistry can affect simulation."
+online/client/hut/uniforms.cpp,Windows,219,,Feature,"HUT club creation, presentation, store, pricing or uniforms."
+online/client/lobby/lobby_pictures.cpp,Windows,49,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/lobby/lobby_positions.cpp,Both,301,90,Build,Mac object references the missing live score position API. Mac uses Xbox prompts and skips broadcast wipe commands.
+online/client/lobby/session_settings.cpp,Windows,293,,Match,"OTP Club Rules default, Skaters, MidJoins and Ejections controls."
+online/client/match/attention.cpp,Windows,232,,Feature,Native launcher and social UI cover parts of this surface. Windows host implementation absent.
+online/client/match/component_guards.cpp,Windows,67,,Match,Simulation component lookup safety across all players.
+online/client/match/fight_rules.cpp,Windows,287,,Match,Offer filter and recent Y history absent on Mac. Reset belongs in both match start paths.
+online/client/match/forfeit.cpp,Windows,60,,Feature,Team votes and in-game commands.
+online/client/match/live_score.cpp,Windows,50,,Build,Provider of a missing Mac link symbol. Includes additional behavior that needs separate review.
+online/client/match/match_rules.cpp,Both,285,65,Build,Mac object calls missing midjoin or observer symbols.
+online/client/match/period_length.cpp,Windows,220,,Match,Test-only clock overrides are separate from the 3-minute registration and session settings path.
+online/client/match/roster_sync.cpp,Both,221,61,Match,Shared roster switch. Apple skips match-active restoration check and boot conversion.
+online/client/match/scorer_banner.cpp,Windows,53,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/match/team_play_lines.cpp,Both,342,91,Build,Mac object calls missing midjoin or observer symbols.
+online/client/match/three_on_three.cpp,Both,295,92,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/match/tuner_check.cpp,Both,222,62,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/match/vote_kick.cpp,Windows,58,,Feature,Team votes and in-game commands.
+online/client/match/waiting_players.cpp,Both,59,66,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/det_clock.cpp,Both,196,68,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/display_lag.cpp,Windows,273,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+online/client/netplay/input_queue_room.cpp,Both,291,67,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/netplay.cpp,Both,194,83,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/netplay_hooks.cpp,Both,194,84,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/sim_camera_gate.cpp,Both,387,70,Build,Mac object calls missing midjoin or observer symbols.
+online/client/netplay/sim_rng.cpp,Both,389,69,Build,Mac compilation fails. See build evidence.
+online/client/netplay/sim_sync_jobs.cpp,Windows,385,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+online/client/netplay/story_barrier.cpp,Both,289,71,Build,Mac object calls missing midjoin or observer symbols.
+online/client/netplay/sync_vote.cpp,Both,253,72,Build,Mac object calls missing midjoin or observer symbols.
+online/client/netplay/versus_pace.cpp,Both,271,74,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/versus_phase.cpp,Both,271,75,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/netplay/versus_repeat.cpp,Both,269,73,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/network/datagrams.cpp,Both,223,79,Feature,Voice packets or social controls differ on Apple. Core transport and chat are present.
+online/client/network/direct_path.cpp,Both,235,78,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/network/http_session.cpp,Windows,46,,Feature,Native launcher and social UI cover parts of this surface. Windows host implementation absent.
+online/client/network/live_imports.cpp,Both,224,81,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/network/online.cpp,Both,225,77,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/network/tunnel_reuse.cpp,Both,332,80,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/network/version_refusal.cpp,Windows,303,,Feature,Native launcher and social UI cover parts of this surface. Windows host implementation absent.
+online/client/network/xnet.cpp,Both,226,82,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/profile/account.cpp,Windows,45,,Feature,Native launcher and social UI cover parts of this surface. Windows host implementation absent.
+online/client/profile/konami.cpp,Windows,185,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/profile/level_card.cpp,Windows,54,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/profile/name_tag_hooks.cpp,Windows,48,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/profile/name_tags.cpp,Windows,47,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/profile/otp_card.cpp,Windows,281,,Feature,"Player-facing identity, presentation or match reporting."
+online/client/profile/sign_in.cpp,Both,227,60,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/social/chat.cpp,Both,52,50,Feature,Voice packets or social controls differ on Apple. Core transport and chat are present.
+online/client/social/chat_filter.cpp,Both,56,51,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/social/chat_hooks.cpp,Both,57,52,Match,"Both targets consume rules. Mac omits the Vulkan-only format sender, voting and voice paths."
+online/client/social/discord_presence.cpp,Windows,51,,Feature,Windows game voice or Discord integration.
+online/client/social/friends_invites.cpp,Both,228,53,Feature,Apple omits the GM ice reset and Windows setup attention path.
+online/client/social/local_guests.cpp,Both,229,54,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+online/client/social/voice.cpp,Windows,238,,Feature,Windows game voice or Discord integration.
+online/client/social/voice_wasapi.cpp,Windows,238,,Feature,Windows game voice or Discord integration.
+online/client/spectating/c1_capture.cpp,Windows,261,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/late_start.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/midjoin.cpp,Windows,263,,Build,Provider of a missing Mac link symbol. Includes additional behavior that needs separate review.
+online/client/spectating/midjoin_leave.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/midjoin_pro.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/midjoin_probe.cpp,Windows,263,,Tools,Join diagnostics.
+online/client/spectating/midjoin_report.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/midjoin_tags.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/midjoin_teams.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer.cpp,Windows,256,,Match,"Contains player message buffering, handler checks and fight reset as well as spectating."
+online/client/spectating/observer_alias.cpp,Windows,259,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer_camera.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer_feed.cpp,Windows,256,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer_join.cpp,Windows,261,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer_session.cpp,Windows,257,,Build,Provider of a missing Mac link symbol. Includes additional behavior that needs separate review.
+online/client/spectating/observer_versus.cpp,Windows,259,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/observer_walk.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/overlay_clock.cpp,Windows,257,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/rink_feed.cpp,Windows,277,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/seat_request.cpp,Windows,264,,Build,Provider of a missing Mac link symbol. Includes additional behavior that needs separate review.
+online/client/spectating/spectate_remote.cpp,Windows,279,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/spectating/spectate_ui.cpp,Windows,267,,Feature,"Spectating, checkpoint, join or Watch path. No complete native Mac counterpart found."
+online/client/ui/nhl_card_art.cpp,Windows,171,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_card_pictures.cpp,Windows,172,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_chat_overlay.cpp,Windows,165,,Platform,Mac AppKit chat and social UI replace parts of the Windows overlay.
+online/client/ui/nhl_join_chooser.cpp,Windows,165,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_level_badge.cpp,Windows,173,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_level_card.cpp,Windows,173,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_lobby_pictures.cpp,Windows,175,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_rating_card.cpp,Windows,167,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_scorer_backgrounds.cpp,Windows,170,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_scorer_banner.cpp,Windows,169,,Feature,"Windows card, profile, or join UI."
+online/client/ui/nhl_scorer_card.cpp,Windows,169,,Feature,"Windows card, profile, or join UI."
+online/client/ui/seasons_menu.cpp,Windows,230,,Feature,"Player-facing identity, presentation or match reporting."
+shared/app/fast_boot.cpp,Windows,189,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/app/language.cpp,Both,42,55,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/app/macos/chat_account.mm,Mac,,44,Platform,"AppKit, Metal client or shared league adapter. See Mac alternatives in the report."
+shared/app/macos/frame_pacing.cpp,Mac,,46,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/app/macos/league.cpp,Mac,,108,Platform,"AppKit, Metal client or shared league adapter. See Mac alternatives in the report."
+shared/app/macos/main.cpp,Mac,,45,Platform,"AppKit, Metal client or shared league adapter. See Mac alternatives in the report."
+shared/app/macos/match.cpp,Mac,,64,Platform,"AppKit, Metal client or shared league adapter. See Mac alternatives in the report."
+shared/app/macos/social.mm,Mac,,44,Platform,"AppKit, Metal client or shared league adapter. See Mac alternatives in the report."
+shared/app/main.cpp,Windows,61,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/diagnostics/audio_probe.cpp,Windows,365,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/camera_probe.cpp,Both,351,94,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/diagnostics/cp_prof.cpp,Windows,44,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/cpu_sampler.cpp,Windows,368,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/crash_report.cpp,Windows,361,,Tools,Windows-specific crash diagnostics or hang watchdog. Mac runtime reporting is separate.
+shared/diagnostics/dev_bench_seed.cpp,Both,191,57,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/diagnostics/dev_pad.cpp,Windows,187,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/dev_watch.cpp,Windows,359,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/diag_hooks.cpp,Windows,63,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/hang_watchdog.cpp,Windows,363,,Tools,Windows-specific crash diagnostics or hang watchdog. Mac runtime reporting is separate.
+shared/diagnostics/headless.cpp,Windows,142,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/job_watchdog.cpp,Windows,401,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/diagnostics/menu_probe.cpp,Windows,209,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/test_events.cpp,Windows,55,,Tools,"Test, diagnostic or capture tooling."
+shared/diagnostics/thread_probe.cpp,Windows,207,,Tools,"Test, diagnostic or capture tooling."
+shared/filesystem/loose_tree_device.cpp,Windows,126,,Platform,Mac uses read-only overlays. Loose DDS conversion is a separate gap.
+shared/filesystem/union_device.cpp,Windows,125,,Platform,Mac uses read-only overlays. Loose DDS conversion is a separate gap.
+shared/frontend/apt_trace.cpp,Both,65,89,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/frontend/branding_assets.cpp,Both,551,86,Feature,Shared branding code excludes Windows feature assets through NHL_OFFLINE_ONLY.
+shared/frontend/favorite_schedule.cpp,Windows,39,,Feature,"Favorite-team picker, art or schedule. The probe file also replaces league 16 team enumeration."
+shared/frontend/favorite_team_probe.cpp,Windows,38,,Feature,"Favorite-team picker, art or schedule. The probe file also replaces league 16 team enumeration."
+shared/frontend/ice_partners.cpp,Both,299,87,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/frontend/modern_team_assets.cpp,Windows,554,,Feature,"Favorite-team picker, art or schedule. The probe file also replaces league 16 team enumeration."
+shared/frontend/service_guard.cpp,Both,66,85,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/gameplay/anim_object_guard.cpp,Windows,75,,Match,"Collision contact capacity, AI loading or face-off animation safety."
+shared/gameplay/camera_director_lock.cpp,Windows,353,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/gameplay/goalie_interference.cpp,Both,336,97,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/gameplay/goalie_interference.gen.cpp,Windows,336,,Platform,Mac generates this gameplay change locally with goalie_interference_gen.py.
+shared/gameplay/hybrid_icing.cpp,Both,338,100,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/gameplay/overtime.cpp,Both,334,93,Match,Mac maps No Escape penalty calls to original functions. Shared overtime itself is present.
+shared/gameplay/pro_unlocks.cpp,Both,357,96,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/gameplay/shootout_camera.cpp,Both,349,95,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/gpu/hooks/anim_capture.cpp,Windows,96,,Tools,"Test, diagnostic or capture tooling."
+shared/gpu/hooks/d3d9_resources.cpp,Windows,91,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/hooks/highcut_spirv_probe.cpp,Windows,106,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/hooks/plume_present.cpp,Windows,104,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_builder.cc,Windows,109,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader.cc,Windows,120,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader_translator.cc,Windows,114,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader_translator_alu.cc,Windows,115,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader_translator_fetch.cc,Windows,116,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader_translator_memexport.cc,Windows,117,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_shader_translator_rb.cc,Windows,118,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/gpu/spirv/spirv_translator_tables.cc,Windows,122,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/input/input_block.cpp,Windows,179,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/input/menu_kbm.cpp,Windows,183,,Feature,Windows menu navigation and PlayStation prompts. Mac keyboard gamepad is separate.
+shared/input/pad_tuning.cpp,Both,181,56,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/input/ps_buttons.cpp,Windows,551,,Feature,Windows menu navigation and PlayStation prompts. Mac keyboard gamepad is separate.
+shared/media/anim_decode.cpp,Windows,101,,Tools,"Windows test, telemetry or profiling path. Some functions also have Mac equivalents."
+shared/media/composite_readback.cpp,Windows,355,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/media/movie_shutdown.cpp,Windows,399,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/media/present_grade_compat.cpp,Windows,80,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/media/shader_seed.cpp,Windows,382,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/media/vp6_bridge.cpp,Windows,76,,Platform,Windows VP6 bridge and presentation. Check stock video and recap coverage separately.
+shared/media/vp6_hooks.cpp,Windows,64,,Platform,Windows VP6 bridge and presentation. Check stock video and recap coverage separately.
+shared/performance/cpu_affinity.cpp,Windows,85,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/performance/frame_pacing.cpp,Windows,378,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/performance/perf_mode.cpp,Both,43,47,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/profile/profile.cpp,Both,211,59,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/renderer/core/injection_registry.cpp,Windows,128,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/renderer/core/nhl_command_processor.cpp,Windows,131,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/renderer/core/nhl_graphics_system.cpp,Windows,130,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/renderer/core/nhl_overlay.cpp,Windows,163,,Feature,Separate Windows overlay and lobby browser. Mac F1 covers a subset.
+shared/renderer/core/nhl_overlay_lobbies.cpp,Windows,163,,Feature,Separate Windows overlay and lobby browser. Mac F1 covers a subset.
+shared/renderer/core/nhl_vk_backend.cpp,Windows,159,,Platform,"Vulkan, Direct3D, Plume or rendering infrastructure. Compare results with Metal."
+shared/rosters/guest_roster.cpp,Both,231,63,Shared,Direct input on both platforms. Branches and runtime behavior can differ.
+shared/runtime/ai_tuning_guard.cpp,Windows,398,,Match,"Collision contact capacity, AI loading or face-off animation safety."
+shared/runtime/contact_stack_guard.cpp,Windows,395,,Match,"Collision contact capacity, AI loading or face-off animation safety."
+shared/runtime/freelist_lock.cpp,Windows,380,,Stability,Allocator free-list and atomic reservation changes. Check SDK semantics before porting.
+shared/runtime/guard_patched.gen.cpp,Windows,73,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/runtime/guard_patches.cpp,Windows,72,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/runtime/heap_guard.cpp,Windows,391,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/runtime/heap_overflow.cpp,Windows,393,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/runtime/kernel_stubs.cpp,Windows,62,,Platform,Windows backend or application plumbing. Verify behavior using native Mac tests.
+shared/runtime/menu_lock_order.cpp,Windows,397,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+shared/runtime/script_stack_guard.cpp,Windows,403,,Stability,Recovery paths outside the common gameplay list. See stability findings.
+tools/replay/src/image_dump.cpp,Windows,136,,Tools,"Test, diagnostic or capture tooling."
+tools/replay/src/xtr_player.cpp,Windows,135,,Tools,"Test, diagnostic or capture tooling."

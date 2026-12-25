@@ -7,7 +7,8 @@ use blaze_proto::types::*;
 use tokio_postgres::Row;
 
 use super::store::Version;
-use super::{code, col, other, sub_types, Hut, R, ERR_NOT_ENOUGH_CREDITS, ERR_NO_SUCH_TRADE, ERR_TRADE_MISMATCH, ERR_UNKNOWN};
+use super::{code, col, other, sub_types, Hut, R, ERR_CARD_ALREADY_OFFERED, ERR_CARD_MISMATCH, ERR_NOT_ENOUGH_CREDITS, ERR_NO_SUCH_TRADE,
+    ERR_PERMISSION_DENIED, ERR_TRADE_CLOSED, ERR_TRADE_MISMATCH, ERR_TRADE_YOUR_CARD, ERR_UNKNOWN};
 use crate::args;
 use crate::db::{arr, Tx, Q};
 use crate::log::log_error;
@@ -309,7 +310,8 @@ impl Hut {
     }
 
     /// ISOfferTrade: a bid or a card offer, its cards put up for trade, its coins taken and, for a
-    /// bid, the new high bid (and a buy-out's settlement), in one transaction.
+    /// bid, the new high bid (and a buy-out's settlement), in one transaction. Each refusal has its own
+    /// code: the game shows that code's text (tools/content/roster_default.py HUT_TRADE_ERRORS).
     pub async fn insert_offer(&self, q: &ISOfferTradeRequest, user: i64) -> R<i64> {
         let cards: Vec<i64> = q.card_list.clone().unwrap_or_default();
         let has_cards = !cards.is_empty();
@@ -319,21 +321,28 @@ impl Hut {
         let mut bumps = Bumps::new();
         let mut c = self.db.checkout().await?;
         let tx = c.transaction().await?;
-        let t = tx.rows("SELECT user_id, card_id FROM hut_trade_info WHERE trade_id = $1::bigint AND trade_state = 1 FOR UPDATE", args![q.trade_id]).await?;
-        let Some(t) = t.first() else { return code(ERR_TRADE_MISMATCH) };
+        let t = tx.rows("SELECT user_id, card_id, starting_price, buy_out_price FROM hut_trade_info WHERE trade_id = $1::bigint AND trade_state = 1 \
+            AND created_at_seconds + duration_seconds > EXTRACT(EPOCH FROM NOW()) FOR UPDATE", args![q.trade_id]).await?;
+        // Bought, ended, or its time ran out and nobody's search has settled it yet.
+        let Some(t) = t.first() else { return code(ERR_TRADE_CLOSED) };
         let (seller, card): (i64, i64) = (col(t, "user_id"), col(t, "card_id"));
         // Not one's own listing; no more coins than the card can be listed for; a few buys a day
         // from one seller (coins moved between two accounts of one player).
-        let high = price_ceiling(&self.card_of(card, seller).await?.0);
-        if seller == user || q.credits > high {
+        if seller == user {
+            return code(ERR_TRADE_YOUR_CARD);
+        }
+        // The listing's own prices were held to the ceiling when it went up: a new card set that rates
+        // the player lower since must not make its Buy Now an error until it runs out.
+        let high = price_ceiling(&self.card_of(card, seller).await?.0).max(col(t, "starting_price")).max(col(t, "buy_out_price"));
+        if q.credits > high {
             log_error!("CardHouseComponent", "HUT: {user} offer of {} on trade {} refused (seller {seller}, ceiling {high})", q.credits, q.trade_id);
-            return code(ERR_TRADE_MISMATCH);
+            return code(ERR_CARD_MISMATCH);
         }
         let bought: i64 = tx.rows("SELECT COUNT(*) FROM hut_sales WHERE seller_id = $1::bigint AND buyer_id = $2::bigint AND credits > 0 AND sold_at_seconds > $3::bigint",
             args![seller, user, super::now() - 86_400]).await?[0].get(0);
         if bought >= PAIR_BUYS_PER_DAY {
             log_error!("CardHouseComponent", "HUT: {user} offer on trade {} refused: {bought} buys from {seller} today", q.trade_id);
-            return code(ERR_TRADE_MISMATCH);
+            return code(ERR_PERMISSION_DENIED);
         }
         // A bid must beat the bids standing (state 7); refused and refunded offers do not count.
         let state = if has_cards { OfferState::CARDHOUSE_OFFERSTATE_ACTIVE } else { OfferState::CARDHOUSE_OFFERSTATE_WINNINGBID };
@@ -344,11 +353,19 @@ impl Hut {
         let Some(offer) = r.first().map(|r| r.get::<_, i64>(0)) else { return code(ERR_TRADE_MISMATCH) };
         for card in &cards {
             if !lock_card(&tx, *card, user).await? {
-                return code(ERR_TRADE_MISMATCH);
+                return code(ERR_CARD_ALREADY_OFFERED);
             }
         }
         if has_cards {
             bumps.push((user, Version::Escrow));
+        }
+        // The buyer's own standing bid comes back first: its coins are part of what he can pay.
+        if !has_cards {
+            let own = tx.rows("UPDATE hut_offer_info SET offer_state = 5 WHERE trade_id = $1::bigint AND user_id = $2::bigint \
+                AND offer_id <> $3::bigint AND offer_state = 7 RETURNING credits", args![q.trade_id, user, offer]).await?;
+            for o in &own {
+                self.add_coins(&tx, user, col(o, "credits"), &mut bumps).await?;
+            }
         }
         if !self.add_coins(&tx, user, -q.credits, &mut bumps).await? {
             return code(ERR_NOT_ENOUGH_CREDITS);

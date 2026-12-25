@@ -58,7 +58,10 @@ pub const KIT_CARD_PICTURES: [(&str, &str); 2] = [
     ("fe/ion/artassets/jerseys/0.big", "fe/ion/artassets/jerseys/customhome.big"),
     ("fe/ion/artassets/jerseys/1.big", "fe/ion/artassets/jerseys/customaway.big"),
 ];
-const NEW_FILES: [(&str, &str); 1] = [("db/teams32.txt", "db/nhlng-meta.xml")];
+const NEW_FILES: [(&str, &str); 2] = [
+    ("db/teams32.txt", "db/nhlng-meta.xml"),
+    ("audio/speech/pbp_women.sbs", "audio/speech/pbp_eng_samples.sbr"),
+];
 pub const MEDIA: [&str; 3] = ["fe/ion/artassets/", "rendering/", "audio/"];
 const AUDIO: &str = "audio/";
 

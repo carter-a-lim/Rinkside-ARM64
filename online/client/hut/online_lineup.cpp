@@ -5,7 +5,9 @@
 #include <rex/types.h>
 #include "generated/default/nhllegacy_init.h"
 
+#include "online/client/match/match_rules.h"
 #include "online/client/match/session_state.h"
+#include "online/client/spectating/observer.h"
 
 // --- HUT online: the club's share both consoles agree on ----------------------------------
 // sub_82F7A7E8(&stadium, &flag, &share, local) hands out a club's stadium and a share (0..1,
@@ -58,7 +60,13 @@ extern "C" REX_FUNC(sub_82F82470) {
   constexpr uint32_t kClub = 130000, kOnlineOpponent = 130001;
   const uint32_t chemistry = ctx.r4.u32, team = ctx.r6.u32;
   __imp__sub_82F82470(ctx, base);
-  if (!nhl::online::detail::MatchActive() || !team || chemistry != team + kGameLines + kChemistry) return;
+  if (!team || chemistry != team + kGameLines + kChemistry) return;
+  // A spectator of a HUT match has neither club: the lineup's in the players' records (team_records.cpp) too.
+  if (nhl::observer::On() && nhl::online::OnlineGameMode() == 6) {
+    std::memmove(base + chemistry, base + team + kLineupLines + kChemistry, kChemistrySize);
+    return;
+  }
+  if (!nhl::online::detail::MatchActive()) return;
   PPCContext c = ctx;
   sub_82FC9240(c, base);  // the HUT game's manager: its sides' teams at +48 / +52
   const uint32_t manager = c.r3.u32;
