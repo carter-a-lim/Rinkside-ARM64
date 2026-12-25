@@ -113,6 +113,12 @@ int main(int argc, char** argv) {
   // The warmup table reads the shader programs from RINKSIDE_METAL_SHADER_DIR.
   setenv("RINKSIDE_METAL_SHADER_DIR", shader_dir.string().c_str(), 1);
   setenv("RINKSIDE_METAL_WARMUP", "1", 1);
+  // The iOS runtime forces MetalDeferredKillEnabled() off (the deferred kill is
+  // a non-Apple-GPU path). Pin the same schema bit here so the manifest's
+  // translator_schema matches what the device computes, whatever GPU this Mac
+  // has: a paravirtualised runner GPU does not report Apple7 and would
+  // otherwise write deferred_kill=1 and the device would reject the store.
+  setenv("XE_METAL_DEFERRED_KILL", "0", 1);
 
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
