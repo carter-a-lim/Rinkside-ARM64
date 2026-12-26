@@ -236,7 +236,7 @@ If the peer leaves (`kBye`), `OnFrame` stops waiting for it and keeps advancing 
 
 ### 4.6 Input sources
 
-- Default: local controller 0 through `InputSystem::GetState(0)` (`SampleController`).
+- Default: `SampleController` reads local controller 0 through `InputSystem::GetState(0)`. On Windows and Proton it merges [keyboard input](frontend-and-assets.md#keyboard-input-during-play) into that same local sample before recording and sending it. Playback and the guest's reads of the synchronized pads skip the merge.
 - `NHL_NETPLAY_PAD=none`: idle pad (two copies on one PC, one controller).
 - `NHL_NETPLAY_PAD=replay:<file>`: lines `frame buttons(hex) lt rt lx ly rx ry`.
 - `NHL_NETPLAY_RECORD=<file>`: appends the same format for every sampled frame (flushed every 300 frames).

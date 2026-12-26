@@ -11,6 +11,7 @@
 #include "shared/app/macos/social.h"
 #include "shared/performance/perf_mode.h"
 #include "shared/renderer/core/nhl_settings.h"
+#include "shared/renderer/core/nhl_keyboard.h"
 #include "online/client/network/online.h"
 #include "online/client/lobby/lobby_pictures.h"
 #include "online/client/match/scorer_banner.h"
@@ -41,6 +42,7 @@ enum class Panel { None, Friends, Invite, Chat, Lobbies, Performance };
 enum class Action { None, Accept, Back, Up, Down, Left, Right, Prev, Next, Refresh, Send, Erase, Space, Chat, Friends, Lobbies };
 struct Event {
   SDL_Keycode key = 0;
+  SDL_Scancode shortcut = SDL_SCANCODE_UNKNOWN;
   std::string text;
   SDL_JoystickID pad = 0;
   int button = -1;
@@ -76,6 +78,8 @@ bool Watch(void*, SDL_Event* e) {
         talkHeld.store(!captured.load() && !(e->key.mod & SDL_KMOD_GUI));
       if (e->key.repeat && e->key.key != SDLK_BACKSPACE && e->key.key != SDLK_UP && e->key.key != SDLK_DOWN) return true;
       item.key = e->key.key;
+      if (!e->key.repeat && !(e->key.mod & (SDL_KMOD_GUI | SDL_KMOD_ALT)))
+        item.shortcut = e->key.scancode;
       if (e->key.mod & SDL_KMOD_GUI) {
         if (item.key == SDLK_I) item.key = SDLK_F5;
         else if (item.key == SDLK_COMMA) item.key = SDLK_F1;
@@ -401,9 +405,8 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
       break;
     case SDLK_F2: [self act:Action::Lobbies]; break;
     case SDLK_ESCAPE: [self act:Action::Back]; break;
-    case SDLK_T: if (panel == Panel::None && !chat::InMatch()) [self act:Action::Chat]; break;
     case SDLK_RETURN: case SDLK_KP_ENTER:
-      [self act:panel == Panel::Chat ? Action::Send : panel == Panel::None ? Action::Chat : Action::Accept];
+      if (panel != Panel::None) [self act:panel == Panel::Chat ? Action::Send : Action::Accept];
       break;
     case SDLK_BACKSPACE: [self act:Action::Erase]; break;
     case SDLK_TAB: case SDLK_PAGEDOWN: [self act:Action::Next]; break;
@@ -536,6 +539,16 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
         held |= SDL_GetGamepadButton(controller, SDL_GAMEPAD_BUTTON_BACK);
       [self press:e.button viewHeld:held];
     } else if (focused && !waitRelease) {
+      // Match SDL scancodes on the UI thread, just like the gameplay bindings.
+      if (panel == Panel::None && socialEnabled && room != Room::kNone &&
+          !menu_kbm::editing_keys && e.shortcut != SDL_SCANCODE_UNKNOWN &&
+          match_keys::ChatPressed(menu_kbm::MatchKeysActive(), false, [&](ImGuiKey key) {
+            if (key == ImGuiKey_KeypadEnter) return e.shortcut == SDL_SCANCODE_KP_ENTER;
+            return e.shortcut == match_keys::VirtualKey(key);
+          })) {
+        [self act:Action::Chat];
+        continue;
+      }
       if (e.key) [self key:e.key];
       if (!e.text.empty() && panel == Panel::Chat) { padKeys = false; [self append:Text(e.text)]; }
     }

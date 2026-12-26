@@ -152,7 +152,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
     # XamInputGetState import). VK-build-only so the default D3D12 build's input
     # path is unchanged.
     target_sources(nhllegacy PRIVATE shared/input/input_block.cpp)
-    # Keyboard and mouse in the menus (shared/input/menu_kbm.h).
+    # Keyboard controls and menu mouse input (shared/input/menu_kbm.h).
     target_sources(nhllegacy PRIVATE shared/input/menu_kbm.cpp)
     # Scripted pad 0 + frame captures for unattended test runs (NHL_DEV_PAD).
     target_sources(nhllegacy PRIVATE shared/diagnostics/dev_pad.cpp)

@@ -3,9 +3,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/profile/level_card.h"
 #include "online/client/spectating/midjoin.h"
-#ifndef __APPLE__
 #include "shared/input/menu_kbm.h"
-#endif
 #include <cstdlib>
 #include <cstring>
 #include <rex/hook.h>
@@ -28,9 +26,7 @@ REX_HOOK_RAW(sub_833FBEA0) {
     nhl::online::OnAptTrace(std::string_view(t, strnlen(t, 400)));
     nhl::midjoin::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the screen a joiner has up
     nhl::level_card::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the post-match level card
-#ifndef __APPLE__
-    nhl::menu_kbm::OnJerseyTrace(std::string_view(t, strnlen(t, 400)));  // jersey pictures
-#endif
+    nhl::menu_kbm::OnMenuTrace(std::string_view(t, strnlen(t, 400)));
   }
   if (on && ctx.r3.u32 == 0x8232FA64 && ctx.r4.u32) {
     const uint8_t* s = base + ctx.r4.u32 + REX_PHYS_HOST_OFFSET(ctx.r4.u32);

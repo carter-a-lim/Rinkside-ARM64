@@ -27,6 +27,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/input/keyboard_gamepad.h"
+#include "shared/app/macos/keyboard.h"
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/frontend/modern_teams.h"
 #include "online/client/spectating/spectate_ui.h"
@@ -326,11 +327,13 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     auto last_status = Status::Waiting;
     int fps = 0;
     bool first = true;
+    nhl::mac::Keyboard keyboard;
     const auto run_frame = [&] {
       if (!RunFrame()) {
         return false;
       }
       nhl::social::Tick(fps);
+      keyboard.Update(GetUI(), automated);
       if (direct && !nhl::netplay::Active()) {
         return abort_session("Could not start direct play. Check the host address and UDP port.");
       }
@@ -389,12 +392,8 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       }
       return true;
     };
-    if (!std::getenv("NHL_VPAD_STDIN")) {
-      nhl::KeyboardGamepad keyboard;
-      while (run_frame()) {
-        const bool* keys = SDL_GetKeyboardFocus() ? SDL_GetKeyboardState(nullptr) : nullptr;
-        keyboard.Update(nhl::social::Capturing() ? nullptr : keys);
-      }
+    if (!automated) {
+      while (run_frame()) {}
       return;
     }
 

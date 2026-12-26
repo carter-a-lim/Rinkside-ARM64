@@ -234,18 +234,16 @@ tick rate and the FPS counter measure different things.
 
 The Mac uses the [PC controller settings](../shared/input/pad_tuning.h) in
 `nhl_enhancements.ini` in the current profile. That includes stick curves,
-sensitivity, remapping and vibration strength. SDL uses connected gamepads first. With no controller attached, focus the game
-window and use the keyboard.
+sensitivity, remapping and vibration strength. The keyboard shares the first controller slot.
+Plugging in a second gamepad still gives the second player a separate controller.
 
-| Keys | Controller |
-|---|---|
-| WASD and IJKL | Left and right sticks |
-| C and M | Left and right stick clicks |
-| Arrow keys | D-pad |
-| Space, F or Escape, Shift, R or Y | A, B, X, Y respectively |
-| Q and E | Left and right bumpers |
-| 1 and 3 | Left and right triggers |
-| Return and Tab | Start and Back |
+Open **Controller Settings** from Customize or the pause menu and click **Keyboard settings** to
+change [match keys](../README.md#keyboard-controls). The Mac app reads SDL scancodes and uses
+the same bindings as Windows. Changes save in `nhl_enhancements.ini` under the Mac settings root.
+The standalone editor closes with Back or Escape. F1 opens the performance panel.
+
+Menus keep the default keys. Use WASD or the arrows to move, Space to select, F or Escape
+to go back and Tab to start. Return also works at PRESS START and Shift also sends X in menus.
 
 ## RinkSide matchmaking
 
@@ -272,8 +270,8 @@ to the official service on sign-in and game ticket requests. The standalone app
 keeps the token in memory. The Rust launcher persists its own session in
 `~/Library/Application Support/RinkSide Launcher`. Both pass the game a
 short-lived ticket. Online saves go
-under `RinkSide Mac/Online/<account>`. Press F2 for live lobbies or Return to
-open chat in the game window. Global is public to signed-in players.
+under `RinkSide Mac/Online/<account>`. Press F2 for live lobbies. **Open chat (online)** in
+**Keyboard settings** defaults to Return. Return always sends while typing. Global is public to signed-in players.
 Game reaches players in the same online session.
 
 Use **Play → Online → Online Versus Play → Ranked Quick Match** in the game.

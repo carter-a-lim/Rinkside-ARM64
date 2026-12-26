@@ -208,7 +208,6 @@ u32 NhlXamInputGetState(u32 user_index, u32 flags,
     nhl::pad_tuning::Apply(actual_user_index, dst);
     nhl::menu_kbm::FilterButtons(dst);
   }
-  // Keyboard and mouse in the menus: added to controller 1 (a keyboard alone counts as one).
   if (input_state) {
     rex::input::X_INPUT_STATE* dst = input_state;
     nhl::menu_kbm::Apply(actual_user_index, &result, dst);

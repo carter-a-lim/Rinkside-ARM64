@@ -6,6 +6,7 @@ using rex::xam::X_INPUT_STATE;
 using rex::xam::X_INPUT_GAMEPAD;
 using rex::xam::X_INPUT_VIBRATION;
 using rex::xam::X_INPUT_CAPABILITIES;
+inline constexpr auto X_INPUT_GAMEPAD_GUIDE = rex::hid::kPadGuide;
 inline constexpr auto X_INPUT_GAMEPAD_A = rex::hid::kPadA;
 inline constexpr auto X_INPUT_GAMEPAD_B = rex::hid::kPadB;
 inline constexpr auto X_INPUT_GAMEPAD_X = rex::hid::kPadX;

@@ -520,6 +520,8 @@ Behaviours by feature:
   `node tools/e2e/launcher_graphics_test.mjs <rinkside.exe> <run dir>` (also checks the
   Rosters box has no art switch or "In use" line; runs beside an open RinkSide via its own
   `WEBVIEW2_USER_DATA_FOLDER`). Voice: `voice`, `voice_input_device`.
+  Settings > Controller > Keyboard controls (`menu_kbm`, on by default) enables [keyboard play](../README.md#keyboard-controls)
+  and menu mouse navigation at the next launch. Both use controller 1.
   Controller: `pad_ls_sens`/`pad_rs_sens` (x100), `pad_ls_antidz`/`pad_rs_antidz`,
   `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
   `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h). Settings > Controller >
