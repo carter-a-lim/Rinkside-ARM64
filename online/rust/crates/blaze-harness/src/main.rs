@@ -10,6 +10,7 @@
 //!   hutreset    [--blaze <exe>] [--out <dir>]   only the reset of every HUT club at a server start, under a minute (hutchecks.rs)
 //!   hutawards   [--blaze <exe>] [--out <dir>]   only the coins of finished HUT games, offline and online (hutchecks.rs)
 //!   bench       [--blaze <exe>] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--games] [--hut] [--db]
+//!               --dedicated: the same on rinkside-relay, as production runs its games
 //!               --relayed: --games with every game on a relay (the provider in Blaze's process, ZamboniTopology Relayed)
 //!               --games: after sign-in, pairs create and join lobbies, start and leave them, then all search
 //!               for a Versus match at once (bench.rs games_phase)
@@ -166,8 +167,9 @@ fn main() {
                 ping: Duration::from_millis(num("--ping-ms", 2000)),
                 settle: Duration::from_secs(3),
                 db: args.iter().any(|a| a == "--db"),
-                games: args.iter().any(|a| a == "--games") || args.iter().any(|a| a == "--relayed"),
-                relayed: args.iter().any(|a| a == "--relayed"),
+                games: args.iter().any(|a| ["--games", "--relayed", "--dedicated"].contains(&a.as_str())),
+                relayed: args.iter().any(|a| a == "--relayed" || a == "--dedicated"),
+                dedicated: args.iter().any(|a| a == "--dedicated"),
                 hut: args.iter().any(|a| a == "--hut"),
                 hut_packs: num("--hut-packs", 3) as usize,
             };

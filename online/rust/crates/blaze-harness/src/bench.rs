@@ -37,6 +37,8 @@ pub struct Options {
     pub hut_packs: usize,
     /// Every game on a relay: the provider in Blaze's process hands out H2H relays (ZamboniTopology Relayed).
     pub relayed: bool,
+    /// Relayed games on rinkside-relay (as production runs 1v1), not on Blaze's own H2H relay.
+    pub dedicated: bool,
 }
 
 /// Clubs in the database for the club list (findClubs) to return.
@@ -191,7 +193,7 @@ fn one(exe: &Path, dir: &Path, fake: &FakeMatch, pg: Option<&Pg>, n: usize, o: &
     } else {
         None
     };
-    let mut extra = if o.relayed { vec!["ZamboniTopology: Relayed".to_string()] } else { vec![] };
+    let mut extra = if o.relayed { vec![format!("ZamboniTopology: {}", if o.dedicated { "Dedicated" } else { "Relayed" })] } else { vec![] };
     if o.hut {
         // The HUT workload buys store packs: a new club needs coins (the default is 0).
         extra.push(format!("HutStartingCredits: {}", crate::hutchecks::STARTING_CREDITS));
