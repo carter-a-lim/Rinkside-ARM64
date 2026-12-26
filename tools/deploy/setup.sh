@@ -17,7 +17,7 @@
 #            the game's own online mode, in two slots (blue/green, README.md): one takes
 #            the players, the other is idle or lets its last matches finish after an
 #            update. Each has its own folder (config, result queue, HUT files) and core port
-#            (TCP 16767 / 16768); their Online Team Play game servers use UDP 17700-27699.
+#            (TCP 16767 / 16768); their Online Team Play game servers use UDP 17600-17999.
 #            slots/active names the active slot's core port.
 #   redirector/  the Blaze redirector (TCP 42124): sends every sign-in to the active slot
 #   match/   the match server (online/matchserver): launcher accounts, stats,
@@ -171,10 +171,11 @@ slot_config() {  # <slot> <core port> <API port> <relay callback port> <provider
   setkey $g PortRangeStart "$6"
   setkey $g PortRangeEnd "$7"
 }
-# 5,000 matches each, below the ports Linux gives outgoing connections (32768 on). Until 2026-12-26 the slots had
-# 17600-17649 and 17650-17699: clear of those, so a slot still draining on them is not in the way.
-slot_config a 16767 8082 3939 3737 17700 22700
-slot_config b 16768 8083 3941 3738 22700 27700
+# 200 matches each (peak in 2026-12: 54). The game must know every port here as the server's (IsServerPort,
+# online/client/network/peer_address.h) in a released version first: clients up to 0.37.0 know only 17500-17999.
+# Later ones know up to 27699, so 5,000 each (17700-22699, 22700-27699) can come back once 0.37.0 is refused.
+slot_config a 16767 8082 3939 3737 17600 17800
+slot_config b 16768 8083 3941 3738 17800 18000
 # Spectating (the lobby's In Progress rows, Watch) runs on the relays only with an observer key
 # (/opt/nhl/observer.key, made once), and EASHL mid-match joins (documentation/online/mid-match-join.md: a Lobby
 # room's Mid-Game rows) need it plus MidMatchJoins, in both slots. Left as they are when a slot's

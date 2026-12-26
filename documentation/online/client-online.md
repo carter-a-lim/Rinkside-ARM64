@@ -256,8 +256,9 @@ one from the same sender replaces its pending one, and at most 8 wait in all. `g
 ### Datagram path (peer game traffic)
 - DirtySock CommUDP/VDP sockets use native handles directly. `SendDatagram` rewrites the destination: DirtySock reaches peers
   through the XLSP mapping, so the wire address is the Blaze server's (or 127.0.0.1) and is redirected to the real peer
-  (`g_last_peer`, or `PeerFor(t_tunnel_client)` for a host with 2+ clients). Ports 17500-17999 are the server's own (QoS and
-  dedicated game servers) and are not redirected. Tunnel addresses (10.66/16) are sent wrapped as kind 4 DATA.
+  (`g_last_peer`, or `PeerFor(t_tunnel_client)` for a host with 2+ clients). Ports 17500-27699 are the server's own (QoS and
+  dedicated game servers, `IsServerPort` in `peer_address.h`) and are not redirected. Clients up to 0.37.0 know only 17500-17999: with match
+  ports above that, a player's next match after a peer-hosted one never reached its server until a restart (production, 2026-12-26). Tunnel addresses (10.66/16) are sent wrapped as kind 4 DATA.
 - Arriving datagrams set `g_last_peer` (`LearnLastPeer`) only while `g_resolved_peer` is 0: a joiner that resolved its host
   keeps sending there whoever else sends to it; a host (it never resolves its joiner) learns the joiner from its packets.
   `g_resolved_peer` is cleared when the Blaze game is left (`SetInGame(false)`) and on an `XSessionCreate` with the host flag.

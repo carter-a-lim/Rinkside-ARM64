@@ -65,7 +65,7 @@ play first 60
 sleep 3
 x 'cd /pkg/new/nhl-server && timeout 90 bash -x setup.sh' > "$work/setup-new.log" 2>&1
 check "setup.sh of the new version" "[ $? -eq 0 ]"
-check "new relay ports in both slots" "x 'cd /opt/nhl/slots; grep -qx \"PortRangeStart: 17700\" a/game-server-provider-config.yml && grep -qx \"PortRangeEnd: 22700\" a/game-server-provider-config.yml && grep -qx \"PortRangeStart: 22700\" b/game-server-provider-config.yml && grep -qx \"PortRangeEnd: 27700\" b/game-server-provider-config.yml'"
+check "new relay ports in both slots" "x 'cd /opt/nhl/slots; grep -qx \"PortRangeStart: 17600\" a/game-server-provider-config.yml && grep -qx \"PortRangeEnd: 17800\" a/game-server-provider-config.yml && grep -qx \"PortRangeStart: 17800\" b/game-server-provider-config.yml && grep -qx \"PortRangeEnd: 18000\" b/game-server-provider-config.yml'"
 x 'cp /pkg/new/rust/rinkside-match /opt/nhl/rust/rinkside-match.new && mv /opt/nhl/rust/rinkside-match.new /opt/nhl/rust/rinkside-match && /opt/nhl/rust/nhl-rust on match' > "$work/match-new.log" 2>&1
 check "nhl-match on the new version" "[ $? -eq 0 ]"
 x 'nhl-blaze-deploy /pkg/new.tar.gz' > "$work/deploy.log" 2>&1

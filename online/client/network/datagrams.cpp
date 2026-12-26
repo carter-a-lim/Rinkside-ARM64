@@ -608,10 +608,8 @@ int SendDatagram(uint8_t* base, uint32_t socket, SOCKET native, const uint8_t* d
   // address, so 127.0.0.1 is never a peer either.
   const uint32_t loopback = htonl(INADDR_LOOPBACK), peer = g_last_peer.load();
   const uint32_t dest = addr.sin_addr.s_addr;
-  // Ports 17500-17999 are the server's own: QoS and the Online Team Play dedicated
-  // servers (ZamboniGameServerProvider), which really are on the server.
   const uint16_t dport = ntohs(addr.sin_port);
-  const bool server_port = dport >= 17500 && dport < 18000;
+  const bool server_port = nhl::online::IsServerPort(dport);
   if ((dest == loopback || dest == Cfg().server) && dest != LocalAddr() && peer && !server_port) {
     const uint32_t client = t_tunnel_client ? PeerFor(t_tunnel_client) : 0;
     addr.sin_addr.s_addr = client ? client : peer;
