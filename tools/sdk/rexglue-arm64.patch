@@ -196,6 +196,35 @@ index f7fd14e7..51001ed8 100644
    };
  };
  static_assert_size(xe_gpu_vertex_fetch_t, sizeof(uint32_t) * 2);
+diff --git a/include/rex/platform/fpscr.h b/include/rex/platform/fpscr.h
+index c2c4fd45..a4594902 100644
+--- a/include/rex/platform/fpscr.h
++++ b/include/rex/platform/fpscr.h
+@@ -40,6 +40,8 @@ struct FPSCRPlatform {
+                                        (1 << 12);   // PM - Precision (Inexact)
+   static constexpr size_t GuestToHost[] = {SIMDE_MM_ROUND_NEAREST, SIMDE_MM_ROUND_TOWARD_ZERO,
+                                            SIMDE_MM_ROUND_UP, SIMDE_MM_ROUND_DOWN};
++  /** PowerPC FPSCR RN values indexed by the MXCSR RC field. */
++  static constexpr u32 HostToReX[] = {0, 3, 2, 1};
+ 
+   static inline u32 getcsr() noexcept { return simde_mm_getcsr(); }
+ 
+@@ -56,11 +58,13 @@ struct FPSCRPlatform {
+   // RMode
+   static constexpr size_t RoundShift = 22;
+   static constexpr size_t RoundMaskVal = 3 << RoundShift;
+-  // FZ and FZ16
+-  static constexpr size_t FlushMask = (1 << 19) | (1 << 24);
++  // FZ
++  static constexpr size_t FlushMask = 1 << 24;
+   // Nearest, Zero, -Infinity, -Infinity
+   static constexpr size_t GuestToHost[] = {0 << RoundShift, 3 << RoundShift, 1 << RoundShift,
+                                            2 << RoundShift};
++  /** PowerPC FPSCR RN values indexed by the FPCR RMode field. */
++  static constexpr u32 HostToReX[] = {0, 2, 3, 1};
+   // Exception enable bits (0 = exception disabled, ARM defaults to 0)
+   static constexpr u32 ExceptionMask = (1 << 8) |   // IOE - Invalid Operation
+                                        (1 << 9) |   // DZE - Division by Zero
 diff --git a/include/rex/ppc.h b/include/rex/ppc.h
 index 63c5ab59..a00115e2 100644
 --- a/include/rex/ppc.h
@@ -212,6 +241,42 @@ index 63c5ab59..a00115e2 100644
  #include <rex/ppc/stack.h>
  
  // Consumer-facing using declarations
+diff --git a/include/rex/ppc/context.h b/include/rex/ppc/context.h
+index 321fab35..35cf747b 100644
+--- a/include/rex/ppc/context.h
++++ b/include/rex/ppc/context.h
+@@ -184,19 +184,28 @@ constexpr uint32_t kRoundMask = 0x03;
+ struct FPSCRRegister {
+   uint32_t csr;
+ 
+-  static constexpr size_t HostToGuest[] = {kRoundNearest, kRoundDown, kRoundUp, kRoundTowardZero};
+-
+   using Platform = platform::FPSCRPlatform;
+   static constexpr size_t RoundShift = Platform::RoundShift;
+   static constexpr size_t RoundMaskVal = Platform::RoundMaskVal;
+   static constexpr size_t FlushMask = Platform::FlushMask;
+ 
++  static_assert(
++      [] {
++        for (u32 rn = 0; rn <= kRoundMask; ++rn) {
++          if (Platform::HostToReX[(Platform::GuestToHost[rn] & RoundMaskVal) >> RoundShift] != rn) {
++            return false;
++          }
++        }
++        return true;
++      }(),
++      "HostToReX must invert GuestToHost");
++
+   inline uint32_t getcsr() noexcept { return Platform::getcsr(); }
+   inline void setcsr(uint32_t csr) noexcept { Platform::setcsr(csr); }
+ 
+   inline uint32_t loadFromHost() noexcept {
+     csr = getcsr();
+-    return HostToGuest[(csr & RoundMaskVal) >> RoundShift];
++    return Platform::HostToReX[(csr & RoundMaskVal) >> RoundShift];
+   }
+ 
+   inline void storeFromGuest(uint32_t value) noexcept {
 diff --git a/include/rex/ppc/dot_product.h b/include/rex/ppc/dot_product.h
 new file mode 100644
 index 00000000..8f713558
@@ -1454,6 +1519,58 @@ index 00000000..18004ddc
 +}  // namespace simd
 +
 +}  // namespace rex::ppc
+diff --git a/include/rex/ppc/intrinsics.h b/include/rex/ppc/intrinsics.h
+index 93d87b93..c43ec885 100644
+--- a/include/rex/ppc/intrinsics.h
++++ b/include/rex/ppc/intrinsics.h
+@@ -236,44 +236,12 @@ inline simde__m128i simde_mm_vsl(simde__m128i a, simde__m128i b) {
+   if (shift == 0)
+     return a;
+ 
+-#if defined(__x86_64__) || defined(_M_X64)
+-  // Split into high and low 64-bit parts
+-  simde__m128i low_shifted = simde_mm_slli_epi64(a, shift);
+-  simde__m128i high_carry = simde_mm_srli_epi64(a, 64 - shift);
++  // Split into high and low 64-bit parts; the runtime count shifts work on every architecture
++  simde__m128i low_shifted = simde_mm_sll_epi64(a, simde_mm_cvtsi32_si128(shift));
++  simde__m128i high_carry = simde_mm_srl_epi64(a, simde_mm_cvtsi32_si128(64 - shift));
+   // Shift the carry from low qword to high qword position
+   high_carry = simde_mm_slli_si128(high_carry, 8);
+   return simde_mm_or_si128(low_shifted, high_carry);
+-#elif defined(__aarch64__) || defined(_M_ARM64)
+-  // ARM64 NEON implementation using vld1/vst1 for conversion
+-  uint64_t vals[2];
+-  uint64_t res[2] = {0, 0};
+-
+-  // Store simde__m128i to memory
+-  simde_mm_store_si128((simde__m128i*)vals, a);
+-
+-  // Load as NEON vector
+-  uint64x2_t va = vld1q_u64(vals);
+-
+-  // vshlq_u64 accepts variable shift per lane
+-  int64x2_t shift_vector = vdupq_n_s64(shift);
+-  uint64x2_t low_shifted = vshlq_u64(va, shift_vector);
+-
+-  // For the carry, we need right shift
+-  int64x2_t rshift_vector = vdupq_n_s64(64 - shift);
+-  uint64x2_t high_carry = vshlq_u64(va, rshift_vector);
+-
+-  // Combine results
+-  uint64x2_t result_vec = vdupq_n_u64(0);
+-  result_vec = vsetq_lane_u64(vgetq_lane_u64(low_shifted, 0), result_vec, 0);
+-  result_vec =
+-      vsetq_lane_u64(vgetq_lane_u64(low_shifted, 1) | vgetq_lane_u64(high_carry, 0), result_vec, 1);
+-
+-  // Store back to memory and reload as simde__m128i
+-  vst1q_u64(res, result_vec);
+-  return simde_mm_load_si128((simde__m128i*)res);
+-#else
+-#error "Unsupported architecture for simde_mm_vsl (only x86_64 and ARM64 supported)"
+-#endif
+ }
+ 
+ // Vector Shift Left by Octet - shift entire vector left by bytes in bits [121:124] of vB
 diff --git a/include/rex/ppc/multiply_add.h b/include/rex/ppc/multiply_add.h
 new file mode 100644
 index 00000000..99e6d2cd
@@ -2101,9 +2218,53 @@ index 24894f2e..1e0ca1ea 100644
  bool build_cctpl(BuilderContext& ctx);
  bool build_cctpm(BuilderContext& ctx);
 diff --git a/src/codegen/builders/floating_point.cpp b/src/codegen/builders/floating_point.cpp
-index 8f446d2d..ecf8fc8c 100644
+index 8f446d2d..096c5fad 100644
 --- a/src/codegen/builders/floating_point.cpp
 +++ b/src/codegen/builders/floating_point.cpp
+@@ -59,8 +59,8 @@ bool build_fcfid(BuilderContext& ctx) {
+ bool build_fctid(BuilderContext& ctx) {
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+-      "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x8000000000000000ULL) : "
+-      "({1}.f64 > double(LLONG_MAX)) ? LLONG_MAX : "
++      "\t{0}.s64 = std::isnan({1}.f64) ? i64(0x8000000000000000ULL) : "
++      "({1}.f64 >= 0x1p63) ? LLONG_MAX : "
+       "simde_mm_cvtsd_si64(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
+@@ -69,8 +69,8 @@ bool build_fctid(BuilderContext& ctx) {
+ bool build_fctidz(BuilderContext& ctx) {
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+-      "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x8000000000000000ULL) : "
+-      "({1}.f64 > double(LLONG_MAX)) ? LLONG_MAX : "
++      "\t{0}.s64 = std::isnan({1}.f64) ? i64(0x8000000000000000ULL) : "
++      "({1}.f64 >= 0x1p63) ? LLONG_MAX : "
+       "simde_mm_cvttsd_si64(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
+@@ -79,8 +79,8 @@ bool build_fctidz(BuilderContext& ctx) {
+ bool build_fctiw(BuilderContext& ctx) {
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+-      "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x80000000U) : "
+-      "({1}.f64 > double(INT_MAX)) ? INT_MAX : "
++      "\t{0}.s64 = std::isnan({1}.f64) ? i64(INT_MIN) : "
++      "({1}.f64 >= f64(INT_MAX)) ? INT_MAX : "
+       "simde_mm_cvtsd_si32(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
+@@ -89,8 +89,8 @@ bool build_fctiw(BuilderContext& ctx) {
+ bool build_fctiwz(BuilderContext& ctx) {
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+-      "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x80000000U) : "
+-      "({1}.f64 > double(INT_MAX)) ? INT_MAX : "
++      "\t{0}.s64 = std::isnan({1}.f64) ? i64(INT_MIN) : "
++      "({1}.f64 >= f64(INT_MAX)) ? INT_MAX : "
+       "simde_mm_cvttsd_si32(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
 @@ -267,14 +267,14 @@ bool build_fnmsubs(BuilderContext& ctx) {
  
  bool build_fres(BuilderContext& ctx) {
@@ -2185,6 +2346,30 @@ index dbc8d515..064ec45b 100644
    ctx.println("\t{}.so = {}.so;", ctx.cr(0), ctx.xer());
  }
  
+diff --git a/src/codegen/builders/logical.cpp b/src/codegen/builders/logical.cpp
+index a58f51d0..fb39402a 100644
+--- a/src/codegen/builders/logical.cpp
++++ b/src/codegen/builders/logical.cpp
+@@ -351,6 +351,9 @@ bool build_srad(BuilderContext& ctx) {
+   ctx.println("\t{}.ca = ({}.s64 < 0) & ((({}.s64 >> {}.u64) << {}.u64) != {}.s64);", ctx.xer(),
+               ctx.r(ctx.insn.operands[1]), ctx.r(ctx.insn.operands[1]), ctx.temp(), ctx.temp(),
+               ctx.r(ctx.insn.operands[1]));
++  // Shift amount of 64 or more: CA is the sign bit
++  ctx.println("\tif ({}.u8 & 0x40) {}.ca = {}.s64 < 0;", ctx.r(ctx.insn.operands[2]), ctx.xer(),
++              ctx.r(ctx.insn.operands[1]));
+   ctx.println("\t{}.s64 = {}.s64 >> {}.u64;", ctx.r(ctx.insn.operands[0]),
+               ctx.r(ctx.insn.operands[1]), ctx.temp());
+   emitRecordFormCompare(ctx);
+@@ -378,6 +381,9 @@ bool build_sraw(BuilderContext& ctx) {
+   ctx.println("\t{}.ca = ({}.s32 < 0) & ((({}.s32 >> {}.u32) << {}.u32) != {}.s32);", ctx.xer(),
+               ctx.r(ctx.insn.operands[1]), ctx.r(ctx.insn.operands[1]), ctx.temp(), ctx.temp(),
+               ctx.r(ctx.insn.operands[1]));
++  // Shift amount of 32 or more: CA is the sign bit
++  ctx.println("\tif ({}.u8 & 0x20) {}.ca = {}.s32 < 0;", ctx.r(ctx.insn.operands[2]), ctx.xer(),
++              ctx.r(ctx.insn.operands[1]));
+   ctx.println("\t{}.s64 = {}.s32 >> {}.u32;", ctx.r(ctx.insn.operands[0]),
+               ctx.r(ctx.insn.operands[1]), ctx.temp());
+   emitRecordFormCompare(ctx);
 diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
 index b2d70f53..a9277c3c 100644
 --- a/src/codegen/builders/system.cpp
