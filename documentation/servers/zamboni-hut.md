@@ -273,6 +273,12 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   `COIN`: nothing paid. Most of these games are offline, so the server cannot check the amount. There is no daily
   limit (the owner's choice, 2026-12-22): a claim pays the whole balance, at most the 2,500 a game can hold
   (`MaxBalance`, against forged amounts). A lost answer leaves the balance in the game, which can then be sent again.
+  The main menu's X (Redeem Coins, shown with coins to redeem) opens a screen whose Redeem Coins button only entered
+  HUT; since 2026-12-26 HUT's menu then redeems by itself (`tools/content/ui_patch.py` `PUCK_REDEMPTION`,
+  `redeem_on_menu`; roster pack). The game saves the balance on leaving the match for the menu and after a claim.
+  The game's own rates are low: a whole game pays 10 for completing it and a few per stat (13 to 15 measured, about 100
+  at most) against about 1,000 for a HUT game. The rates are `EOGB_*` client config keys (`sub_829FE888`), which the
+  servers do not send. Test: `tools/e2e/hut_redeem_coins.ps1`.
 - **Auction coin transfers**: a player could move coins to a second account by listing a junk card at a huge buy-out
   and buying it from the other account. `HutTradeManager.PriceCeiling` is the most a card may cost, by rating (under
   70: 1,500; 70-74: 3,000; 75-79: 7,500; 80-84: 25,000; 85-89: 60,000; 90+: 150,000; non-players 5,000; rares half
@@ -458,7 +464,13 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   Measured over games of three 100 s periods: an AFK team tried 0 passes and took 0 shots (its hits were 3, the AI
   checks by itself; the CPU's team tried 24 and took 4), but AFK with the position locked to goalie the AI tried 14
   and took 3, which is why the controller counts too. A game without goals still pays. Online games, tournaments among
-  them, are not checked. Test: `tools/e2e/hut_afk_coins.ps1`.
+  them, have their own rule (below). Test: `tools/e2e/hut_afk_coins.ps1`.
+
+  **Away in an online match** (2026-12-26): a player who does nothing on the controller for 120 s of play is taken out
+  with a loss and no coins, as in every online mode ([blaze.md](blaze.md), `components/afk_kick.rs`). In HUT the server
+  first ends their game as `playGame` ENDING, lost, `CRED` 0 would: club record, season or tournament. That takes the
+  game's start, so what their game sends later counts for nothing. Then the relay drops them, and the opponent's game
+  ends as after any player leaving. Test: `tools/e2e/hut_afk_disconnect.ps1`.
 
   **Daily limit on offline coins** (2026-12-25, `OfflineCoinsPerDay` in `hut-config.yml`, 15,000; 0: none): offline games
   pay a club at most this a UTC day, whatever the client says, so a macro the client misses, or an older client, stops

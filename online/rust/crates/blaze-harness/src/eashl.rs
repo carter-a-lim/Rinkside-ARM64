@@ -549,6 +549,17 @@ pub fn db(report: &Report, core: SocketAddr, fake: &FakeMatch, pg: &Pg) {
             format!("{:?}", v.first().map(|x| &x.1[28..36])));
         let (_, v) = stats(&mut home, "StatPerformanceTrackerRankedOTP", &[h as i128], &[("pos", 4)])?;
         report.check("EASHL walkover: not a ranked game", v.first().is_some_and(|x| x.1[0] == "0" && x.1[5] == "0"), format!("{:?}", v.first().map(|x| &x.1[..9])));
+
+        // Matches lost by being away from the controller (components/afk_kick.rs): one as a centre, one as a goalie, and one
+        // whose walkover was recorded before, which is the loss alone.
+        pg.sql(&format!("INSERT INTO eashl_games (game_id, created) VALUES (900004, 0), (900005, 0); \
+            INSERT INTO afk_losses (game_id, user_id, post) VALUES (900004, {h}, 4), (900005, {h}, 0), (900001, {h}, 4)")).map_err(e)?;
+        let away = centre(&mut home)?;
+        report.check("EASHL away: a centre's game and loss, and no win in a match won by walkover before", away == [after[0] + 1, after[1] - 1, after[2] + 2],
+            format!("{after:?} {away:?}"));
+        let (_, v) = stats(&mut home, "StatPerformanceTracker", &[h as i128], &[("pos", 0)])?;
+        report.check("EASHL away: a goalie's game and loss", v.first().is_some_and(|x| [&x.1[28], &x.1[33], &x.1[34]] == ["2", "1", "1"]),
+            format!("{:?}", v.first().map(|x| &x.1[28..36])));
         Ok(())
     });
 }

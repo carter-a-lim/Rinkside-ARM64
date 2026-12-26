@@ -29,6 +29,9 @@ void SetThreeOnThreeSession(bool on);
 // The joined Blaze game's OSDK_gameMode (1 Versus, 3 Team Play, 5 EASHL Club, 6 HUT; -1 none;
 // online/client/match/match_rules.cpp), for Discord Rich Presence (online/client/social/discord_presence.h).
 int OnlineGameMode();
+// An online match where a player away from the controller loses (online/client/match/afk_kick.h): any but
+// a GM Connected league's game, a club practice and a Versus game against a friend (or with one).
+bool AfkRules();
 // Co-op Play a Friend: an Online Versus game reached through a friend invite, where both friends may take
 // one side against the CPU (online/client/lobby/coop_versus_assets.inc; the front end asks through
 // ION_GameSetup.IsSelectPlayNowOnBoot, online/client/match/three_on_three.cpp). NHL_COOP_VERSUS=0: off.

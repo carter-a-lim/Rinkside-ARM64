@@ -290,6 +290,28 @@ FUT_MENU = "fe/ion/game/menus/cards/futmenuitems.big"
 DROPPED_FUT_ITEMS = tuple(bytes.fromhex(h) for h in (
     "a201a2f5a20675b502435ab0f1",
 ))
+# The main menu's Redeem Coins screen (coins earned outside Hockey Ultimate Team) only opened HUT: the coins
+# stayed in the save until the player found Extras > Redeem Coin Reward. Now its Redeem Coins sets
+# _global.gRedeemCoins, and HUT's menu, when it shows, redeems them as that Extras item does.
+PUCK_REDEMPTION = "fe/ion/game/screens/puckrewards/puckredemptionscreen.big"
+REDEEM_FLAG = "gRedeemCoins"
+# OnUpdateRostersSuccess: `trace(CLASS_TAG + "OnUpdateRostersSuccess()"); gEnterCardsMode()`. The trace's string
+# (constant 0x9d, item 163 of the constant file) becomes the flag's name, the trace `_global.gRedeemCoins = true`.
+REDEEM_ENTER_TRACE = bytes.fromhex("ae01af03af04af05af06a29d4726")
+REDEEM_ENTER_CALL = bytes.fromhex("59b901b29e")
+REDEEM_ENTER_NAME, REDEEM_ENTER_ITEM = 0x9D, 163
+# futmenuitems: ModifyItemsForDemo (only a demo ran it, the others delete it) becomes the redeeming, called by
+# OnShowMenuCallback in place of its last call, gESPNTicker.showHelp(), which moves into it. The flag's name takes
+# a trace's string (FCC_deleteUserSuccess).
+FUT_DEMO_HEADER = bytes.fromhex("000000000007002a")  # no parameters, 7 registers, flags
+FUT_DEMO_HEADER_GLOBAL = bytes.fromhex("000000000007012a")  # + _global in register 1
+FUT_DEMO_SIZE = 0xC4
+FUT_DEMO_BODY = bytes.fromhex("aec2")
+FUT_DEMO_NAME, FUT_DEMO_DELETE = 0x16A, bytes.fromhex("a3016a3b17")
+FUT_SHOW_HELP = bytes.fromhex("59b901af84b28a")
+FUT_SHOW_TAIL = bytes.fromhex("59b901af09b2e5") + FUT_SHOW_HELP  # ION_Scenario.CheckIfRewardsAvailable(), showHelp()
+FUT_FLAG_ITEM, FUT_FLAG_WAS = 127, "Quit to main menu"
+FUT_ION_SCENARIO, FUT_REWARDS_AVAILABLE, FUT_GRANT = 9, 10, 0x14B
 
 
 def no_op(length):
@@ -900,14 +922,57 @@ def patch_carousel(raw):
     return out, 1, how
 
 
+def redeem_on_menu(script, const):
+    """(script, constant file) of HUT's menu, which redeems the coins the Redeem Coins screen was left for."""
+    found = [i for i in range(len(script)) if script.startswith(FUT_DEMO_HEADER, i)
+             and struct.unpack_from(">I", script, i + 12)[0] == FUT_DEMO_SIZE
+             and script[i + 20:i + 24] == bytes.fromhex("12345678")
+             and script.startswith(FUT_DEMO_BODY, i + 24)]
+    if len(found) != 1 or script.count(FUT_SHOW_TAIL) != 1 or script.count(FUT_DEMO_DELETE) != 1 or [
+            const_string(const, i) for i in (FUT_FLAG_ITEM, FUT_ION_SCENARIO, FUT_REWARDS_AVAILABLE, FUT_GRANT,
+                                             FUT_DEMO_NAME)] != [
+            FUT_FLAG_WAS, "ION_Scenario", "IsScenarioRewardsAvailable", "_GrantPuckRewards", "ModifyItemsForDemo"]:
+        raise ValueError("Hockey Ultimate Team's menu callback was not found (unexpected game version?)")
+    body = found[0] + 24
+    flag = push_reg(1) + push_const(FUT_FLAG_ITEM)
+    code = assemble([
+        FUT_SHOW_HELP,
+        flag + GET_MEMBER + b"\x12", ("if", "end"),                       # if (_global.gRedeemCoins
+        bytes.fromhex("59") + push_reg(1) + push_const(FUT_ION_SCENARIO) + GET_MEMBER +
+        push_const(FUT_REWARDS_AVAILABLE) + bytes.fromhex("5212"), ("if", "end"),  # && IsScenarioRewardsAvailable())
+        flag + b"\x74" + SET_MEMBER,                                      # _global.gRedeemCoins = false
+        bytes.fromhex("59") + push_const(FUT_GRANT) + b"\x5b",            # _GrantPuckRewards()
+        ("label", "end")], body)
+    out = bytearray(script)
+    out[found[0]:found[0] + len(FUT_DEMO_HEADER)] = FUT_DEMO_HEADER_GLOBAL
+    out[body:body + FUT_DEMO_SIZE] = code + no_op(FUT_DEMO_SIZE - len(code))
+    call = bytes.fromhex("59") + push_const(FUT_DEMO_NAME) + b"\x5b"
+    at = script.index(FUT_SHOW_TAIL) + len(FUT_SHOW_TAIL) - len(FUT_SHOW_HELP)
+    out[at:at + len(FUT_SHOW_HELP)] = call + no_op(len(FUT_SHOW_HELP) - len(call))
+    out = bytes(out).replace(FUT_DEMO_DELETE, no_op(len(FUT_DEMO_DELETE)))
+    return out, set_string(const, FUT_FLAG_ITEM, REDEEM_FLAG)
+
+
 def patch_fut_menu(raw):
     script = entry_data(raw, "0")
     for item in DROPPED_FUT_ITEMS:
         if script.count(item) != 1:
             raise ValueError("a Hockey Ultimate Team menu item was not found (unexpected game version?)")
         script = script.replace(item, no_op(len(item)))
+    script, const = redeem_on_menu(script, entry_data(raw, "1"))
     out, how = replace_entry(raw, "0", script)
-    return out, len(DROPPED_FUT_ITEMS), how
+    return big_replace(out, "1", refpack_encode(const)), len(DROPPED_FUT_ITEMS) + 1, how
+
+
+def patch_puck_redemption(raw):
+    script, const = entry_data(raw, "0"), entry_data(raw, "1")
+    old = REDEEM_ENTER_TRACE + REDEEM_ENTER_CALL
+    if script.count(old) != 1 or const_string(const, REDEEM_ENTER_ITEM) != "OnUpdateRostersSuccess()":
+        raise ValueError("the Redeem Coins screen's way into Hockey Ultimate Team was not found (unexpected game version?)")
+    new = push_reg(1) + push_const(REDEEM_ENTER_NAME) + b"\x73" + SET_MEMBER
+    script = script.replace(old, new + no_op(len(REDEEM_ENTER_TRACE) - len(new)) + REDEEM_ENTER_CALL)
+    out, how = replace_entry(raw, "0", script)
+    return big_replace(out, "1", refpack_encode(set_string(const, REDEEM_ENTER_ITEM, REDEEM_FLAG))), 1, how
 
 
 def patch_hut_select_teams(raw):
@@ -1565,7 +1630,8 @@ PATCHES = (
     (ONLINE_HELPERS, patch_online_helpers, "online period lengths with 3 minutes"),
     (MAIN_MENU, patch_main_menu, "main menu Play, Leaderboards, Lobby, Customize, Featured: Online Versus, EASHL, HUT, "
                                 "GM Connected; Play > Online without Arena and Online Team Play"),
-    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week"),
+    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week; redeems the coins the Redeem Coins screen was left for"),
+    (PUCK_REDEMPTION, patch_puck_redemption, "the main menu's Redeem Coins redeems on entering Hockey Ultimate Team"),
     (HUT_SELECT_TEAMS, patch_hut_select_teams, "Hockey Ultimate Team's Select Jerseys with the jerseys' own names"),
     (HUT_HUB, patch_hut_hub, "Hockey Ultimate Team's hub without the Getting Started overlay"),
     (HUT_COLLECTION, patch_hut_collection, "Hockey Ultimate Team's My Collection with a PWHL tab"),

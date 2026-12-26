@@ -69,6 +69,10 @@
 #                    won). no: the vote must fail. solo: Player3, alone on his team, types it: it passes at
 #                    once and Players 1 and 2 win. pause: as yes, but Player1 starts it from the pause menu
 #                    (START, DOWN to Forfeit between Resume and Exit, A, UP to Yes in the confirm, A), a shot at each step.
+#   -Afk 2|3         Player2 or Player3 lets go of the controller once play is live, the others play on
+#                    (online/client/match/afk_kick.h; -AfkSeconds <s>, default 30, is the limit players have 120 s of):
+#                    only that player is warned, then taken out, and told why; the others are told, stay in the match and
+#                    stay identical. -Database <conn>: PostgreSQL for Blaze; tools\e2e\afk_kick.ps1 checks the loss there.
 #   -MatchCount <n>    n matches in a row from the same room: after each but the last, everyone quits from the
 #                    pause menu, is back in the room, and Player1 makes the next session (as room groups do).
 #   -Waiting         the waiting list (online/client/match/waiting_players.h): implies -OnlyP1Skips. While Player1 waits on the
@@ -109,7 +113,10 @@ param(
     [string]$Picks = "5,3,1",
     [string]$Sides = "L,L,R",
     [ValidateSet("", "yes", "no", "other")][string]$VoteKick = "",
-    [ValidateSet("", "yes", "no", "solo", "pause")][string]$Forfeit = ""
+    [ValidateSet("", "yes", "no", "solo", "pause")][string]$Forfeit = "",
+    [ValidateSet(0, 2, 3)][int]$Afk = 0,
+    [ValidateRange(20, 600)][int]$AfkSeconds = 30,
+    [string]$Database = ""
 )
 $ErrorActionPreference = "Stop"
 if ($Waiting) { $OnlyP1Skips = $true }
@@ -315,7 +322,8 @@ try {
     if ($VoteKick) { $env:NHL_VOTE_KICK_AUTO = "$(if ($VoteKick -eq 'other') { 'yes' } else { $VoteKick }):8" }
     # Player2 answers Player1's forfeit vote 8 s after it comes in, so the panel can be captured.
     if ($Forfeit) { $env:NHL_FORFEIT_TEST = "1"; $env:NHL_FORFEIT_AUTO = "$(if ($Forfeit -in 'solo', 'pause') { 'yes' } else { $Forfeit }):8" }
-    & (Join-Path $PSScriptRoot "online_test.ps1") -Otp -Count 3 -Exe $Exe -GameRoot $GameRoot -Tunnel:$Private | Out-Null
+    if ($Afk) { $env:NHL_AFK_SECONDS = "$AfkSeconds" } else { Remove-Item Env:NHL_AFK_SECONDS -ErrorAction SilentlyContinue }
+    & (Join-Path $PSScriptRoot "online_test.ps1") -Otp -Count 3 -Exe $Exe -GameRoot $GameRoot -Tunnel:$Private -Database $Database | Out-Null
     foreach ($p in Get-CimInstance Win32_Process -Filter "Name='nhllegacy.exe'") {
         foreach ($n in 1..3) { if ($p.CommandLine -like "*online-local\p$n\user*") { $pids[$n] = $p.ProcessId } }
     }
@@ -576,7 +584,19 @@ try {
         $pauseFrom = @{}
         $liveFrom = @{ 1 = (LogSize 1); 2 = (LogSize 2); 3 = (LogSize 3) }
         if ($Waiting) { $playEnd = [Math]::Max($playEnd, $clock.Elapsed.TotalSeconds + 240) }
+        $afkMove = 0; $afkOut = $false; $afkWarned = $false
+        if ($Afk -and $live) { $playEnd = $clock.Elapsed.TotalSeconds + $AfkSeconds + 150; Say "Player$Afk lets go of the controller" }
         while ($clock.Elapsed.TotalSeconds -lt $playEnd -and -not (Down).Count) {
+            if ($Afk -and $clock.Elapsed.TotalSeconds - $afkMove -ge 5) {
+                $afkMove = $clock.Elapsed.TotalSeconds
+                foreach ($n in 1..3) { if ($n -ne $Afk) { Send $n @("LX 24000 700", "LY 24000 700", "LX -24000 700", "LY -24000 700") } }
+            }
+            if ($Afk -and -not $afkWarned -and (LogFrom $Afk $liveFrom[$Afk]) -match "\[match-notice\] Are you still there") { $afkWarned = $true; WindowShots "afk_warned" }
+            if ($Afk -and -not $afkOut -and (LogFrom $Afk $liveFrom[$Afk]) -match "\[afk\] server: out") {
+                $afkOut = $true; Say "Player$Afk was taken out"; Start-Sleep -Seconds 3; WindowShots "afk_out"
+                foreach ($n in 1..3) { $voteFrom[$n] = LogSize $n }
+                $playEnd = $clock.Elapsed.TotalSeconds + 25
+            }
             if ($shotAt -ge 0 -and $clock.Elapsed.TotalSeconds -ge $shotAt) { WindowShots "vote"; $shotAt = -1 }
             if ($passShotAt -ge 0 -and $clock.Elapsed.TotalSeconds -ge $passShotAt) { WindowShots "vote_result"; $passShotAt = -1 }
             if ($voteAt -ge 0 -and $clock.Elapsed.TotalSeconds -ge $voteAt) {
@@ -626,6 +646,17 @@ try {
         if ($VoteKick) {
             $v = @{}; foreach ($n in 1..3) { $v[$n] = if ($voteFrom.Count) { LogFrom $n $voteFrom[$n] } else { "" } }
             foreach ($n in 1..3) { Verdict "Blaze knows Player${n}'s side" (Blaze "Player$n is on side [01]") }
+        }
+        if ($Afk) {
+            Verdict "Player$Afk is warned" $afkWarned
+            Verdict "Player$Afk is taken out" $afkOut
+            Verdict "Blaze: Player$Afk was away, a loss" (Blaze "Player$Afk was away from the controller: a loss, out of the match")
+            foreach ($n in 1..3) {
+                if ($n -eq $Afk) { continue }
+                $all = LogFrom $n $liveFrom[$n]
+                Verdict "Player$n is told, never warned nor taken out" ($all -match "\[afk\] server: gone\tPlayer$Afk" -and $all -notmatch "Are you still there|\[afk\] server: out")
+                Verdict "Player$n still plays after Player$Afk is out" ($afkOut -and (LogFrom $n $voteFrom[$n]) -match "\[probe\]")
+            }
         }
         if ($Waiting) {
             foreach ($n in 1..3) {

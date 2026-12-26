@@ -15,6 +15,7 @@ list(APPEND RINKSIDE_CORE_SOURCES
 
     online/client/lobby/lobby_pictures.cpp
 
+    online/client/match/afk_kick.cpp
     online/client/match/component_guards.cpp
     online/client/match/forfeit.cpp
     online/client/match/goal_camera.cpp
