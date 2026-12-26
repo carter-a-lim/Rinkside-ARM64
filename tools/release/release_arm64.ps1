@@ -1,10 +1,10 @@
-# Builds and publishes the Windows ARM64 release (the self-hosted ARM64 runner
+# Builds and publishes the Windows ARM64 release (the shared self-hosted release runner
 # runs this from .github/workflows/release.yml, after the launcher tests and the
 # offline update rehearsal; it also works by hand):
 #   1. links the build inputs git does not hold (generated\ recompiled code,
 #      third_party\ SDK build) from the ARM64 development tree,
-#   2. builds the optimized ARM64 game (out\build\win-arm64-vk-opt) and the ARM64
-#      Rust launcher (launcher\target\release),
+#   2. builds the optimized ARM64 game (out\build\win-arm64-vk-opt) and cross-compiles
+#      the ARM64 Rust launcher (launcher\target\aarch64-pc-windows-msvc\release),
 #   3. checks the game, runtime and launcher programs are ARM64 (PE machine 0xAA64),
 #   4. packages the ARM64 release (package_online.ps1 -Arm64), publishes it to the
 #      ARM64 update channel (/updates/arm64) and puts the zip and setup on the server.
@@ -12,11 +12,12 @@
 #   powershell -ExecutionPolicy Bypass -File tools\release\release_arm64.ps1 -Version 0.36.5
 #     -NoPublish  package only (no server upload)
 #     -NoBuild    package the existing build outputs (out\build\win-arm64-vk-opt,
-#                 launcher\target\release) without rebuilding them
+#                 launcher\target\aarch64-pc-windows-msvc\release) without rebuilding them
 # Settings (environment, e.g. the runner's .env file):
-#   NHL_DEV_TREE      the ARM64 development checkout holding generated\ and third_party\
+#   NHL_DEV_TREE_ARM64 the ARM64 development checkout holding generated\ and third_party\
 #                     (third_party\rexglue-sdk built and installed for ARM64:
 #                     out\build\win-arm64-ffx, out\install\win-arm64-ffx)
+#                     falls back to NHL_DEV_TREE when unset
 #   NHL_BASE_PAYLOAD  an earlier release's payload\ (extractor, ffmpeg, tunables schema)
 #   NHL_SERVER_URL    the server players use (https://<server>; required)
 #   NHL_PROD_SSH      the server's SSH target for publishing (user@host; publish_update.ps1)
@@ -29,14 +30,14 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $repo
-$dev = $env:NHL_DEV_TREE
+$dev = if ($env:NHL_DEV_TREE_ARM64) { $env:NHL_DEV_TREE_ARM64 } else { $env:NHL_DEV_TREE }
 $base = $env:NHL_BASE_PAYLOAD
 $server = $env:NHL_SERVER_URL
 if (-not $server) { throw "NHL_SERVER_URL must name the server players use (https://<server>)" }
 if (-not $NoPublish -and -not $env:NHL_PROD_SSH) { throw "NHL_PROD_SSH must name the server's SSH target (user@host) to publish" }
-if (-not $dev -or -not (Test-Path "$dev\generated")) { throw "NHL_DEV_TREE must point at an ARM64 checkout with generated\ and third_party\" }
+if (-not $dev -or -not (Test-Path "$dev\generated")) { throw "NHL_DEV_TREE_ARM64 (or NHL_DEV_TREE) must point at an ARM64 checkout with generated\ and third_party\" }
 if (-not (Test-Path "$dev\third_party\rexglue-sdk\out\install\win-arm64-ffx\bin\rexruntime.dll")) {
-    throw "NHL_DEV_TREE has no ARM64 SDK install at third_party\rexglue-sdk\out\install\win-arm64-ffx (run tools\build\arm64\_sdk_build_install_arm64.bat Release there)"
+    throw "the ARM64 dev tree has no ARM64 SDK install at third_party\rexglue-sdk\out\install\win-arm64-ffx (run tools\build\arm64\_sdk_build_install_arm64.bat Release there)"
 }
 if (-not $base -or -not (Test-Path "$base\manifest.toml")) { throw "NHL_BASE_PAYLOAD must point at a release payload\ folder" }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "version must look like 0.8.6" }
@@ -52,6 +53,7 @@ foreach ($d in "generated", "third_party") {
 }
 
 $opt = "$repo\out\build\win-arm64-vk-opt"
+$rust = "$repo\launcher\target\aarch64-pc-windows-msvc\release"
 if (-not $NoBuild) {
     Step "Build the optimized ARM64 game"
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -73,15 +75,18 @@ if (-not $NoBuild) {
     if (-not ($log -match 'BUILD_EXIT=0')) { throw "ARM64 game build failed" }
 
     Step "Build the launcher"
-    # RinkSide in Rust: launcher, installer (nhl-legacy-builder) and setup. ring needs
-    # clang on PATH for aarch64-pc-windows-msvc; the tests run in the workflow before
-    # this (launcher\build.ps1's own test step trips on the empty rinkside-setup harness).
+    # RinkSide in Rust: launcher, installer (nhl-legacy-builder) and setup, cross-compiled
+    # for aarch64-pc-windows-msvc. ring needs clang on PATH; the tests run in the
+    # workflow before this (launcher\build.ps1's own test step trips on the empty
+    # rinkside-setup harness).
     $env:Path = "$HOME\.cargo\bin;C:\Program Files\LLVM\bin;$env:Path"
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
     $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
+    & rustup target add aarch64-pc-windows-msvc
+    if ($LASTEXITCODE) { throw "adding the aarch64-pc-windows-msvc Rust target failed" }
     Push-Location "$repo\launcher"
     try {
-        & cargo build --release --locked --workspace
+        & cargo build --release --locked --workspace --target aarch64-pc-windows-msvc
         if ($LASTEXITCODE) { throw "ARM64 launcher build failed" }
     } finally { Pop-Location }
 }
@@ -99,8 +104,7 @@ function Assert-Arm64($path) {
     if ($machine -ne 0xAA64) { throw "$path is not ARM64 (PE machine 0x$($machine.ToString('X4')))" }
 }
 foreach ($f in @("$opt\nhllegacy.exe", "$repo\third_party\rexglue-sdk\out\install\win-arm64-ffx\bin\rexruntime.dll",
-                 "$repo\launcher\target\release\rinkside.exe", "$repo\launcher\target\release\rinkside-setup.exe",
-                 "$repo\launcher\target\release\nhl-legacy-builder.exe")) {
+                 "$rust\rinkside.exe", "$rust\rinkside-setup.exe", "$rust\nhl-legacy-builder.exe")) {
     Assert-Arm64 $f
 }
 
@@ -108,7 +112,7 @@ Step "Package $Version"
 # Only the newest release is kept on this PC (each is a few hundred MB).
 Get-ChildItem "$repo\out\release" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notlike "RinkSide-$Version*" } | Remove-Item -Recurse -Force
-& "$repo\tools\release\package_online.ps1" -Version $Version -Arm64 -OptBuild $opt -BasePayload $base -Server $server
+& "$repo\tools\release\package_online.ps1" -Version $Version -Arm64 -OptBuild $opt -BasePayload $base -Server $server -RustBuild $rust
 if ($NoPublish) { Write-Host "Packaged only (-NoPublish)."; return }
 
 Step "Publish the ARM64 update"

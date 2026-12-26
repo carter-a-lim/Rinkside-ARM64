@@ -240,38 +240,18 @@ it to the ARM64 update channel (`/updates/arm64`) and attaches
 `RinkSide-<version>-arm64.zip` and `rinkside-setup-arm64.exe` to the same GitHub
 release. No manual ARM64 rebuild or upload is needed.
 
-The `arm64` job runs on the self-hosted ARM64 release machine (runner label
-`nhl-release-arm64`), after the x64 job (`needs: release`), so the ARM64 channel is
-never ahead of the x64 manifest the server's release gate checks and a failed x64
-release publishes nothing. It builds and tests the ARM64 launcher
-(`cargo test --release --workspace -q --exclude rinkside-setup`), runs the offline
-update rehearsal (`tools/e2e/arm64_update_rehearsal.ps1`) before publishing, then
-`tools/release/release_arm64.ps1 -Version <version>` links `generated\` and
-`third_party\` from `NHL_DEV_TREE`, builds the ARM64 game (`out\build\win-arm64-vk-opt`,
-configured only when the build dir is new) and the ARM64 launcher
-(`launcher\target\release`), packages with `package_online.ps1 -Arm64` and publishes
-with `publish_update.ps1 -Platform arm64`.
+The `arm64` job runs on the same self-hosted runner as the x64 job (`nhl-release`),
+after it (`needs: release`), so the ARM64 channel is never ahead of the x64 manifest
+the server's release gate checks and a failed x64 release publishes nothing. It checks
+out into its own `arm64\` workspace so its `generated\` and `third_party\` links do
+not touch the x64 job's. It cross-compiles the ARM64 launcher, runs the host tests and
+offline update rehearsal, then `tools/release/release_arm64.ps1 -Version <version>`
+links `generated\` and `third_party\` from `NHL_DEV_TREE_ARM64`, builds, packages,
+validates the produced ARM64 binaries, and publishes the ARM64 channel.
 
-### ARM64 release runner
+### ARM64 inputs for the shared release runner
 
-The runner is the Windows 11 ARM64 build machine (the Snapdragon X Elite laptop),
-which already has the ARM64 build inputs. Set it up once:
-
-```
-powershell -ExecutionPolicy Bypass -File tools\deploy\setup_runner.ps1 -Arm64 `
-    -DevTree <ARM64 development checkout> `
-    -BasePayload <earlier release>\payload `
-    -Server https://<server> -Ssh <user@host> [-Key <key>]
-```
-
-This installs the `actions-runner-win-arm64` package into
-`%USERPROFILE%\actions-runner-nhl-arm64`, registers it with label
-`nhl-release-arm64`, writes the release settings to its `.env` (`NHL_DEV_TREE`,
-`NHL_BASE_PAYLOAD`, `NHL_SERVER_URL`, `NHL_PROD_SSH`, `NHL_PROD_KEY`) and starts it at
-logon (task "NHL Legacy ARM64 release runner"). The x64 runner (`nhl-release`) is
-unchanged and never picks up the ARM64 job.
-
-The machine needs:
+The existing x64 release runner also performs the ARM64 cross-compile. It needs:
 
 - Visual Studio 2022 with the C++ ARM64 workload (`vcvarsarm64.bat`) and the ARM64
   VC redist (`VC\Redist\MSVC\*\arm64\Microsoft.VC143.CRT`).
@@ -280,9 +260,9 @@ The machine needs:
 - CMake and Ninja on PATH.
 - The ARM64 Vulkan SDK (LunarG 1.4.363.0) under `%USERPROFILE%\VulkanSDK\*` or
   `C:\VulkanSDK\*`, or `VULKAN_SDK` set.
-- Rust stable (1.92+) with `cargo` in `%USERPROFILE%\.cargo\bin`.
+- Rust stable (1.92+) with `cargo` and the `aarch64-pc-windows-msvc` target.
 - Git for Windows (Git Bash) and Python 3 (the offline update rehearsal uses both).
-- An ARM64 development checkout (`NHL_DEV_TREE`) holding `generated\` (the ARM64
+- An ARM64 development checkout (`NHL_DEV_TREE_ARM64`) holding `generated\` (the ARM64
   generated code from the ARM64 SDK's `rexglue.exe codegen nhllegacy_manifest.toml`)
   and `third_party\` with `third_party\rexglue-sdk` at the release commit's pin +
   patches, built and installed for ARM64 (`out\build\win-arm64-ffx`,
@@ -290,8 +270,9 @@ The machine needs:
   `_sdk_build_install_arm64.bat Release`).
 - An earlier release's `payload\` folder (`NHL_BASE_PAYLOAD`: `manifest.toml`,
   `ffmpeg.exe`, `ffmpeg-LICENSE.txt`, `tunables_schema.tsv`, `extractor\*`).
-- About 5 GB free on C: for the runner's first (cold) game build; its checkout keeps
-  `out\` between runs (`clean: false`), so later releases are incremental.
+`tools\deploy\setup_runner.ps1 -DevTreeArm64 <ARM64 development checkout>` writes
+`NHL_DEV_TREE_ARM64` into the existing runner's `.env`. The ARM64 checkout keeps its
+own `out\` between runs; allow about 5 GB free for the first cold build.
 
 ## Install
 

@@ -2,9 +2,9 @@
 # runner labelled nhl-release, set up with tools/deploy/setup_runner.ps1),
 # publishes the update every launcher installs on its next start, puts the install
 # zip on the server, and attaches it to a GitHub release. The arm64 job builds the
-# Windows ARM64 release the same way on the self-hosted ARM64 release machine (the
-# runner labelled nhl-release-arm64, set up with setup_runner.ps1 -Arm64) and
-# publishes it to the ARM64 update channel with the same version.
+# Windows ARM64 release the same way on the same self-hosted runner (nhl-release,
+# with the ARM64 build inputs installed) and publishes it to the ARM64 update
+# channel with the same version.
 #
 # Start it by pushing a version tag (git tag v0.8.6 && git push origin v0.8.6),
 # or from Actions > Release > Run workflow with a version.
@@ -119,24 +119,28 @@ jobs:
           done
           gh release upload "v$v" rinkside-linux.tar.gz --clobber
 
-  # The Windows ARM64 release: the game, runtime and launcher built natively for
-  # aarch64-pc-windows-msvc on the self-hosted ARM64 release machine (the runner
-  # labelled nhl-release-arm64, set up with tools/deploy/setup_runner.ps1 -Arm64),
-  # published to the ARM64 update channel (/updates/arm64) with the same version as
-  # the x64 release and attached to the same GitHub release as
-  # RinkSide-<version>-arm64.zip and rinkside-setup-arm64.exe.
+  # The Windows ARM64 release: the game, runtime and launcher built for
+  # aarch64-pc-windows-msvc on the self-hosted release machine (the same runner as
+  # the x64 release job, nhl-release, with the ARM64 build inputs installed; see
+  # documentation/windows-arm64.md, "Release"), published to the ARM64 update
+  # channel (/updates/arm64) with the same version as the x64 release and attached
+  # to the same GitHub release as RinkSide-<version>-arm64.zip and
+  # rinkside-setup-arm64.exe.
   arm64:
     # After the x64 release: the ARM64 channel is never ahead of the x64 manifest
     # the server's release gate checks, and a failed x64 release publishes nothing.
     needs: release
-    runs-on: [self-hosted, windows, nhl-release-arm64]
+    runs-on: [self-hosted, windows, nhl-release]
     permissions:
       contents: write
       actions: read  # gh run view, to see the x64 release job fail
     timeout-minutes: 240
     steps:
+      # Its own checkout directory: the x64 job's checkout at the workspace root has
+      # generated\ and third_party\ linked to the x64 development tree.
       - uses: actions/checkout@v4
         with:
+          path: arm64
           clean: false  # keep the build directories: later builds are incremental
       - name: Version
         id: v
@@ -151,19 +155,24 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "version=$v`n")  # UTF-8, no BOM
       - name: Build and test the ARM64 launcher
         shell: powershell
+        working-directory: arm64
         run: |
           $env:Path = "$HOME\.cargo\bin;C:\Program Files\LLVM\bin;$env:Path"
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
           $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
+          rustup target add aarch64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw "adding the aarch64-pc-windows-msvc Rust target failed" }
           Push-Location launcher
           try {
-            cargo build --release --locked --workspace
+            # Cross-compile the ARM64 programs; the tests run on the host (x64).
+            cargo build --release --locked --workspace --target aarch64-pc-windows-msvc
             if ($LASTEXITCODE) { throw "ARM64 launcher build failed" }
             cargo test --release --locked --workspace -q --exclude rinkside-setup
             if ($LASTEXITCODE) { throw "ARM64 launcher tests failed" }
           } finally { Pop-Location }
       - name: Rehearse the ARM64 update channel offline
         shell: powershell
+        working-directory: arm64
         run: |
           $env:Path = "$HOME\.cargo\bin;C:\Program Files\LLVM\bin;$env:Path"
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
@@ -172,11 +181,13 @@ jobs:
           if ($LASTEXITCODE) { throw "ARM64 update rehearsal failed" }
       - name: Build, package and publish the ARM64 release
         shell: powershell
+        working-directory: arm64
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: powershell -ExecutionPolicy Bypass -File tools\release\release_arm64.ps1 -Version $env:VERSION
       - name: Attach to the GitHub release
         shell: powershell
+        working-directory: arm64
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.v.outputs.version }}
