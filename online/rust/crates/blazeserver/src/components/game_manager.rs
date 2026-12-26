@@ -158,7 +158,7 @@ async fn make(srv: &Arc<Server>, host: &Arc<Player>, r: CreateGameRequest, topol
         let mut gm = srv.gm.lock().unwrap();
         leave_current_game(srv, &mut gm, host);
     }
-    let id = games::create_linked(srv, host, r, topology, false).await.ok_or(code(ERR_SYSTEM))?;
+    let id = games::create_linked(srv, host, r, topology, Vec::new()).await.ok_or(code(ERR_SYSTEM))?;
     games::join(srv, id, host, reason, None).await.map_err(code)?;
     Ok(id)
 }

@@ -290,6 +290,10 @@ opened for a friend, cannot take a searcher's team, and the searcher gets "An er
 Ultimate Team info to your opponent" (production, 2026-12-14 to 24: 37 of 37 failed, one idle host turning away every HUT
 search). Two HUT searches are paired with each other; a friend still gets in with `joinGame`. Test: the Blaze harness's
 "HUT searches".
+A game holds the seats of the players a search is bringing in (`Game.expected`) until they are in or given up: a
+third search used to be put into a pair's game before its second player was (seen when the 5 s matching tick fell
+between the two joins), who then got GAME_FULL.
+
 A search whose game cannot be made or joined (`SendToMatchMakingGame`, `JoinOpenGame` throwing) is told
 `SESSION_TERMINATED` (`SearchFailed`) unless its player got into the game; a rule named twice, unnamed or without a
 value is skipped when the game's attributes are built (`ToStringDictionary`).
