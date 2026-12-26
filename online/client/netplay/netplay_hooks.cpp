@@ -125,7 +125,7 @@ u32 NhlXamInputGetCapabilities(u32 user_index, u32 flags,
       return X_ERROR_SUCCESS;
     }
     const u32 result = SystemGetCapabilities(user_index, flags, caps);
-    // Keyboard and mouse in the menus (shared/input/menu_kbm.h): with no controller 1, the keyboard is one.
+    // The keyboard fills only an empty controller 1 slot, in menus and in matches.
     const bool gamepad = !(flags & 0xFF) || (flags & kXInputFlagGamepad);
     if (result != X_ERROR_SUCCESS && caps && gamepad && nhl::menu_kbm::StandsIn(any ? 0 : (user_index & 0xFF))) {
       FullGamepad(caps);

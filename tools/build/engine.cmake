@@ -55,6 +55,10 @@ list(APPEND RINKSIDE_CORE_SOURCES
 list(APPEND RINKSIDE_GAME_SOURCES
     offline/franchise/bagm32.cpp
     offline/franchise/fantasy_draft_check.cpp
+    # Be a GM Live Start: the real season so far (documentation/game/bagm-32-teams.md).
+    offline/franchise/live_data.cpp
+    offline/franchise/live_league.cpp
+    offline/franchise/live_start.cpp
 
     offline/pwhl/jailbreak.cpp
     offline/pwhl/pwhl.cpp

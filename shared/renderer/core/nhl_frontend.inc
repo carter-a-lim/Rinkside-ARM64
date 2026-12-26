@@ -172,7 +172,7 @@ struct PointerAction {
   uint64_t session = 0;
 };
 thread_local PointerAction pointer;
-// The tile the mouse rests on while it is the input (FeedMenuKeys, last frame; -1 none). The strip
+// The tile the mouse rests on while it is the input (FeedKeys, last frame; -1 none). The strip
 // draws it as selected at once: the game's own selection steps there one item at a time behind it.
 inline int g_mouse_tile = -1;
 // The mouse is the input (moved or wheeled since the last key or controller press). Then the strip

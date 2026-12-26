@@ -1,7 +1,7 @@
 # Guest function index (sub_XXXXXXXX)
 
 Catalog of every guest (Xbox 360 PowerPC) function address that the host-side C++ in `offline/`, `online/client/` and `shared/`, `shared/renderer/` and `shared/gpu/` names, hooks or calls. Generated code (`generated/`, `*.gen.cpp`) is excluded: it is the recompiled game itself (see [build-and-sdk](../build-and-sdk.md)).
-**The table lists 768 unique function addresses.** An asterisk marks addresses that appear only as a macro argument.
+**The table lists 772 unique function addresses.** An asterisk marks addresses that appear only as a macro argument.
 Companion files: [function-index-subsystems.md](function-index-subsystems.md) (same addresses grouped by subsystem) and [function-index-globals.md](function-index-globals.md) (guest data and other 0x8xxxxxxx addresses). Hook mechanics: [hooking-guide.md](hooking-guide.md). Game-side behaviour: [../game/simulation-and-netplay.md](../game/simulation-and-netplay.md), [../online/spectating.md](../online/spectating.md), [../online/gm-connected.md](../online/gm-connected.md).
 
 ## How to read the table
@@ -159,8 +159,8 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `827005B8` | ...ed: the pop, the exchange-to-0 sub_82700A10 (it removes nodes), and the other sections of this allocator (sub_827005B8, sub_826FE778, sub_826FDBC8), which would need their whole bodies copied.... | named in comments only | freelist_lock.cpp | all guest threads (sim included) |
 | `82700908` | ...ffects are the same, so only thread timing changes: sub_827009A8 free-list push (head, node, next offset) sub_82700908 refcount +1/-1 at obj+4; at zero, tail-calls sub_826FE778 sub_82700C20 pop wrapper: pop ... | hooked | freelist_lock.cpp | all guest threads (sim included) |
 | `827009A8` | Every other section stores a value computed from registers and the loaded value, so a lone value CAS is exact for it; the free-list push sub_827009A8 also stores node->next, but into the node it owns. | hooked | freelist_lock.cpp | all guest threads (sim included) |
-| `827009C8` | A scan of all 802 lwarx/ldarx sections in the generated code (all of them under mtmsrd r13) found exactly one that loads memory inside the section: the free-list pop sub_827009C8 (it reads head->next). | called / referenced in code | freelist_lock.cpp | all guest threads (sim included) |
-| `82700A10` | ...ub_826FE700 push onto a 64-bit tagged list head (tag:hi, node:lo) Left locked: the pop, the exchange-to-0 sub_82700A10 (it removes nodes), and the other sections of this allocator (sub_827005B8, sub_826FE778, ... | named in comments only | freelist_lock.cpp | all guest threads (sim included) |
+| `827009C8` | Free-list pop. Mac locks the head before reading the next link. | hooked on Mac | freelist_lock.cpp | all guest threads (sim included) |
+| `82700A10` | Exchange the free-list head with zero. Mac shares the push and pop lock. | hooked on Mac | freelist_lock.cpp | all guest threads (sim included) |
 | `82700AE0` | (unknown; no comment in code) | called / referenced in code | freelist_lock.cpp | all guest threads (sim included) |
 | `82700C20` | ...ist push (head, node, next offset) sub_82700908 refcount +1/-1 at obj+4; at zero, tail-calls sub_826FE778 sub_82700C20 pop wrapper: pop (still locked) or refill, then count +1 at pool+288 sub_826FDB20 count +1 ... | hooked | freelist_lock.cpp | all guest threads (sim included) |
 | `82705510` | NHL Legacy reads heap fields it never wrote (sub_82705510 record walk); it relies on allocations being zero-filled like Xenia/Windows provide. | named in comments only | nhllegacy_app.h | all guest threads (sim included) |
@@ -290,6 +290,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `82A15228` | The game sets the roster up once at boot (the call returning to 0x829CD73C) and after every roster load (sub_82A150B8, sub_82A15228, ...); the boot one leaves the built-in roster before the player can change it. | named in comments only | online/client/match/roster_sync.cpp | net + session setup (UI thread and net pump |
 | `82A17038` | advance step 82A17038 | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82A171A8` | made by sub_82A171A8 | named in comments only | shared/rosters/guest_roster.cpp | net + session setup (UI thread and net pump |
+| `82A1AC98` | Copies a 16-byte pick from the league reply. | named in comments only | online/client/gm-connected/gmc_fixes.cpp | league UI/service |
 | `82A1E910` | Its NHL competition is written in code (sub_82A1E910), so the mode has to be set before it is made. | named in comments only | online/gmc32.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82A22028` | sub_82A22028(r3 = league, r4 = state type, r5 = value, r6, r7 = tier): set a league state (a GM Connected league sends it to the server, an offline one keeps it). | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82A243E8` | sub_82A243E8(r3 = path, ..., r5 = reply handler, ...): one blocking league request. | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
@@ -326,6 +327,8 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `82AFD518` | cleanup 82AFD518 | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82AFFF70` | sub_82AFFF70(r3 = list loader, r4 = organisation, r5 = first, r6 = count): one page of team/<org>/players. | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82B08600` | Its caller (sub_82B08600) tries three times, then shows error 2. | named in comments only | online/gmc_fixes.cpp | league UI/service (offline sim of league games, not the live match) |
+| `82B0DBA8` | Constructs the roster loader for draft prospects. | called / referenced in code | online/client/gm-connected/gmc_fixes.cpp | league UI/service |
+| `82B0DC20` | Releases the prospect roster loader. | called / referenced in code | online/client/gm-connected/gmc_fixes.cpp | league UI/service |
 | `82B0DEF0` | Clears a 556-byte player (CreatedPlayer +12). | called / referenced in code | online/client/spectating/midjoin_pro.cpp | sim |
 | `82B1A0D0` | Reads the roster's links (player id per link) into *0x83BDC05C, their count into *0x83BDC060. | named in comments only | online/bagm32.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82B1D698` | A roster link -> its player id (the links table read by sub_82B1A0D0, or the database). | named in comments only | online/bagm32.cpp | league UI/service (offline sim of league games, not the live match) |
@@ -335,6 +338,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `82B28FB0` | ...end opens another mode, and when an offline league is set up (its NHL and farm lists are written in code, sub_82B28FB0 / sub_82B3DFC8, which GM Connected never runs).... | named in comments only | online/gmc32.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82B2C268` | One GM Connected players page into the loader (r3 = loader, r4 = reply, r5 = &count, r6 = &organisation); sets the organisation only from a player of the page. | hooked (empty page: the asked organisation) | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82B2E6E8` | sub_82B2E6E8: the player list loader's reply handler (r3 = loader + 4). | hooked | online/gmc_trace.cpp | league UI/service (offline sim of league games, not the live match) |
+| `82B347B0` | Loads an organization in pages, including unowned players for team -1. | called / referenced in code | online/client/gm-connected/gmc_fixes.cpp | league UI/service |
 | `82B36C30` | A player's league record made from a roster link (r4 = 0) or player id (sub_82B34898). | named in comments only | online/bagm32.cpp | league UI/service (offline sim of league games, not the live match) |
 | `82B3A230` | New league set-up after a fantasy draft: copies each team's drafted skaters (block +0, room 45) and goalies (+4, room 12) into the team. | hooked (rig block check) | online/fantasy_draft_check.cpp | front end / league |
 | `82B3DFC8` | ...er mode, and when an offline league is set up (its NHL and farm lists are written in code, sub_82B28FB0 / sub_82B3DFC8, which GM Connected never runs).... | named in comments only | online/gmc32.cpp | league UI/service (offline sim of league games, not the live match) |

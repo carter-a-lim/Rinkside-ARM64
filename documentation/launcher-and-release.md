@@ -520,14 +520,87 @@ Behaviours by feature:
   `node tools/e2e/launcher_graphics_test.mjs <rinkside.exe> <run dir>` (also checks the
   Rosters box has no art switch or "In use" line; runs beside an open RinkSide via its own
   `WEBVIEW2_USER_DATA_FOLDER`). Voice: `voice`, `voice_input_device`.
+  Settings > Controller > Keyboard controls (`menu_kbm`, on by default) enables [keyboard play](../README.md#keyboard-controls)
+  and menu mouse navigation at the next launch. Both use controller 1.
   Controller: `pad_ls_sens`/`pad_rs_sens` (x100), `pad_ls_antidz`/`pad_rs_antidz`,
   `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
-  `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h). Settings > Controller >
-  Advanced controller settings (Open expands the panel in place) saves each change at once
-  through `set_controller {values: {key: value, ...}}` (a preset is one save; out-of-range
-  values are skipped) and answers with the refreshed view. The view carries `pad_values`
-  (every integer key, defaults when unset), `pad_remap`, `pad_mute_p2`. Sliders save on
-  release. E2E: `node tools/e2e/launcher_controller_test.mjs <rinkside.exe> <run dir>`
+  `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h), and `pad_layout`
+  (`auto`/`xbox`/`switch`/`playstation`/`custom`; empty = default). Settings > Controller >
+  Controller layout picks it; the row's pad picture shows the selected layout's controller art
+  (Auto: the connected pad's layout, PlayStation art on a Sony pad, Switch art on a Switch
+  pad (Nintendo 057E or PowerA 20D6:A711) and Xbox art otherwise — any other gamepad, a
+  virtual Xbox pad such as XOutput's included, wins over a Switch pad — `pad_sony`/`pad_switch`
+  in the view; Xbox One art with A bottom / B right / X left / Y top; Switch
+  Joy-Con art with A right / B bottom / X top / Y left; DualShock 4 art with ✕ ○ □ △;
+  Custom the Xbox One art with the manual remap's output drawn in each face button); the
+  row's subtext says "Changes the in-game button prompts." The art is the CC0 OpenGameArt "8th Gen Console Vector
+  Gamepad Collection" by TheHoodieGuy02 (`launcher/app/ui/assets/pad-*.svg`, inlined into
+  `launcher/app/ui/pad-art.js` because the window's CSP allows scripts from `self` but not
+  `fetch`; credit in `tools/release/THIRD-PARTY-NOTICES.txt`). On the Xbox and Switch art the
+  triggers are their own shapes extending out the top behind the bumpers (LT/RT on Xbox,
+  ZL/ZR on Switch, behind the Joy-Con body), so the two pairs are distinct without labels;
+  on the DualShock 4 art the shoulder's front face is L1/R1 and the top surface behind it is
+  L2/R2. Clicking
+  a button on the picture presses it (face buttons, D-pad arms, sticks, bumpers, triggers,
+  and the small buttons the art has: View/Menu on Xbox,
+  Minus/Plus/Capture/Home on Switch, Share/Options/PS on PlayStation) — the pressed button
+  turns white with a white glow and a dark border — and the
+  caption under the picture says what it does in the game for the selected layout (e.g.
+  Switch bottom button: `B → Back / Cancel`; right: `A → Select / Continue`; D-pad up:
+  `D-pad up → move / navigate`). While Settings > Controller is on screen the launcher also
+  polls the connected pad through the WebView's Gamepad API (`navigator.getGamepads()` each
+  animation frame) and lights the buttons pressed on the physical pad the same way, like a
+  controller tester; the caption follows the most recently pressed input and falls back to
+  the clicked button. Standard-mapped pads (Xbox, PlayStation, Switch Pro) use Chromium's
+  standard button order (Guide on button 16, Share/Capture on 17); pads Chromium reports with
+  a raw HID layout (`mapping` empty, e.g. PowerA's Switch pads, vendor `20d6` product `a711`)
+  use the generic HID order (buttons 0..3 = the Switch's Y, B, A, X = left, bottom, right,
+  top; 4=LB, 5=RB, 6=LT, 7=RT, 8=Back, 9=Start, 10=LS, 11=RS, 12=Guide/Home, 13=Share/Capture;
+  axes 0/1 = left stick, 2/5 = right stick, 9 = the D-pad hat) are read positionally too
+  (bottom 1 = the game's A, left 0 = X, right 2 = B, top 3 = Y); a raw HID pad wins over a
+  standard-mapped one (a virtual Xbox pad re-encoding it) when both report input. LT/RT
+  light the trigger shapes and read
+  `LT → trigger` (`ZL`/`ZR` on Switch, `L2`/`R2` on the DualShock 4 shoulder's top surface).
+  Guide/Home lights the Home
+  button on the Switch art and PS on the PlayStation art, and Share/Capture lights Capture
+  on Switch and Share on PlayStation (the DualShock 4 art's Share button is the game's Back
+  button, so the caption reads `Share → Back button` there); the Xbox One art has no Guide
+  or Share button, so those two only show the caption there. The D-pad lights the arm
+  that is pressed (both arms on a diagonal) and the caption names the direction (`D-pad
+  up-right → move / navigate`). Sticks light when deflected past 0.5: the cap turns white and
+  leans in the pushed direction with dark direction arrows, and the caption reads `Left
+  stick → up-right (0.72)` with the deflection; clicking a stick or pressing L3/R3 reads
+  `Left stick → move / skate`. **A Switch-style pad is position-linked, with the Switch's
+  own labels**: the SDK's SDL layer supplies physical bottom/right/left/top as the game's
+  A/B/X/Y actions, and the Switch icon set (`NHL_BUTTON_ICONS=switch`) shows the labels
+  printed on those buttons. Thus the physical bottom B advances and its prompt reads `B`.
+  Device family, VID and PID are not enough to infer a different raw order: driver and
+  virtual-controller paths can differ. Auto therefore never guesses a gameplay `pad_remap`
+  from the controller family; it only selects prompt art. A player may use Custom to make
+  an explicit mapping. The only automatic remap is a verified device profile: PowerA Core
+  (Plus) Wired (`20D6:A711`) on the direct SDL path reports physical B/A/Y/X as X/A/Y/B, so
+  its profile maps the raw A/B/X/Y inputs to `B,Y,A,X` (bottom B -> the game's A, right A ->
+  B, left Y -> X, top X -> Y). It is written at game start and on layout picks, and is not
+  applied when a virtual Xbox pad is present, because that path has already normalized
+  physical positions. A legacy launcher-generated blanket Switch swap (`B,A,Y,X`) is
+  removed only when it is identified as launcher-owned; the player's own remap is left alone.
+  Auto and Custom leave the icons
+  to the game's own Sony detection; Xbox, Switch and PlayStation force the game's icon set
+  through `NHL_BUTTON_ICONS` in the game's environment (`launch::game_env`): `xbox`,
+  `switch` (Switch, and Auto with a Switch pad: the Switch labels), `playstation`, or none
+  (Auto otherwise leaves the game's own detection).
+  Custom shows the button
+  mapping under the Controller layout row (the preset, Reset and the 16 remap rows; the
+  advanced panel stays closed); a manual remap with `pad_layout` unset shows as Custom. Each
+  remap row has a Map button: click it and press a button on the connected pad to set that
+  row's output to the pressed button's logical name (Escape or clicking elsewhere cancels).
+  `pad_remap` applies to player 1's controller only (pad 0, shared/input/pad_tuning.h).
+  Settings > Controller > Advanced controller settings (Open expands the panel in place) saves
+  each change at once through `set_controller {values: {key: value, ...}}` (a preset is one
+  save; out-of-range values are skipped) and answers with the refreshed view. The view carries
+  `pad_values` (every integer key, defaults when unset), `pad_remap`, `pad_layout`, `pad_sony`,
+  `pad_switch`, `pad_mute_p2`.
+  Sliders save on release. E2E: `node tools/e2e/launcher_controller_test.mjs <rinkside.exe> <run dir>`
   (WebView2 over DevTools, throwaway install, screenshots in both themes; also wheels a
   remap dropdown to its last option with real mouse input). Launcher dropdowns close when the
   page scrolls but not when their own list scrolls (app.js `Select`; `.menu` has

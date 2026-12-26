@@ -59,6 +59,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.thirty_two_teams", run: thirty_two,
                 covers: &["test_gmconnected.ThirtyTwoTeamTest.test_old_games_are_kept_out_of_32_team_leagues",
                           "test_gmconnected.ThirtyTwoTeamTest.test_leagues_of_30_teams_start_again_with_32"] },
+        Check { name: "gmc.draft_priority", run: draft_priority, covers: &[] },
         Check { name: "gmc.draft_32", run: draft_32, covers: &[] },
         Check { name: "gmc.entry_draft", run: entry_draft,
                 covers: &["test_gmconnected.EntryDraftTest.test_draft",
@@ -1799,6 +1800,54 @@ fn draft_32(c: &Ctx) -> R {
         eq!(&bio["proTeamID"], &d["owner"]);
         eq!(int(&bio["draftPosition"]), int(&d["pickOverAll"]) + 1);
     }
+    Ok(())
+}
+
+/// The game posts the projected board before the last preparation period. Rookie
+/// promotion happens on the way into that period, while picks are still editable.
+fn draft_priority(c: &Ctx) -> R {
+    let mut tpl = draft_template();
+    // Missing boards use the rookie evaluation. Do not reorder the separate scouting class.
+    tpl["rookies"] = json!([{"playerId": 900, "adjTradEval": 610}, {"playerId": 905, "adjTradEval": 25}]);
+    let g = Gm::start(c, &tpl)?;
+    let u = g.user("user_7")?;
+    let l = g.create(&u, "Priority", 1)?;
+    let date = |day| json!({"tickStartDay": day, "tickStartMonth": 5, "tickStartYear": 2016});
+    g.lg(&u, l, "update", Some(date(10)))?;
+    let board = json!({"draftList": [{"consoleKey": 900, "rank": 2, "teamId": 1}, {"consoleKey": 902, "rank": 1, "teamId": 1}]});
+    g.lg(&u, l, "draftlist/add", Some(board))?;
+    g.lg(&u, l, "tickprocessing/start", None)?;
+    g.lg(&u, l, "player/rookies/2015/promoterookies?endoftick=true", None)?;
+    g.lg(&u, l, "update", Some(date(22)))?;
+    g.lg(&u, l, "tickprocessing/end", None)?;
+    let check = || -> R {
+        eq!(g.lg(&u, l, "draftlist/list?teamId=0", None)?["draftList"][0]["consoleKey"], json!(900));
+        eq!(col(&g.lg(&u, l, "draftlist/list?teamId=1", None)?["draftList"], "consoleKey"), vec![902, 900]);
+        eq!(col(&g.lg(&u, l, "draftpick/list?year=116", None)?["draftPick"], "playerIndex"), vec![-1; 3]);
+        eq!(g.lg(&u, l, "player/draftable/116", None)?["players"], json!([905, 904, 903, 902, 901, 900]));
+        Ok(())
+    };
+    check()?;
+    for retry in [false, true] {
+        g.lg(&u, l, "tickprocessing/start", None)?;
+        check()?;
+        // The commissioner posts the actual selections, one per pick.
+        for (n, pid) in [905, 902, 904].into_iter().enumerate() {
+            g.lg(&u, l, &format!("player/{pid}/update"), Some(json!({"bio": {"playerId": pid, "draftTeam": n,
+                "proTeamID": n, "draftYear": 116, "isDraftable": 0}})))?;
+            g.lg(&u, l, "team/-1/draftpick/update", Some(json!({"draftPick": [{"year": 116, "round": 1,
+                "origTeamId": n, "playerIndex": pid, "owner": n, "pickOverAll": n}]})))?;
+        }
+        g.lg(&u, l, "update", Some(date(23)))?;
+        if !retry {
+            g.lg(&u, l, "tickprocessing/restore", None)?;
+            check()?;
+        }
+    }
+    g.lg(&u, l, "tickprocessing/end", None)?;
+    eq!(col(&g.lg(&u, l, "draftpick/list?year=116", None)?["draftPick"], "playerIndex"), vec![905, 902, 904]);
+    eq!(g.lg(&u, l, "player/draftable/116", None)?["players"], json!([903, 901, 900]));
+    ensure!(g.docs(l, "draftList")?.is_empty());
     Ok(())
 }
 
