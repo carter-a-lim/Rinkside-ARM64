@@ -813,6 +813,10 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   the month's start, read as the game does (by place in the tree) and as the website does, then the leaders' tags. Last, 585 players and 14,000
   made-up reports (production's size): the first count of every board must answer in 5 s (`boards-full.json`, to compare two
   builds; `postgres-slow.log`). PostgreSQL built without LLVM has no JIT, so a JIT slowdown shows only on one that has it.
+- `dbpool` (under 30 s, needs PostgreSQL; `dbpool.rs`): 48 clients ask at once, go quiet, ask again as connections close, and
+  after PostgreSQL dropped every connection. The HUT checks with `RINKSIDE_TEST_DB_IDLE_MS=50`, and the match harness' `gmc`
+  checks with `RINKSIDE_TEST_LEAGUE_IDLE_MS=5`, run with connections and parsed leagues dropped all the time.
+- `bench` runs on Linux too (2026-12-26): `--blaze` a script with `exec taskset -c 0,2 <server>` holds the server to two cores.
 - `eashlstats [--blaze2 B] [--data dump.sql]` (about 25 s with two builds, needs PostgreSQL; `statsquery.rs`): every EASHL stat group
   at every position, every player's career and lobby card, and the player boards, over 60 players and 600 made-up games, then
   again with later columns and tables missing. Fails when a database connection holds over 8 MB afterwards. With `--blaze2`

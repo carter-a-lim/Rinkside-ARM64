@@ -204,10 +204,10 @@ fn one(exe: &Path, dir: &Path, fake: &FakeMatch, pg: Option<&Pg>, n: usize, o: &
     }
     let with_db = pg.is_some();
     #[cfg(windows)]
-    let sampler = {
-        use std::os::windows::io::AsRawHandle;
-        Sampler::start(blaze.child.as_raw_handle() as usize, Duration::from_millis(100))
-    };
+    let process = std::os::windows::io::AsRawHandle::as_raw_handle(&blaze.child) as usize;
+    #[cfg(not(windows))]
+    let process = blaze.child.id() as usize;
+    let sampler = Sampler::start(process, Duration::from_millis(100));
     let t0 = Instant::now();
     std::thread::sleep(o.settle);
     let idle_end = t0.elapsed();
@@ -347,7 +347,6 @@ fn one(exe: &Path, dir: &Path, fake: &FakeMatch, pg: Option<&Pg>, n: usize, o: &
     for t in threads {
         let _ = t.join();
     }
-    #[cfg(windows)]
     let samples = sampler.stop();
     let presence_posts = fake.calls("/api/server/presence").len() - presence_before;
     let startup = blaze.startup;
@@ -416,7 +415,10 @@ pub fn run(exe: &Path, out: &Path, o: &Options) -> Json {
     let pg = if o.db {
         match Pg::start("bench") {
             Ok(p) => Some(p),
-            Err(e) => return json!({"failed": e}),
+            Err(e) => {
+                println!("bench: PostgreSQL did not start: {e}");
+                return json!({"failed": e});
+            }
         }
     } else {
         None
