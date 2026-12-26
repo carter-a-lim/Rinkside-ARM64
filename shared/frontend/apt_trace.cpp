@@ -1,11 +1,10 @@
 // Dispatch guest menu events even when optional trace logging is off.
 #include "online/client/network/online.h"
 #include "generated/default/nhllegacy_init.h"
+#include "offline/franchise/live_start.h"
 #include "online/client/profile/level_card.h"
 #include "online/client/spectating/midjoin.h"
-#ifndef __APPLE__
 #include "shared/input/menu_kbm.h"
-#endif
 #include <cstdlib>
 #include <cstring>
 #include <rex/hook.h>
@@ -25,12 +24,13 @@ REX_HOOK_RAW(sub_833FBEA0) {
   // Every build hands the lines to online/client/lobby/lobby_positions.cpp (the players' picks).
   if (ctx.r3.u32 == 0x8232FA64 && ctx.r4.u32) {
     const char* t = reinterpret_cast<const char*>(base + ctx.r4.u32 + REX_PHYS_HOST_OFFSET(ctx.r4.u32));
+#if defined(__APPLE__) || defined(NHL_HAVE_VULKAN_BACKEND)
+    nhl::live::Screen(ctx, base, std::string_view(t, strnlen(t, 400)));
+#endif
     nhl::online::OnAptTrace(std::string_view(t, strnlen(t, 400)));
     nhl::midjoin::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the screen a joiner has up
     nhl::level_card::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the post-match level card
-#ifndef __APPLE__
-    nhl::menu_kbm::OnJerseyTrace(std::string_view(t, strnlen(t, 400)));  // jersey pictures
-#endif
+    nhl::menu_kbm::OnMenuTrace(std::string_view(t, strnlen(t, 400)));
   }
   if (on && ctx.r3.u32 == 0x8232FA64 && ctx.r4.u32) {
     const uint8_t* s = base + ctx.r4.u32 + REX_PHYS_HOST_OFFSET(ctx.r4.u32);

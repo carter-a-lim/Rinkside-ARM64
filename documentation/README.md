@@ -179,6 +179,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Matchmaking and game lifecycle | servers/blaze.md | `Components/Blaze/GameManager.cs`, `ServerGame.cs` |
 | Topology (PeerHosted/Relayed/Dedicated) | servers/blaze.md | `GameManager.TopologyFor`, `ZamboniConfig.ZamboniTopology` |
 | Game reports, forfeits, result forwarding | servers/blaze.md | `GameReportingComponent.cs`, `ResultForwarder.cs`, `ResultQueue.cs` |
+| Leaderboards by week, month and all time; the leaders' glowing names | servers/blaze.md ("By period"), servers/matchserver.md ("Leaders"), game/frontend-and-assets.md section 9 | `online/rust/crates/blazeserver/src/components/stats.rs`, `online/rust/crates/matchserver/src/leaders.rs`, `online/client/lobby/lobby_pictures.cpp` (`DrawLeader`) |
 | EASHL clubs | servers/blaze.md | `Clubs.cs`, `Components/Blaze/ClubsComponent.cs` |
 | Relay tick loop and combined inputs | servers/zamboni.md | `online/zamboni/ZamboniDedicated/Dedicated.cs` `Tick`, `BuildAndSendCombinedInputs` |
 | Relay lag / dropout kick rules | servers/zamboni.md | `Dedicated.CheckLaggingPlayers` |

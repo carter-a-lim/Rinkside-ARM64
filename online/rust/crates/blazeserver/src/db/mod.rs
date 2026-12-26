@@ -3,9 +3,9 @@
 //! during the switch. Off when the string is empty or the server cannot be reached, as in C#; a
 //! slot (`Slot` set) waits for it up to a minute and otherwise exits.
 //!
-//! A fixed set of connections, opened as first needed and reopened when one drops; queries take them in turn,
-//! and tokio-postgres pipelines the ones that share a connection. One connection was 3x slower than
-//! C#'s pool at 200 clients (one PostgreSQL backend runs its queries one after another).
+//! Connections open as queries need them and close when they no longer do (`Db::client`, `Db::close_idle`): one
+//! serves a quiet server, up to `CONNECTIONS` a busy one, and tokio-postgres pipelines the queries that share one.
+//! One connection was 3x slower than C#'s pool at 200 clients (one PostgreSQL backend runs its queries one after another).
 //! Every value goes as a text parameter of a statement prepared once per connection and is cast in the SQL
 //! (`$1::bigint`); no SQL text comes from a client: report column names pass the allow-list in
 //! `reports.rs` first. Arrays go the same way, as PostgreSQL's text form (`arr`, `$1::smallint[]`).
@@ -21,9 +21,8 @@ pub mod reports;
 pub mod settings;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
@@ -33,10 +32,15 @@ use crate::log::{log_error, log_warn};
 
 pub type Error = tokio_postgres::Error;
 
-/// Connections to PostgreSQL (Npgsql's pool allows 100 a process; PostgreSQL's default `max_connections` is 100).
+/// Shared connections to PostgreSQL, at most (Npgsql's pool allows 100 a process; PostgreSQL's default `max_connections` is 100).
 /// 16: with 8, at 200 HUT clients a squad save or a deck read waited behind other clubs' queries on its
 /// connection (getDeckInfo and the squad steps about a third slower).
 const CONNECTIONS: usize = 16;
+/// Another shared connection opens once every open one has this many queries waiting or running.
+const BUSY: usize = 2;
+/// A connection unused this long closes (`idle_after`). PostgreSQL keeps 16-20 MB of parsed and planned statements
+/// for each one until then: 17 taken in turn held 300 MB for 40 players (2026-12-26).
+const IDLE: Duration = Duration::from_secs(60);
 /// Connections lent out for transactions, at most at once (one more asker waits). 24: at 200 clients
 /// opening HUT packs, 16 left packs waiting for one most of their time; 32 made packs about 5 % faster
 /// than 24 but left too few for the shared ones. Two blue/green slots hold at most 2 x (16 + 24) = 80
@@ -56,11 +60,21 @@ struct Conn {
     stmts: Stmts,
 }
 
+/// An open shared connection. `conn` is held by each query using it as well: its count is how busy it is.
+struct Shared {
+    conn: Arc<Conn>,
+    used: Instant,
+}
+
 pub struct Db {
     cfg: tokio_postgres::Config,
-    clients: Vec<tokio::sync::Mutex<Option<Arc<Conn>>>>,
-    next: AtomicUsize,
-    idle: std::sync::Mutex<Vec<Conn>>,
+    /// the oldest first: queries prefer it, so the ones a rush opened fall idle
+    shared: std::sync::Mutex<Vec<Shared>>,
+    /// held while a shared connection opens: one at a time
+    opening: Arc<tokio::sync::Mutex<()>>,
+    me: Weak<Db>,
+    /// connections for transactions not lent now, and since when; the last one back goes out first
+    idle: std::sync::Mutex<Vec<(Conn, Instant)>>,
     lendable: tokio::sync::Semaphore,
     /// Report inserts one at a time (C# `ReportInsertLock`): a game's reports race otherwise.
     pub report_lock: tokio::sync::Mutex<()>,
@@ -247,6 +261,11 @@ pub fn parse(conn: &str) -> Result<tokio_postgres::Config, String> {
     Ok(c)
 }
 
+/// `IDLE`, or the harness' shorter time.
+fn idle_after() -> Duration {
+    std::env::var("RINKSIDE_TEST_DB_IDLE_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(IDLE)
+}
+
 impl Db {
     /// The database, its tables made; None when it is off (C# `Database.isEnabled` false).
     pub async fn open(conn: &str, slot: bool) -> Option<Arc<Db>> {
@@ -261,10 +280,11 @@ impl Db {
                 return None;
             }
         };
-        let db = Arc::new(Db {
+        let db = Arc::new_cyclic(|me| Db {
             cfg,
-            clients: (0..CONNECTIONS).map(|_| Default::default()).collect(),
-            next: AtomicUsize::new(0),
+            shared: Default::default(),
+            opening: Default::default(),
+            me: me.clone(),
             idle: Default::default(),
             lendable: tokio::sync::Semaphore::new(CHECKOUTS),
             report_lock: Default::default(),
@@ -296,6 +316,14 @@ impl Db {
                 return None;
             }
         }
+        let (weak, idle) = (Arc::downgrade(&db), idle_after());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(idle / 6).await;
+                let Some(db) = weak.upgrade() else { return };
+                db.close_idle(idle);
+            }
+        });
         Some(db)
     }
 
@@ -306,24 +334,68 @@ impl Db {
                 log_warn!("Database", "connection lost: {e}");
             }
         });
+        // PostgreSQL's JIT compiles a statement by its estimated cost: it spent 3 s of a player board's 3.5 s on that
+        // (2026-12-25), on each connection anew. No statement here runs long enough to earn it back.
+        // PostgreSQL before 11 has no such setting.
+        if let Err(e) = client.batch_execute("SET jit = off").await {
+            log_warn!("Database", "jit stays on: {}", describe(&e));
+        }
         Ok(Conn { client, stmts: Default::default() })
     }
 
+    /// The first open shared connection that is not busy, else the least busy one; and whether another should open.
+    fn pick(&self) -> Option<(Arc<Conn>, bool)> {
+        let mut open = self.shared.lock().unwrap();
+        open.retain(|s| !s.conn.client.is_closed());
+        let load = |s: &Shared| Arc::strong_count(&s.conn) - 1;
+        let i = open.iter().position(|s| load(s) == 0).or_else(|| (0..open.len()).min_by_key(|&i| load(&open[i])))?;
+        let grow = load(&open[i]) >= BUSY && open.len() < CONNECTIONS;
+        open[i].used = Instant::now();
+        Some((open[i].conn.clone(), grow))
+    }
+
+    /// A shared connection for one query. A rush opens more in the background; only a query that finds none open
+    /// waits for one.
     async fn client(&self) -> Result<Arc<Conn>, Error> {
-        let mut c = self.clients[self.next.fetch_add(1, Ordering::Relaxed) % CONNECTIONS].lock().await;
-        if let Some(c) = c.as_ref().filter(|c| !c.client.is_closed()) {
-            return Ok(c.clone());
+        if let Some((conn, grow)) = self.pick() {
+            if let (true, Ok(turn), Some(db)) = (grow, self.opening.clone().try_lock_owned(), self.me.upgrade()) {
+                tokio::spawn(async move {
+                    let _turn = turn;
+                    if let Err(e) = db.open_shared().await {
+                        log_warn!("Database", "another connection did not open: {}", describe(&e));
+                    }
+                });
+            }
+            return Ok(conn);
         }
+        let _turn = self.opening.lock().await;
+        match self.pick() {
+            Some((conn, _)) => Ok(conn),
+            None => self.open_shared().await,
+        }
+    }
+
+    /// Opens a shared connection; the caller holds `opening`.
+    async fn open_shared(&self) -> Result<Arc<Conn>, Error> {
         let conn = Arc::new(self.connect().await?);
-        *c = Some(conn.clone());
+        self.shared.lock().unwrap().push(Shared { conn: conn.clone(), used: Instant::now() });
         Ok(conn)
+    }
+
+    /// Closes the connections unused for `idle`, but one. A query still running keeps its connection until it ends.
+    fn close_idle(&self, idle: Duration) {
+        let mut open = self.shared.lock().unwrap();
+        let mut first = true;
+        open.retain(|s| std::mem::take(&mut first) || Arc::strong_count(&s.conn) > 1 || s.used.elapsed() < idle);
+        drop(open);
+        self.idle.lock().unwrap().retain(|(_, since)| since.elapsed() < idle);
     }
 
     /// A connection of its own until dropped, for a transaction (`c.transaction().await`); a
     /// transaction not committed rolls back when it is dropped, as Npgsql's does.
     pub async fn checkout(&self) -> Result<Checkout<'_>, Error> {
         let permit = self.lendable.acquire().await.expect("never closed");
-        let idle = self.idle.lock().unwrap().pop().filter(|c| !c.client.is_closed());
+        let idle = self.idle.lock().unwrap().pop().map(|(c, _)| c).filter(|c| !c.client.is_closed());
         let conn = match idle {
             Some(c) => c,
             None => self.connect().await?,
@@ -422,7 +494,7 @@ impl std::ops::DerefMut for Checkout<'_> {
 impl Drop for Checkout<'_> {
     fn drop(&mut self) {
         if let Some(c) = self.conn.take().filter(|c| !c.client.is_closed()) {
-            self.db.idle.lock().unwrap().push(c);
+            self.db.idle.lock().unwrap().push((c, Instant::now()));
         }
     }
 }

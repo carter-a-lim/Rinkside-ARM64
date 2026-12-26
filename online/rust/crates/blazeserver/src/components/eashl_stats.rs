@@ -422,7 +422,7 @@ async fn count(srv: &Server, user: i64, pos: i64, g: &Group) -> Result<Vec<i64>,
     // Forfeits (forfeit_vote.rs): the table is made at the first one.
     let forfeits = !db.columns("forfeit_players").await.map_err(d)?.is_empty();
     let since = level_since(&srv.cfg.eashl_level_since);
-    let sql = count_sql(&columns, &db_games_columns(db, g).await.map_err(d)?, g, forfeits, &since);
+    let sql = count_sql(&columns, &db_games_columns(db, g).await.map_err(d)?, g, forfeits, &since, None);
     let rows = db.rows(&sql, &[&user.to_string(), &pos.to_string()]).await.map_err(d)?;
     if let Some(r) = rows.first() {
         for (i, s) in g.stats.iter().enumerate() {
@@ -456,9 +456,31 @@ pub struct BoardPlayer {
     pub xp: i64,
 }
 
-/// Everyone's line for the Player Stats boards, by the same query as one player's (count_sql), so
-/// a board and a career never disagree. The callers keep it a while (stats.rs board_players).
-pub async fn board_players(srv: &Server, goalies: bool) -> Result<Vec<BoardPlayer>, String> {
+/// The time a leaderboard counts: calendar weeks (from Monday) and months, in UTC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Period {
+    All,
+    Month,
+    Week,
+}
+
+impl Period {
+    pub const ALL: [Period; 3] = [Period::All, Period::Month, Period::Week];
+
+    /// The start as SQL (created_at is UTC without a zone); None: everything counts.
+    fn since(self) -> Option<&'static str> {
+        match self {
+            Period::All => None,
+            Period::Month => Some("date_trunc('month', timezone('utc', now()))"),
+            Period::Week => Some("date_trunc('week', timezone('utc', now()))"),
+        }
+    }
+}
+
+/// Everyone's line for the Player Stats boards in `period`, by the same query as one player's
+/// (count_sql), so a board and a career never disagree. XP is always the total. The callers keep
+/// it a while (stats.rs board_players).
+pub async fn board_players(srv: &Server, goalies: bool, period: Period) -> Result<Vec<BoardPlayer>, String> {
     use Kind::*;
     let Some(db) = &srv.db else { return Ok(vec![]) };
     let d = |e: crate::db::Error| crate::db::describe(&e);
@@ -480,12 +502,19 @@ pub async fn board_players(srv: &Server, goalies: bool) -> Result<Vec<BoardPlaye
     let forfeits = !db.columns("forfeit_players").await.map_err(d)?.is_empty();
     let games = db.columns("games").await.map_err(d)?;
     let since = level_since(&srv.cfg.eashl_level_since);
-    let of = |g: &Group, pos: i64| count_sql(&columns, &games, g, forfeits, &since).replace("$1::numeric", "u.user_id").replace("$2::int", &pos.to_string());
-    let (one, xp) = (of(&g, pos), of(&xp, ALL_POSITIONS));
+    let of = |g: &Group, pos: i64, from: Option<&str>| count_sql(&columns, &games, g, forfeits, &since, from).replace("$1::numeric", "u.user_id").replace("$2::int", &pos.to_string());
+    let (one, xp) = (of(&g, pos, period.since()), of(&xp, ALL_POSITIONS, None));
+    let at = at_position(pos);
+    // A period's players: also those whose only games in it were walkovers.
+    let who = match period.since() {
+        None => format!("SELECT DISTINCT user_id FROM reports_otp WHERE {at} AND game_id IN (SELECT game_id FROM eashl_games)"),
+        Some(from) => format!("SELECT user_id FROM reports_otp WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games) \
+            UNION SELECT user_id FROM eashl_walkovers WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games)"),
+    };
     let sql = format!("SELECT CAST(u.user_id AS BIGINT), COALESCE(k.name, m.name, u.user_id::text), COALESCE(c.name, ''), x.*, l.xp \
-        FROM (SELECT DISTINCT user_id FROM reports_otp WHERE {} AND game_id IN (SELECT game_id FROM eashl_games)) u \
+        FROM ({who}) u \
         LEFT JOIN known_users k ON k.blaze_id = u.user_id LEFT JOIN club_members m ON m.user_id = u.user_id LEFT JOIN clubs c ON c.club_id = m.club_id \
-        CROSS JOIN LATERAL ({one}) AS x({}) CROSS JOIN LATERAL ({xp}) AS l(xp)", at_position(pos), (0..16).map(|i| format!("s{i}")).collect::<Vec<_>>().join(", "));
+        CROSS JOIN LATERAL ({one}) AS x({}) CROSS JOIN LATERAL ({xp}) AS l(xp)", (0..16).map(|i| format!("s{i}")).collect::<Vec<_>>().join(", "));
     Ok(db.rows(&sql, &[]).await.map_err(d)?.iter().map(|r| {
         let v = |i: usize| r.get::<_, i64>(3 + i);
         let goalie = |i: usize| if goalies { v(i) } else { 0 };
@@ -504,8 +533,9 @@ async fn db_games_columns(db: &Db, g: &Group) -> Result<HashSet<String>, crate::
 /// The one query of a group's stats for one player ($1) at one position ($2). `mine` is the player's
 /// games that count, at every position, with the columns the group reads; every stat is counted from
 /// it. Never repeat its conditions in a stat: with 40 stats that took about 1.3 MB for each text
-/// on each connection, and PostgreSQL ran out of memory (2026-12-23).
-fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forfeits: bool, since: &str) -> String {
+/// on each connection, and PostgreSQL ran out of memory (2026-12-23). `since`: when XP began;
+/// `from` (Period::since): only games from then on count.
+fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forfeits: bool, since: &str, from: Option<&str>) -> String {
     let col = |c: &str| if columns.contains(c) { c.to_string() } else { "0".into() };
     // A forfeited game (forfeit_vote.rs) ended early, so its reports say nothing true about who won:
     // a player in forfeit_players won or lost by the vote, a skater's win in swin, a goalie's in gwin,
@@ -592,8 +622,9 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forf
     } else {
         String::new()
     };
+    let from = from.map(|f| format!(" AND created_at >= {f}")).unwrap_or_default();
     format!("WITH mine AS MATERIALIZED (SELECT game_id, created_at, post, {substitute} AS substitute{read} \
-        FROM reports_otp WHERE user_id = $1::numeric AND {played}), \
-        unreported AS (SELECT * FROM eashl_walkovers WHERE user_id = $1::numeric AND game_id NOT IN (SELECT game_id FROM mine)){latest} \
+        FROM reports_otp WHERE user_id = $1::numeric{from} AND {played}), \
+        unreported AS (SELECT * FROM eashl_walkovers WHERE user_id = $1::numeric{from} AND game_id NOT IN (SELECT game_id FROM mine)){latest} \
         SELECT {} FROM mine WHERE {AT_ASKED} LIMIT 1", select.join(", "))
 }

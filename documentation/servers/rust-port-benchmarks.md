@@ -291,6 +291,26 @@ about +-20 % from run to run:
 Every HUT step is now ahead of C# at both sizes, p99 included. Checks: Blaze `conformance --db` 399/399, `dbcompat`
 C# <-> Rust 80/80.
 
+## 10,000 players at once (2026-12-26)
+
+Ryzen 7950X3D, WSL (Ubuntu 22.04), servers and harness on separate cores, all over loopback, so without a network card's cost.
+
+Playing: `rinkside-relay-harness bench --hosted --pump-ms 8 --players 2 --matches n --seconds 8`.
+
+| 1v1 matches | Relay cores given | CPU used (cores) | Private memory | Tick p50 / p99 ms | Inputs late for their tick |
+|---|---|---|---|---|---|
+| 500 | 4 | 0.27 | 21 MB | 33.39 / 33.47 | 0.05 % |
+| 2,000 | 2 | 1.05 | 25 MB | | 0.07 % |
+| 5,000 | 4 | 3.37 | 59 MB | 33.37 / 62.2 | 0.42 % |
+| 5,000 | 6 | 3.22 | 68 MB | 33.39 / 38.6 | 0.14 % |
+
+5,000 matches are 643,000 packets a second. On four cores they are carried, but with too little room: some ticks come late.
+
+Signing in and starting 5,000 matches: `rinkside-blaze-harness bench --db --clients 10000 --dedicated`, Blaze and its relays on four
+cores. All 10,000 signed in (2,600 a second) and played on a relay, no error in two runs; join p99 1.8 s; Blaze 560 MB at its peak.
+Three things failed or slowed it before: a club's online count walked every player online, the provider's own port dropped
+connections, and a third search could take a pair's second seat (that one also with few players).
+
 ## Caveats
 
 - The harness's own client runs on the same PC. For the fastest workloads (public_reads, signed_in) the Rust match

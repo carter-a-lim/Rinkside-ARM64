@@ -26,7 +26,6 @@ pub struct Reply {
     /// Full Blaze error code (0 = success).
     pub error: u32,
     pub body: Struct,
-    #[cfg_attr(not(windows), allow(dead_code))] // read by bench, Windows only
     pub latency: Duration,
 }
 

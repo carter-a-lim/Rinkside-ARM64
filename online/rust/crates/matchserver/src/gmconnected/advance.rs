@@ -173,6 +173,7 @@ impl GmConnected {
                 if let Ok(day) = day(db, league)?.parse() {
                     super::injuries::heal(db, league, day)?;
                 }
+                routes::finish_draft(db, league)?;
                 clear(db, league)?;
                 for coll in ["newsItems", "leaguetransaction", "tweets"] {
                     let keys = db.log_keys(league, coll)?;

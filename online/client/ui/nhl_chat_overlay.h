@@ -1,7 +1,7 @@
 // In-game text chat box (online/client/social/chat.h), drawn with the SDK ImGui drawer.
 //
-// Enter (in the menus also T) opens a text box in the lower-left corner, Enter
-// sends, Esc cancels; the game ignores the controller while the box is open.
+// The configured open key (Enter by default) opens the text box in the lower-left corner.
+// Enter sends and Esc cancels. The game ignores the controller while the box is open.
 // Up (Down: back) cycles the letter before the cursor through its accents
 // (e, e acute, e grave, e circumflex, e umlaut); accented letters a keyboard
 // types itself work too (online/client/social/chat_filter.h lists what chat accepts).

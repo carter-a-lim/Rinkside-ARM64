@@ -23,6 +23,10 @@
 //                                game's clock: sim state, so a copy that joined mid-match blows the same
 //                                ones on the same tick (by record number they came a tick apart, run cx3).
 //
+//   The scripted pad's "stick chase" (shared/diagnostics/dev_pad.cpp): in live play it moves its left stick and
+//                                presses pass now and then as a clumsy player: towards the puck, a quarter
+//                                second late, half the time anywhere. For tools/e2e/hut_afk_coins.ps1.
+//
 // Everything happens on the sim thread at a fixed tick, so the copies of an online match, which must
 // all set the same NHL_TEST_EVENTS, stay in lockstep. Rigs only.
 //
@@ -31,6 +35,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 struct PPCContext;
 
@@ -44,6 +49,11 @@ void InATick(PPCContext& ctx, uint8_t* base);
 
 // After each A tick (sim thread).
 void AfterATick(PPCContext& ctx, uint8_t* base);
+
+// "stick" of the scripted pad: chase; anything else: off.
+void SetStick(const std::string& mode);
+// What it holds now; false: nothing (off, or play is stopped).
+bool Stick(int16_t* x, int16_t* y, bool* pass);
 
 // The goal handler ran (online/client/match/scorer_banner.cpp, sub_83408820).
 void OnGoalHandler();

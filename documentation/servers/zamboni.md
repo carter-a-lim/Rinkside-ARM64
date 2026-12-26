@@ -439,8 +439,9 @@ returns null otherwise); `NHL_DEDICATED_OBSERVER_MAX` caps observers (default 64
 - Observer's game as a connection: `Dedicated.ObserverPacket` / `ObserverReceive` treat an observer's address as
   a hidden DirtySDK peer (accept, roster, readiness, acks only; a flood, over 300 packets/s
   beyond its answers to ours, or 30 s of silence drops it). On loopback a player reservation does not take an observer's address.
-- Performance design: one shared log of pooled 64 KiB blocks (32 MiB in memory, older blocks spill to a temp
-  file), one fan-out thread, non-blocking sends, drop an observer 30 s behind (5 min for a joiner's first
+- Performance design: one shared log of pooled 64 KiB blocks (256 KiB in memory, older blocks spill to a temp
+  file, unlinked as it opens on Linux; 32 MiB before 2026-12-26, which a match never reached, so it grew by 0.1 MB a
+  minute or more to its end), one fan-out thread, non-blocking sends, drop an observer 30 s behind (5 min for a joiner's first
   catch-up). The fan-out is also woken to spill when nobody watches. A taken TCP port disables observers,
   never the match.
 - `ObserverStream.Hello` (static event) fires on a good hello so Blaze can pin an observer's sign-in to that
@@ -536,7 +537,7 @@ C# relay:
   when the relay is constructed rather than when its tick loop starts (C#'s `setup` line had t 0 for that reason),
   and `unix_ms` stays the wall clock at t 0.
 - The observer frame log copies at most 256 KB per observer per send instead of a gather send straight from the
-  blocks; the memory cap (32 MB) and spill file behave the same but are not exercised by the harness.
+  blocks; the memory cap is 256 KB (C# 32 MB); the harness joins late with most of the match in the file (`observer-late-join`).
 - A panic on the tick thread is caught and logged like C#'s tick exceptions (`ServerTick: N failed`); a panic on an
   observer connection thread ends only that connection.
 

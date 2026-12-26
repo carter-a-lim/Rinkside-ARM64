@@ -77,6 +77,9 @@ pub struct Config {
     pub proton_dir: String,
     /// The launcher's look: "light", "dark" or "system".
     pub theme: String,
+    /// The face-button remap the launcher last wrote for a Switch-style pad (Settings >
+    /// Controller, pad_remap in the game's ini); "" when pad_remap is the player's own.
+    pub pad_remap_auto: String,
     /// Settings this version doesn't know, written back unchanged.
     extra: Map<String, Value>,
 }
@@ -101,6 +104,7 @@ impl Default for Config {
             runner: "auto".into(),
             proton_dir: String::new(),
             theme: "light".into(),
+            pad_remap_auto: String::new(),
             extra: Map::new(),
         }
     }
@@ -142,6 +146,7 @@ impl Config {
         take_str("runner", &mut cfg.runner);
         take_str("proton_dir", &mut cfg.proton_dir);
         take_str("theme", &mut cfg.theme);
+        take_str("pad_remap_auto", &mut cfg.pad_remap_auto);
         take_str("roster_mod", &mut cfg.roster_mod);
         take_str("sx_path", &mut cfg.sx_path);
         if let Some(Value::Array(list)) = map.remove("mods") {
@@ -198,6 +203,7 @@ impl Config {
             "runner": self.runner,
             "proton_dir": self.proton_dir,
             "theme": self.theme,
+            "pad_remap_auto": self.pad_remap_auto,
         });
         if let Value::Object(f) = fields {
             map.extend(f);

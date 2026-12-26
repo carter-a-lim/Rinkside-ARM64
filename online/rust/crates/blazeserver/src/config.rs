@@ -253,12 +253,20 @@ pub struct LocalProvider {
     pub port_range_start: u16,
     pub port_range_end: u16,
     pub relay_command: String,
+    /// `RelayHosts`: relay processes that share the dedicated games; 0: one for each game. Not set: one for each
+    /// CPU on Linux (where many in one cost a quarter of the CPU), 0 elsewhere.
+    pub relay_hosts: Option<usize>,
     /// Where its port alerts go when Blaze's own telemetry is off.
     pub match_server_url: String,
     pub match_server_key: String,
 }
 
 impl LocalProvider {
+    pub fn relay_hosts(&self) -> usize {
+        let cpus = || std::thread::available_parallelism().map_or(1, |n| n.get());
+        self.relay_hosts.unwrap_or_else(|| if cfg!(target_os = "linux") { cpus() } else { 0 })
+    }
+
     pub fn from_yaml(text: &str) -> Result<(LocalProvider, Vec<String>), String> {
         let mut p = LocalProvider {
             matchmaking_servers: vec!["127.0.0.1".into()],
@@ -267,6 +275,7 @@ impl LocalProvider {
             port_range_start: 17600,
             port_range_end: 17700,
             relay_command: String::new(),
+            relay_hosts: None,
             match_server_url: String::new(),
             match_server_key: String::new(),
         };
@@ -282,6 +291,7 @@ impl LocalProvider {
                     "PortRangeStart" => p.port_range_start = num(&s()?)?,
                     "PortRangeEnd" => p.port_range_end = num(&s()?)?,
                     "RelayCommand" => p.relay_command = s()?,
+                    "RelayHosts" => p.relay_hosts = Some(num(&s()?)?),
                     "MatchServerUrl" => p.match_server_url = s()?,
                     "MatchServerKey" => p.match_server_key = s()?,
                     _ => unknown.push(k.clone()),

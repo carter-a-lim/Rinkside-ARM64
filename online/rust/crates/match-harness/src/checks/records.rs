@@ -30,6 +30,7 @@ pub fn checks() -> Vec<Check> {
                 covers: &[ms!("test_results_stats_and_leaderboard")] },
         Check { name: "records.eashl_clubs", run: eashl_clubs, covers: &[ms!("test_eashl_clubs")] },
         Check { name: "records.placement", run: placement, covers: &[ms!("test_placement")] },
+        Check { name: "records.leaderboard_periods", run: leaderboard_periods, covers: &[] },
         Check { name: "records.history_h2h_last_ranked", run: history_h2h,
                 covers: &[ms!("test_history_head_to_head_and_last_ranked")] },
         Check { name: "records.rebuilt_ranked_only", run: rebuilt_ranked_only, covers: &[ms!("test_records_rebuilt_ranked_only")] },
@@ -401,6 +402,63 @@ fn placement(c: &Ctx) -> R {
     let community = s.get("/api/players")?.1["players"].clone();
     let c3 = community.as_array().and_then(|a| a.iter().find(|p| p["username"] == json!("NewC")).cloned()).unwrap_or_default();
     eq!((c3["rank"].clone(), c3["placement"].clone()), (json!("Unranked"), json!({"played": 0, "required": 5})));
+    Ok(())
+}
+
+/// The ranked board of this week and month, and its leaders' tags, with no Blaze to ask for EASHL's
+/// (the Blaze half, end to end: rinkside-blaze-harness leaders).
+fn leaderboard_periods(c: &Ctx) -> R {
+    if c.imp.kind != crate::server::Kind::Rust {
+        return Ok(()); // the Rust server's only
+    }
+    let mut s = c.server()?;
+    for n in ["Lb_A", "Lb_B", "Lb_C", "Lb_D", "Lb_E"] {
+        s.register(n)?;
+    }
+    for (id, host, guest) in [("w0", "Lb_A", "Lb_B"), ("w1", "Lb_A", "Lb_B"), ("w2", "Lb_C", "Lb_B"), ("w3", "Lb_D", "Lb_B"), ("w4", "Lb_E", "Lb_B")] {
+        ranked(&s, id, host, guest, 3, 1)?;
+    }
+    result(&s, "cas", "Lb_E", "Lb_A", 9, 0, "versus")?;
+    // w0 a second before the week, w1 at its first second; w4 a second before the month.
+    let day = now_unix() as i64 / 86400;
+    let week = (day - (day + 3) % 7) * 86400;
+    let month: i64 = rusqlite::Connection::open(&s.db)?.query_row("SELECT strftime('%s', strftime('%Y-%m-01', 'now')) + 0", [], |r| r.get(0))?;
+    edit_db(&mut s, &format!("UPDATE matches SET resolved_at = {} WHERE id = 'w0'; UPDATE matches SET resolved_at = {week} WHERE id = 'w1'; \
+                              UPDATE matches SET resolved_at = {} WHERE id = 'w4';", week - 1, month.min(week) - 1))?;
+    let board = |p: &str| -> R<Value> {
+        let (st, b) = s.get(&format!("/api/leaderboard?period={p}"))?;
+        eq!(st, 200, "{p}: {b}");
+        Ok(b["players"].clone())
+    };
+    let w = board("week")?;
+    let games = |b: &Value| -> Vec<(String, i64)> {
+        let mut v: Vec<_> = strs(b, "username").into_iter().zip(field(b, "games").iter().map(|g| g.as_i64().unwrap_or(-1))).collect();
+        v.sort();
+        v
+    };
+    eq!(games(&w), [("Lb_A", 1), ("Lb_B", 3), ("Lb_C", 1), ("Lb_D", 1)].map(|(n, g)| (n.to_string(), g)).to_vec(), "ranked games since Monday 00:00 UTC");
+    ensure!(field(&w, "change").windows(2).all(|x| x[0].as_i64() >= x[1].as_i64()), "by the rating gained: {w}");
+    eq!(w[3]["username"], json!("Lb_B"));
+    let m = games(&board("month")?);
+    ensure!(!m.iter().any(|x| x.0 == "Lb_E"), "a game before the month: {m:?}");
+    eq!(m.iter().find(|x| x.0 == "Lb_A").map(|x| x.1), Some(1 + (week > month) as i64), "{m:?}");
+    eq!(board("all")?, s.get("/api/leaderboard")?.1["players"], "all is the board without a period");
+    for q in ["period=year", "period=week&mode=versus"] {
+        eq!(s.get(&format!("/api/leaderboard?{q}"))?.0, 400, "{q}");
+    }
+    // Without Blaze: the ranked boards' leaders still have their colours, at once.
+    let t = Instant::now();
+    let a = player(&s, "Lb_C")?;
+    ensure!(a["leader"].as_array().is_some_and(|l| !l.is_empty()) && a["tag"]["glow"].is_i64(), "{a}");
+    let b = player(&s, "Lb_B")?;
+    // The only one placed, so first of all time; a rating lost leads no week or month.
+    eq!(b["leader"], json!([{"place": 1, "period": "all", "board": "Ranked Versus"}]));
+    let online = s.get("/api/online")?.1;
+    eq!(online["leaders"]["Lb_C"], a["tag"], "the menus' colour is the ice's");
+    ensure!(online["leaders"].get("Lb_E").is_none() || month < week, "{online}");
+    ensure!(t.elapsed() < Duration::from_secs(3), "waited for a Blaze that isn't there: {:?}", t.elapsed());
+    eq!(s.get("/api/eashl/players?period=week")?.0, 503);
+    eq!(s.get("/api/eashl/players?period=nope")?.0, 400);
     Ok(())
 }
 

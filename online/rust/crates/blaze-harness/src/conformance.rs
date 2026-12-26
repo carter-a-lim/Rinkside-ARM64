@@ -90,6 +90,11 @@ fn game_id(n: &Struct) -> i128 {
 
 /// Two players matched by a Versus search with their own roster version (scenarios never meet).
 pub fn matched(core: SocketAddr, tag_: &str, xuid: u64) -> Result<(Client, Client, i128), String> {
+    matched_setup(core, tag_, xuid).map(|(a, b, setup)| (a, b, game_id(&setup)))
+}
+
+/// The same, with the game as its setup tells it.
+pub fn matched_setup(core: SocketAddr, tag_: &str, xuid: u64) -> Result<(Client, Client, Struct), String> {
     let mut a = sign(core, &format!("{tag_}_a"), xuid)?;
     let mut b = sign(core, &format!("{tag_}_b"), xuid + 1)?;
     for c in [&mut a, &mut b] {
@@ -104,7 +109,7 @@ pub fn matched(core: SocketAddr, tag_: &str, xuid: u64) -> Result<(Client, Clien
         return Err(format!("{tag_}: matched into different games"));
     }
     let host = ga.strukt("GAME").and_then(|g| g.strukt("PHST")).and_then(|h| h.int("HPID")).unwrap_or(0) as i64;
-    Ok(if host == a.id { (a, b, game_id(&ga)) } else { (b, a, game_id(&ga)) })
+    Ok(if host == a.id { (a, b, ga) } else { (b, a, ga) })
 }
 
 fn leave(c: &mut Client, game: i128, player: i64) -> Result<u32, String> {

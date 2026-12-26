@@ -21,7 +21,7 @@ art=shared/assets/branding
 mkdir -p "$contents/Resources/branding"
 while read -r id path; do
     cp "$art/$path" "$contents/Resources/branding/$id"
-done < <(awk '/RCDATA .*\.(png|bc3)"/ {gsub(/"@RINKSIDE_BRANDING@\/|"/, "", $3); print $1, $3}' "$art/branding.rc.in")
+done < <(awk '/RCDATA .*\.(png|bc3|ttf)"/ {gsub(/"@RINKSIDE_BRANDING@\/|"/, "", $3); print $1, $3}' "$art/branding.rc.in")
 while read -r id path; do
     cp "shared/assets/modern-teams/$path" "$contents/Resources/branding/$id"
 done < <(awk '/RCDATA .*\.png"/ {gsub(/"@RINKSIDE_MODERN_LOGOS@\/|"/, "", $3); print $1, $3}' shared/assets/modern-teams/logos.rc.in)

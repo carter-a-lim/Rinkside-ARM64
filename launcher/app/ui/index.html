@@ -436,7 +436,7 @@
           <section class="sec" id="controllerSec" hidden>
             <h2>Controller</h2>
             <div class="row pad-layout-row">
-              <div class="txt"><b>Controller layout</b></div>
+              <div class="txt"><b>Controller layout</b><small>Changes the in-game button prompts.</small></div>
               <div class="pad-layout-side">
                 <div class="pad-art-box">
                   <div id="padLayoutArt"></div>
@@ -450,6 +450,13 @@
               <p class="muted">Custom layout: what each button on the controller does in the game. Click Map and press a button on your controller, or pick it from the list. Applied the next time the game starts; player 1's controller only.</p>
               <div class="row compact"><div class="txt"><b>Preset</b></div><div class="ctl"><div id="padRemapPreset"></div><button type="button" class="btn line small" id="padRemapReset">Reset</button></div></div>
               <div class="pad-remaps" id="padRemaps"></div>
+            </div>
+            <div class="row">
+              <div class="txt"><b>Keyboard controls</b>
+                <small>Play as player one with or without a controller. By default, skate with WASD, use IJKL for the skill stick and press Tab to pause. To change match keys, open Controller Settings in the game and click Keyboard settings.</small>
+                <small>In menus, move with WASD or the arrows. Space or left click selects, Esc or right click goes back and the wheel scrolls. Changes take effect at the next launch.</small>
+              </div>
+              <button type="button" class="switch" id="menuKbm" aria-label="Keyboard controls and menu mouse input"></button>
             </div>
             <div class="row"><div class="txt"><b>Advanced controller settings</b><small>Stick response, rumble and extra controllers.</small></div><button type="button" class="btn line small" id="controllerOpen"><span id="controllerOpenText">Open</span></button></div>
             <div id="controllerPanel" hidden>
@@ -469,7 +476,6 @@
               <h3 class="pad-heading">Rumble</h3>
               <div class="row compact"><div class="txt"><b>Rumble strength</b><small>0 = off.</small></div><div class="pad-range"><input type="range" id="padRumble" min="0" max="100" step="1"><output id="padRumbleOut"></output></div></div>
               <div class="row"><div class="txt"><b>Ignore extra controllers</b><small>Only the first controller reaches the game. Fixes a second, ghost player when Steam Input, DS4Windows or BetterJoy also shows the pad.</small></div><button type="button" class="switch" id="padMute" aria-label="Ignore extra controllers"></button></div>
-              <div class="row"><div class="txt"><b>Keyboard and mouse in menus</b><small>Arrows or WASD move, Space or left click is A, Esc, Backspace or right click is B, the mouse wheel scrolls. X, Y, Q/E (bumpers) and Tab (Start) too. Matches stay on the controller. Enter opens chat in menus and matches; T also opens it in menus.</small></div><button type="button" class="switch" id="menuKbm" aria-label="Keyboard and mouse in menus"></button></div>
               <div class="row"><div class="txt"></div><button type="button" class="btn line small" id="padDefaults">Restore defaults</button></div>
             </div>
           </section>

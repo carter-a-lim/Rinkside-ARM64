@@ -53,8 +53,34 @@ const PETITION: MessageType = MessageType::CLUBS_PETITION;
 const INVITATION: MessageType = MessageType::CLUBS_INVITATION;
 
 /// Who is in which club, for the players online (Clubs.OnlineClub).
-fn online_club() -> &'static Mutex<HashMap<i64, u32>> {
-    static M: OnceLock<Mutex<HashMap<i64, u32>>> = OnceLock::new();
+#[derive(Default)]
+struct OnlineClubs {
+    of: HashMap<i64, u32>,
+    /// The other way round: a club list counts each club's online members, which through every player took
+    /// two thirds of the server's CPU with 4,000 online. Some may have left since (Server::count_online).
+    members: HashMap<u32, HashSet<i64>>,
+}
+
+impl OnlineClubs {
+    /// 0: none.
+    fn set(&mut self, player: i64, club: u32) {
+        let old = if club == 0 { self.of.remove(&player) } else { self.of.insert(player, club) };
+        if let Some(old) = old {
+            if let Some(m) = self.members.get_mut(&old) {
+                m.remove(&player);
+                if m.is_empty() {
+                    self.members.remove(&old);
+                }
+            }
+        }
+        if club != 0 {
+            self.members.entry(club).or_default().insert(player);
+        }
+    }
+}
+
+fn online_club() -> &'static Mutex<OnlineClubs> {
+    static M: OnceLock<Mutex<OnlineClubs>> = OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -95,7 +121,7 @@ async fn membership(db: &Db, me: &Player, club: u32, at: MembershipStatus) -> Re
 
 fn online_members(srv: &Server, club: u32) -> u32 {
     let map = online_club().lock().unwrap();
-    srv.players().iter().filter(|p| map.get(&p.id()) == Some(&club)).count() as u32
+    map.members.get(&club).map_or(0, |m| srv.count_online(m)) as u32
 }
 
 fn to_club(srv: &Server, r: ClubRow) -> Club {
@@ -160,18 +186,13 @@ fn to_message(m: ClubMessageRow) -> ClubMessage {
 
 /// The club a signed-in player is in (its session's), or None.
 pub fn club_of(_srv: &Server, player: i64) -> Option<u32> {
-    online_club().lock().unwrap().get(&player).copied()
+    online_club().lock().unwrap().of.get(&player).copied()
 }
 
 /// A player's session tells everyone which club the player is in (0: none).
 pub fn set_session_club(srv: &Server, p: &Player, club: u32) {
     {
-        let mut map = online_club().lock().unwrap();
-        if club == 0 {
-            map.remove(&p.id());
-        } else {
-            map.insert(p.id(), club);
-        }
+        online_club().lock().unwrap().set(p.id(), club);
     }
     let data = {
         let mut ext = p.ext.lock().unwrap();

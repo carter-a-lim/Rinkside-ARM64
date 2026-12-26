@@ -199,6 +199,9 @@ node forwards each stderr line as a `relay_log` event tagged with the instance.
 | EOF | Same as stop | Same |
 | Anything else | Ignored | `{"ev":"error","msg":"..."}` |
 
+`--host` (many matches in one process, 2026-12-26) uses the same lines with the match's port in front (`"m":17700`):
+[zamboni-node.md](zamboni-node.md), "Many matches in one process".
+
 **Stdout, relay to node.** One JSON object per line, flushed per line. Nothing else goes to
 stdout in managed mode.
 

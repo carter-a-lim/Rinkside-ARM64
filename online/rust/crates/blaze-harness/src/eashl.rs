@@ -42,7 +42,7 @@ fn strs(v: Option<&[Value]>) -> Vec<String> {
 }
 
 /// A board's column names.
-fn columns(group: &Struct) -> Vec<String> {
+pub fn columns(group: &Struct) -> Vec<String> {
     group.list("LIST").unwrap_or(&[]).iter().filter_map(Value::as_struct).map(|c| c.str("NAME").unwrap_or("").to_string()).collect()
 }
 
@@ -82,8 +82,17 @@ fn tree(c: &mut Client, folder: &str) -> Result<Vec<(i128, String, bool)>, Strin
 }
 
 /// The "Club" folder's nodes, by id from 1: (NAME, first child, end of the children).
-fn club_tree(c: &mut Client) -> Result<Vec<(String, i128, i128)>, String> {
-    ok(c, "StatsComponent.getLeaderboardTreeAsync", Struct::new().with("NAME", "Club"))?;
+pub fn club_tree(c: &mut Client) -> Result<Vec<(String, i128, i128)>, String> {
+    folder_tree(c, "Club")
+}
+
+/// The main folder's.
+pub fn main_tree(c: &mut Client) -> Result<Vec<(String, i128, i128)>, String> {
+    folder_tree(c, "")
+}
+
+fn folder_tree(c: &mut Client, folder: &str) -> Result<Vec<(String, i128, i128)>, String> {
+    ok(c, "StatsComponent.getLeaderboardTreeAsync", Struct::new().with("NAME", folder))?;
     let mut nodes = Vec::new();
     while let Some(n) = c.wait_note("StatsComponent.GetLeaderboardTreeNotification", 5 * S, |_| true) {
         nodes.push((n.str("NAME").unwrap_or("").to_string(), n.int("CHDS").unwrap_or(0), n.int("CHDE").unwrap_or(0)));
@@ -99,7 +108,7 @@ fn club_tree(c: &mut Client) -> Result<Vec<(String, i128, i128)>, String> {
 
 /// The board the game finds at a place (board, index, variation), as its leaderboard adaptor walks
 /// the tree: a node's children are first..end, the end not included; "" outside them.
-fn leaf(nodes: &[(String, i128, i128)], path: &[usize]) -> String {
+pub fn leaf(nodes: &[(String, i128, i128)], path: &[usize]) -> String {
     let mut at = 1i128;
     for &i in path {
         let Some((_, first, end)) = nodes.get(at as usize - 1) else { return String::new() };
@@ -117,7 +126,7 @@ pub fn rows(b: &Struct) -> Vec<(i128, String, i128, String, Vec<String>)> {
         r.str("ENAM").unwrap_or("").to_string(), r.int("RANK").unwrap_or(-1), r.str("RSTA").unwrap_or("").to_string(), strs(r.list("STAT")))).collect()
 }
 
-fn board(c: &mut Client, name: &str) -> Result<Vec<(i128, String, i128, String, Vec<String>)>, String> {
+pub fn board(c: &mut Client, name: &str) -> Result<Vec<(i128, String, i128, String, Vec<String>)>, String> {
     Ok(rows(&ok(c, "StatsComponent.getLeaderboard", Struct::new().with("NAME", name).with("STRT", 0).with("COUN", 0))?))
 }
 
@@ -183,14 +192,15 @@ pub fn run(report: &Report, core: SocketAddr, fake: &FakeMatch) {
         report.check("stats: getStatsByGroupAsync: the same notification", r.error == 0 && n.is_some(), error_name(r.error));
 
         // The leaderboard tree, then the default board of that folder.
-        let t = tree(&mut c, "")?;
-        report.check("stats: leaderboard tree: main, then RinkSide_Elo", t == vec![(1, "main".into(), false), (2, "RinkSide_Elo".into(), true)], format!("{t:?}"));
+        let t = main_tree(&mut c)?;
+        report.check("stats: leaderboard tree: main, Ranked Versus by period", t.len() == 8 && t[0].0 == "main" && leaf(&t, &[0, 0, 0]) == "RinkSide_Elo"
+            && leaf(&t, &[0, 1, 0]) == "RinkSide_Elo_month" && leaf(&t, &[0, 2, 0]) == "RinkSide_Elo_week" && leaf(&t, &[0, 3, 0]).is_empty(), format!("{t:?}"));
         let t = club_tree(&mut c)?;
         let at = |path: &[usize]| leaf(&t, path);
-        report.check("stats: leaderboard tree Club: the club screens find their boards by place", t.len() == 32 && at(&[0, 0, 0]) == "ClubRankSeasonalLB"
+        report.check("stats: leaderboard tree Club: the club screens find their boards by place", t.len() == 50 && at(&[0, 0, 0]) == "ClubRankSeasonalLB"
             && at(&[0, 1, 0]) == "ClubRankLB" && at(&[0, 2, 0]) == "ClubRank_region_canada_west" && at(&[0, 2, 14]) == "ClubRank_region_australia"
-            && at(&[1, 0, 0]) == "ClubPlayerPointsLB" && at(&[1, 0, 3]) == "ClubPlayerWinsLB" && at(&[1, 1, 0]) == "ClubGoalieWinsLB"
-            && at(&[1, 1, 2]) == "ClubGoalieShutoutsLB" && at(&[1, 1, 3]).is_empty() && at(&[0, 2, 15]).is_empty(), format!("{t:?}"));
+            && at(&[1, 0, 0]) == "ClubPlayerPointsLB" && at(&[1, 0, 3]) == "ClubPlayerWinsLB" && at(&[1, 1, 0]) == "ClubPlayerPointsLB_month" && at(&[1, 2, 3]) == "ClubPlayerWinsLB_week" && at(&[1, 3, 0]) == "ClubGoalieWinsLB"
+            && at(&[1, 3, 2]) == "ClubGoalieShutoutsLB" && at(&[1, 5, 1]) == "ClubGoalieSavesLB_week" && at(&[1, 3, 3]).is_empty() && at(&[1, 6, 0]).is_empty() && at(&[0, 2, 15]).is_empty(), format!("{t:?}"));
         let g = ok(&mut c, "StatsComponent.getLeaderboardGroup", Struct::new().with("NAME", "ClubRankLB"))?;
         report.check("stats: getLeaderboardGroup ClubRankLB: clubs by points, 7 columns", otype(&g, "ETYP") == (11, 1) && g.str("SNAM") == Some("points")
             && g.list("LIST").map(<[Value]>::len) == Some(7), format!("{:?} {:?}", otype(&g, "ETYP"), g.str("SNAM")));

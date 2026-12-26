@@ -65,6 +65,8 @@ pub struct App {
     pub observers: Observers,
     /// The lobby player card's Team Play line (GET /api/players/<name>/otp).
     pub otp_lines: OtpLines,
+    /// The first three of every leaderboard, and the EASHL player boards (leaders.rs).
+    pub leaders: crate::leaders::Leaders,
     pub rink: RinkFeed,
     pub remote: RemoteSpectate,
     pub admin: AdminDashboard,
@@ -801,7 +803,30 @@ async fn route(app: &App, req: &crate::http::Request, body: &mut BodyReader<'_>)
         let Some(limit) = py::int_str(q.get("limit").map(String::as_str).unwrap_or("50")) else {
             return api(400, "limit must be a number");
         };
-        return ok(json!({"mode": mode, "players": app.records.leaderboard(mode, limit)?, "placement_games": PLACEMENT_GAMES}));
+        let Some(period) = crate::leaders::period(q.get("period").map(String::as_str)) else {
+            return api(400, "period must be all, month or week");
+        };
+        if period.is_empty() {
+            return ok(json!({"mode": mode, "players": app.records.leaderboard(mode, limit)?, "placement_games": PLACEMENT_GAMES}));
+        }
+        if !RANKED_MODES.contains(&mode) {
+            return api(400, "only ranked games have weekly and monthly boards");
+        }
+        return ok(json!({"mode": mode, "period": period, "players": app.records.ranked_period(period, limit)?}));
+    }
+    if get_ && path == "/api/leaders" {
+        return ok(json!({"leaders": app.leaders.listing(&app.records)?}));
+    }
+    if get_ && path == "/api/eashl/players" {
+        let q = query();
+        let Some(period) = crate::leaders::period(q.get("period").map(String::as_str)) else {
+            return api(400, "period must be all, month or week");
+        };
+        let board = q.get("board").map(String::as_str).unwrap_or("");
+        return match tokio::task::block_in_place(|| app.leaders.eashl(period, board)) {
+            Some(b) => ok(b),
+            None => api(503, "the EASHL player boards aren't available"),
+        };
     }
     if get_ && path == "/api/eashl" {
         return ok(app.records.eashl()?);
@@ -923,7 +948,7 @@ async fn route(app: &App, req: &crate::http::Request, body: &mut BodyReader<'_>)
     if get_ && path.starts_with("/api/players/") {
         let parts: Vec<String> = path["/api/players/".len()..].split('/').map(py::unquote).collect();
         return match parts.as_slice() {
-            [name] => ok(obj(app.records.player(name)?)),
+            [name] => ok(obj(app.leaders.profile(&app.records, name)?)),
             [name, h] if h == "history" => ok(app.records.rating_history(name)?),
             [name, l] if l == "last-ranked" => match app.records.last_ranked(name)? {
                 None => api(404, "no ranked games yet"),
@@ -1221,7 +1246,7 @@ async fn route(app: &App, req: &crate::http::Request, body: &mut BodyReader<'_>)
             return files::player_page(app, &py::unquote(name), req.header("Host"));
         }
         if let Some(name) = path.strip_prefix("/og/player/").and_then(|n| n.strip_suffix(".png")).filter(|n| !n.is_empty() && !n.contains('/')) {
-            let raw = tokio::task::block_in_place(|| app.cards.png(&app.records, &py::unquote(name)))?;
+            let raw = tokio::task::block_in_place(|| app.cards.png(&app.records, &app.leaders, &py::unquote(name)))?;
             return Ok(Resp::new(200, "image/png", raw).header("Cache-Control", "public, max-age=600"));
         }
         if path == "/rosters/latest.json" {

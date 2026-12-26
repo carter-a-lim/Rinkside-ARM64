@@ -9,6 +9,7 @@
 
 pub mod coach;
 pub mod daily;
+pub mod offline;
 pub mod outside;
 pub mod config;
 pub mod packs;
@@ -316,8 +317,14 @@ impl Hut {
         c.list_strings.get_or_insert_default().resize(STRING_SLOTS, String::new());
     }
 
-    /// A hut_cards row (HutHelper.ReadCardData).
+    /// A hut_cards row as its own club has it (HutHelper.ReadCardData).
     pub fn card(&self, r: &Row) -> CardData {
+        self.card_for(r, col(r, "user_id"))
+    }
+
+    /// A hut_cards row as `club` has it, or would: with that club's head coach. A card another club may get (a
+    /// listing, an offer) is shown so to each club; with its owner's coach its boosts changed as it was sold.
+    pub fn card_for(&self, r: &Row, club: i64) -> CardData {
         let attrs: Vec<i16> = col(r, "attributes");
         let stats: Vec<i32> = col(r, "list_stats");
         let mut c = CardData {
@@ -350,8 +357,8 @@ impl Hut {
         if c.discard_price <= 0 || is_free_card(&c) {
             c.discard_price = quick_sell_price(&c);
         }
-        // A player card as sent: its own training plus its owner's head coach.
-        if let Some(coach) = self.coaches.lock().unwrap().get(&col::<i64>(r, "user_id")) {
+        // A player card as sent: its own training plus the club's head coach.
+        if let Some(coach) = self.coaches.lock().unwrap().get(&club) {
             coach::add_to(&mut c, coach);
         }
         c

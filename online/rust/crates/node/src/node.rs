@@ -179,6 +179,8 @@ pub struct Node {
     pub shippers: AtomicUsize,
     /// No new instances; the node exits once idle (drain deploys, plan 7.6 rule 3).
     draining: AtomicBool,
+    /// Relay processes with many matches (`relay.hosts`).
+    pub hosts: Mutex<Vec<Arc<relay::Host>>>,
 }
 
 impl Node {
@@ -194,6 +196,7 @@ impl Node {
             key,
             shippers: AtomicUsize::new(0),
             draining: AtomicBool::new(false),
+            hosts: Mutex::default(),
         })
     }
 
@@ -341,7 +344,7 @@ impl Node {
         if shipping {
             self.shippers.fetch_add(1, Ordering::SeqCst);
         }
-        let (ctl, out, err, pid) = match relay::spawn(&self.cfg.relay, port, inst.max_players, inst.game_id, tick_dir.as_deref()) {
+        let (ctl, pipes, pid) = match relay::start(self, port, inst.max_players, inst.game_id, tick_dir.as_deref()) {
             Ok(x) => x,
             Err(e) => {
                 lock(&self.state).ports.give(port);
@@ -358,7 +361,7 @@ impl Node {
         );
         emit("info", "instance_started", started.clone());
         lock(&self.state).instances.insert(port, inst);
-        relay::watch(self.clone(), port, started.clone(), out, err, ctl.clone());
+        relay::watch(self.clone(), port, started.clone(), pipes, ctl.clone());
 
         let ready_timeout = Duration::from_millis(self.cfg.relay.ready_timeout_ms);
         let got = rx.recv_timeout(ready_timeout).ok().or_else(|| {

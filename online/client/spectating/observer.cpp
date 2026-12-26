@@ -378,9 +378,10 @@ extern "C" REX_FUNC(sub_83216400) {
       sides += fmt::format(" {:016x}:{}", REX_LOAD_U64(s + 0xC8), int32_t(REX_LOAD_U32(s + 0x54)));
     const int32_t local = int32_t(REX_LOAD_U32(setup + 0x48));
     REXLOG_INFO("[voice] match setup: local side {}, players{}", local, sides);
+    // The website's and launcher's who-plays-who; a mid-match joiner's comes with its position (JoinerStart).
+    nhl::live_score::SetSide(On() ? -1 : local);
     if (!On()) {
       nhl::voice::SetSide(local);
-      nhl::live_score::SetSide(local);  // the website's and launcher's who-plays-who
       nhl::vote_kick::SetSide(local);  // vote kick stays inside a team
       nhl::forfeit::SetSide(local);    // a forfeit vote too
     }

@@ -48,7 +48,10 @@ public static class HutHelper
         card.mListStrings = (card.mListStrings ?? new List<string>()).Concat(Enumerable.Repeat("", StringSlots)).Take(StringSlots).ToList();
     }
 
-    public static CardData ReadCardData(NpgsqlDataReader reader)
+    // viewer: the club whose head coach the card is shown with, its owner's when null. A card another club may
+    // get (a listing, an offer) is shown to each club as that club would have it: with its owner's coach its
+    // boosts changed as it was sold.
+    public static CardData ReadCardData(NpgsqlDataReader reader, long? viewer = null)
     {
         var cardData = new CardData
         {
@@ -78,7 +81,7 @@ public static class HutHelper
         cardData.mGrade = Grade(cardData.mRating, cardData.mRareFlag);
         Complete(ref cardData);
         if (cardData.mDiscardPrice <= 0 || IsFreeCard(cardData)) cardData.mDiscardPrice = QuickSellPrice(cardData);
-        HutCoach.AddTo(ref cardData, reader.GetInt64(reader.GetOrdinal("user_id")));
+        HutCoach.AddTo(ref cardData, viewer ?? reader.GetInt64(reader.GetOrdinal("user_id")));
         return cardData;
     }
 
@@ -108,7 +111,7 @@ public static class HutHelper
     public static async Task<ISTradeInfo> ReadTrade(NpgsqlDataReader reader, long readerUserId, CardData? card = null)
     {
         YourBid yourBid = await HutTradeManager.DetermineMyBidState(reader.GetInt64(reader.GetOrdinal("trade_id")), readerUserId);
-        CardData cardData = card ?? (await HutManager.GetAnyCard(reader.GetInt64(reader.GetOrdinal("card_id")))).Card;
+        CardData cardData = card ?? (await HutManager.GetAnyCard(reader.GetInt64(reader.GetOrdinal("card_id")), readerUserId)).Card;
         TradeState tradeState = (TradeState)reader.GetInt32(reader.GetOrdinal("trade_state"));
         int secondsLeft = tradeState == TradeState.CARDHOUSE_TRADESTATE_CLOSED || tradeState == TradeState.CARDHOUSE_TRADESTATE_EXPIRED ? 0 : reader.GetInt32(reader.GetOrdinal("expire_time"));
         return new ISTradeInfo
@@ -186,9 +189,9 @@ public static class HutHelper
         return cardDbIds;
     }
 
-    public static async Task<ISOfferInfo> ReadOffer(NpgsqlDataReader reader)
+    public static async Task<ISOfferInfo> ReadOffer(NpgsqlDataReader reader, long readerUserId)
     {
-        var cardDataList = await HutManager.GetCards(reader.GetFieldValue<long[]>(reader.GetOrdinal("card_ids")), null);
+        var cardDataList = await HutManager.GetCards(reader.GetFieldValue<long[]>(reader.GetOrdinal("card_ids")), null, viewer: readerUserId);
 
         return new ISOfferInfo
         {

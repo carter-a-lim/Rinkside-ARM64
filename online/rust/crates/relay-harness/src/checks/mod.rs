@@ -36,6 +36,7 @@ pub const ALL: &[Check] = &[
     Check { name: "vote-kick", run: matchflow::vote_kick, slow: false },
     Check { name: "token-vector", run: observers::token_vector, slow: false },
     Check { name: "observer-stream", run: observers::stream, slow: false },
+    Check { name: "observer-late-join", run: observers::late_join, slow: false },
     Check { name: "observer-limits", run: observers::limits, slow: false },
     Check { name: "observer-full-lobby", run: observers::full_lobby, slow: false },
     Check { name: "observer-in-match", run: observers::in_match, slow: false },

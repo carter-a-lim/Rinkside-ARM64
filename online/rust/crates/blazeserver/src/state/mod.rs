@@ -165,6 +165,12 @@ impl Server {
         self.players.lock().unwrap().by_name.get(&name.to_uppercase()).cloned()
     }
 
+    /// How many of `ids` are signed in.
+    pub fn count_online<'a>(&self, ids: impl IntoIterator<Item = &'a i64>) -> usize {
+        let ps = self.players.lock().unwrap();
+        ids.into_iter().filter(|id| ps.by_id.contains_key(id)).count()
+    }
+
     pub fn players(&self) -> Vec<Arc<Player>> {
         self.players.lock().unwrap().by_id.values().cloned().collect()
     }
