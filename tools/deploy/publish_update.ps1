@@ -19,6 +19,11 @@
 #                          launcher's Linux update folder), -Zip is the .tar.gz served as
 #                          /updates/download/RinkSide-linux.tar.gz and -Setup the Linux
 #                          setup, served as /updates/download/rinkside-setup-linux
+#     -Platform arm64      the Windows ARM64 release (tools\release\package_online.ps1 -Arm64)
+#                          instead: its files and manifest go to /opt/nhl/updates/arm64/
+#                          (the ARM64 launcher's update folder), -Zip is served as
+#                          /updates/download/RinkSide-arm64.zip and -Setup the ARM64 setup,
+#                          served as /updates/download/rinkside-setup-arm64.exe
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Stage = "",
@@ -26,7 +31,7 @@ param(
     [string]$Setup = "",
     [string]$Ssh = $env:NHL_PROD_SSH,
     [string]$Key = $env:NHL_PROD_KEY,
-    [ValidateSet("windows", "linux")][string]$Platform = "windows",
+    [ValidateSet("windows", "linux", "arm64")][string]$Platform = "windows",
     [string]$Root = "/opt/nhl/updates"
 )
 $ErrorActionPreference = "Stop"
@@ -36,11 +41,12 @@ if (-not $Ssh) { throw "no server: pass -Ssh user@host or set NHL_PROD_SSH" }
 $keyArgs = @(if ($Key) { "-i"; $Key })
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $linux = $Platform -eq "linux"
-if (-not $Stage) { $Stage = Join-Path $repo ("out\release\RinkSide-$Version" + $(if ($linux) { "-linux" } else { "" })) }
+$arm64 = $Platform -eq "arm64"
+if (-not $Stage) { $Stage = Join-Path $repo ("out\release\RinkSide-$Version" + $(if ($linux) { "-linux" } elseif ($arm64) { "-arm64" } else { "" })) }
 # Where this platform's releases live on the server, and the download names.
-$remote = if ($linux) { "$Root/linux" } else { $Root }
-$zipName = if ($linux) { "RinkSide-linux.tar.gz" } else { "RinkSide.zip" }
-$setupName = if ($linux) { "rinkside-setup-linux" } else { "RinkSide-Setup.exe" }
+$remote = if ($linux) { "$Root/linux" } elseif ($arm64) { "$Root/arm64" } else { $Root }
+$zipName = if ($linux) { "RinkSide-linux.tar.gz" } elseif ($arm64) { "RinkSide-arm64.zip" } else { "RinkSide.zip" }
+$setupName = if ($linux) { "rinkside-setup-linux" } elseif ($arm64) { "rinkside-setup-arm64.exe" } else { "RinkSide-Setup.exe" }
 if (-not (Test-Path $Stage)) { throw "no release at $Stage (run tools\release\package_online.ps1 -Version $Version)" }
 # Absolute, without a trailing slash: each file's path in the manifest is cut
 # from its full path at this length (a relative -Stage once published
@@ -99,10 +105,10 @@ foreach ($f in Get-ChildItem -Recurse -File $Stage) {
 $launcherName = if ($linux) { "rinkside" } else { "RinkSide.exe" }
 if (-not ($files | Where-Object { $_.path -eq $launcherName })) { throw "$launcherName is not at the top of $Stage" }
 # What the launcher copies from its payload into the game's install folder.
-$install = [ordered]@{
-    "payload/nhllegacy.exe" = "nhllegacy.exe"; "payload/rexruntime.dll" = "rexruntime.dll"
-    "payload/amd_fidelityfx_vk.dll" = "amd_fidelityfx_vk.dll"; "payload/tunables_schema.tsv" = "tunables_schema.tsv"
-}
+# FidelityFX is disabled on ARM64 and its DLL is not in the ARM64 payload.
+$install = [ordered]@{ "payload/nhllegacy.exe" = "nhllegacy.exe"; "payload/rexruntime.dll" = "rexruntime.dll" }
+if (-not $arm64) { $install["payload/amd_fidelityfx_vk.dll"] = "amd_fidelityfx_vk.dll" }
+$install["payload/tunables_schema.tsv"] = "tunables_schema.tsv"
 $manifest = [ordered]@{
     version = $Version; published = (Get-Date).ToUniversalTime().ToString("o"); files = $files; install = $install
     vc_runtime = $vcRuntime
@@ -127,7 +133,7 @@ if ($LASTEXITCODE) { throw "upload failed" }
 # Republishing the live version (a re-run release, a staging rebuild) renames its folder aside
 # instead of deleting it first: launchers starting meanwhile see it gone only between two renames.
 # Old versions are removed (all but the newest other one, by version order); only
-# folders named like a version count, not download, art or linux.
+# folders named like a version count, not download, art, linux or arm64.
 ssh @sshArgs ("mkdir -p $remote && cd $remote && rm -rf $Version.new $Version.old && mkdir $Version.new && " +
     "tar -xf ~/update.tar -C $Version.new && $link" + "(test ! -e $Version || mv $Version $Version.old) && " +
     "mv $Version.new/$Version $Version && " +

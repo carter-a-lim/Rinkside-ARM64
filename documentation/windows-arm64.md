@@ -8,9 +8,11 @@ built and tested on a Snapdragon X Elite laptop with Adreno X1-85 graphics
 are untested.
 
 The port is published as ARM64 release zips on the fork
-(`carter-a-lim/Rinkside-ARM64`, tag `v0.36.4-arm64`). The public launcher
-update channel and release payload are x64, and the x64 payload would
-overwrite the ARM64 game (see [Updater](#updater-and-online-play)).
+(`carter-a-lim/Rinkside-ARM64`, tag `v0.36.4-arm64`) and on the server's ARM64
+update channel (`/updates/arm64`, published with `tools/deploy/publish_update.ps1
+-Platform arm64`). The ARM64 launcher updates from that channel; the x64
+channel (`/updates`) is separate and never pulled by an ARM64 build (see
+[Updater](#updater-and-online-play)).
 
 You must own NHL Legacy and provide your own legally dumped copy of the game.
 See [README.md](../README.md) for legal requirements.
@@ -85,9 +87,11 @@ See [README.md](../README.md) for legal requirements.
   `rinkside-setup` test harness (Windows installer detection, os error 740).
   `cargo test --release --workspace -q --exclude rinkside-setup` passes the
   34 real tests.
-- **`tools/release/package_online.ps1` is x64-oriented** (copies
-  `amd_fidelityfx_vk.dll`, hardcodes `port_build = "win-amd64-vk-opt"`). An
-  ARM64 release zip must be staged manually or the script patched.
+- **`tools/release/package_online.ps1 -Arm64`** stages the ARM64 release
+  (`out\build\win-arm64-vk-opt`, `win-arm64-ffx` runtime, no
+  `amd_fidelityfx_vk.dll`, `port_build = "win-arm64-vk-opt"`, ARM64 Visual C++
+  runtime, `README.arm64.txt`) as `out\release\RinkSide-<version>-arm64.zip` and
+  `rinkside-setup-arm64.exe`.
 - **The menu gate (`menugate.ps1`) is stale for this tree**: it reads `[HZ]`
   lines that no ARM64 source file or executable contains. Menu frame times
   from its own log are healthy (`[nhl-vk-fps] frame_ms` median 11.05 ms,
@@ -271,7 +275,8 @@ Verify the binaries are ARM64: PE machine `0xAA64` (`dumpbin /headers`, or
 ### Launcher configuration
 
 `%APPDATA%\NHLLegacyOnline\launcher.json` holds `install_dir`, `server`,
-`auto_update` and the other launcher settings. Keep `auto_update = false`.
+`auto_update` and the other launcher settings. `auto_update` defaults on: the
+ARM64 launcher updates from the server's ARM64 channel.
 
 ### Updater and online play
 
@@ -280,11 +285,13 @@ With `payload/manifest.toml` present the launcher reports RinkSide 0.36.4
 server's `/api/game-ticket` only issues a ticket to the newest release, so
 the payload manifest's version must match the server's newest release
 (0.36.4) for online play; an older manifest version gets a 426 "outdated".
-The server's `/updates` channel is x64 and would overwrite the ARM64 game,
-so the ARM64 launcher refuses server updates (`SERVER_UPDATES = false` in
-`launcher/core/src/updater.rs`): `auto_update` defaults off, Settings ->
-Check for updates only shows the note, and the 426 path does not download
-anything. To update, download a newer ARM64 release zip.
+The ARM64 launcher updates from `/updates/arm64/manifest.json`
+(`updater::channel()` returns `/updates/arm64` on `windows-aarch64`,
+`SERVER_UPDATES = true` in `launcher/core/src/updater.rs`): the ARM64 channel
+carries the ARM64 game program and runtime, so it never overwrites the ARM64
+game with the x64 payload of `/updates`. `tools/deploy/publish_update.ps1
+-Platform arm64` publishes that channel. A server with no ARM64 manifest yet
+returns 404 and the launcher simply reports up to date.
 
 The launcher's first **Play offline** sync downloads the roster and art
 packs into `<install>\game\_mods` (~7.4 GB, 439 chunks, ~8 min on a fresh

@@ -474,8 +474,8 @@ if [ -n "$domain" ]; then
   cat > /etc/caddy/Caddyfile.new <<EOF
 $site {
 	# Short links for new players: the setup program for the visitor's system (a Linux
-	# browser, not Android, gets the Linux one; /download/windows and /download/linux
-	# name one), and the install zip.
+	# browser, not Android, gets the Linux one; /download/windows, /download/arm64 and
+	# /download/linux name one), and the install zip.
 	@linux {
 		header_regexp User-Agent (?i)linux
 		not header_regexp User-Agent (?i)android
@@ -486,6 +486,7 @@ $site {
 		redir * /updates/download/RinkSide-Setup.exe 302
 	}
 	redir /download/windows /updates/download/RinkSide-Setup.exe 302
+	redir /download/arm64 /updates/download/rinkside-setup-arm64.exe 302
 	redir /download/linux /updates/download/rinkside-setup-linux 302
 	redir /download.zip /updates/download/RinkSide.zip 302
 	header {

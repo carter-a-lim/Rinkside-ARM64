@@ -955,20 +955,38 @@
 
   // --- The download for the visitor's system ----------------------------------
   const LINUX = /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
-  const OS = LINUX
-    ? { dl: "/download/linux", name: "Linux", other: "/download/windows", otherName: "Windows", needs: "Linux with Steam and Proton", manifest: "/updates/linux/manifest.json" }
-    : { dl: "/download/windows", name: "Windows", other: "/download/linux", otherName: "Linux", needs: "Windows 10/11", manifest: "/updates/manifest.json" };
-  document.querySelectorAll("a.dl").forEach((a) => { a.href = OS.dl; });
-  $(".os-label").textContent = `Download for ${OS.name}`;
-  $("#other").href = OS.other;
-  $("#other").textContent = `Download for ${OS.otherName}`;
+  const CHANNELS = {
+    windows: { dl: "/download/windows", name: "Windows", other: "/download/linux", otherName: "Linux", needs: "Windows 10/11", manifest: "/updates/manifest.json",
+      step: "Run RinkSide-Setup.exe. It installs the RinkSide launcher and opens it." },
+    arm64: { dl: "/download/arm64", name: "Windows ARM64", other: "/download/windows", otherName: "Windows (x64)", needs: "Windows 11 on ARM64", manifest: "/updates/arm64/manifest.json",
+      step: "Run rinkside-setup-arm64.exe. It installs the RinkSide launcher and opens it." },
+    linux: { dl: "/download/linux", name: "Linux", other: "/download/windows", otherName: "Windows", needs: "Linux with Steam and Proton", manifest: "/updates/linux/manifest.json",
+      step: "Download rinkside-setup-linux, make it executable (<code>chmod +x rinkside-setup-linux</code>) and run it. It installs RinkSide and adds it to your menu." },
+  };
+  let OS = LINUX ? CHANNELS.linux : CHANNELS.windows;
   const fineText = (v) => `Free. ${v ? `Version ${v}, ` : ""}${OS.needs}, about 100 MB. You need your own copy of NHL Legacy (Xbox 360) as a disc image: RinkSide doesn't include any game files.`;
-  $("#fine").textContent = fineText("");
-  if (LINUX) $("#step1").innerHTML = "Download rinkside-setup-linux, make it executable (<code>chmod +x rinkside-setup-linux</code>) and run it. It installs RinkSide and adds it to your menu.";
-  api(OS.manifest).then((m) => {
-    $("#fine").textContent = fineText(m.version);
-    $("#colover").textContent = `RinkSide ${m.version}`;
-  }).catch(() => {});
+  function applyOS() {
+    const os = OS;
+    document.querySelectorAll("a.dl").forEach((a) => { a.href = os.dl; });
+    $(".os-label").textContent = `Download for ${os.name}`;
+    $("#other").href = os.other;
+    $("#other").textContent = `Download for ${os.otherName}`;
+    $("#step1").innerHTML = os.step;
+    $("#fine").textContent = fineText("");
+    api(os.manifest).then((m) => {
+      if (OS !== os) return;
+      $("#fine").textContent = fineText(m.version);
+      $("#colover").textContent = `RinkSide ${m.version}`;
+    }).catch(() => {});
+  }
+  applyOS();
+  // Windows on ARM reports itself as x64 in the user agent; the high-entropy
+  // architecture tells an ARM64 PC apart so it gets the ARM64 setup and channel.
+  if (!LINUX && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    navigator.userAgentData.getHighEntropyValues(["architecture"]).then((d) => {
+      if (d.architecture === "arm") { OS = CHANNELS.arm64; applyOS(); }
+    }).catch(() => {});
+  }
 
   // A refresh that runs only while the tab is shown: hidden, its timer stops; shown again, it
   // refreshes at once and the timer restarts.

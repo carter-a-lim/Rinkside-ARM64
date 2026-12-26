@@ -66,11 +66,15 @@ powershell -ExecutionPolicy Bypass -File tools\release\package_linux.ps1 -Versio
 # Publish each
 powershell -ExecutionPolicy Bypass -File tools\deploy\publish_update.ps1 -Version 0.9.0 -Zip out\release\RinkSide-0.9.0.zip -Setup out\release\RinkSide-Setup.exe
 powershell -ExecutionPolicy Bypass -File tools\deploy\publish_update.ps1 -Version 0.9.0 -Platform linux -Zip out\release\RinkSide-0.9.0-linux.tar.gz -Setup out\release\rinkside-setup-linux
+# Windows ARM64 release (package_online.ps1 -Arm64)
+powershell -ExecutionPolicy Bypass -File tools\deploy\publish_update.ps1 -Version 0.9.0 -Platform arm64 -Zip out\release\RinkSide-0.9.0-arm64.zip -Setup out\release\rinkside-setup-arm64.exe
 ```
 
-Windows launchers update from `/updates/manifest.json`, Linux ones from
+Windows x64 launchers update from `/updates/manifest.json`, Windows ARM64 ones
+from `/updates/arm64/manifest.json` and Linux ones from
 `/updates/linux/manifest.json`. The setup downloads
-`/updates/download/RinkSide.zip` or `/updates/download/RinkSide-linux.tar.gz`.
+`/updates/download/RinkSide.zip`, `/updates/download/RinkSide-arm64.zip` or
+`/updates/download/RinkSide-linux.tar.gz`.
 
 ## Linux
 

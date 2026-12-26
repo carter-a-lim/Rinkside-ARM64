@@ -11,26 +11,36 @@
 #   The launcher, installer and setup are the Tauri apps in launcher,
 #   built with launcher\build.ps1.
 #   -RustBuild   where they were built (default launcher\target\release)
+#   -Arm64       the native Windows ARM64 release instead: the ARM64 game build
+#                (out\build\win-arm64-vk-opt) and SDK runtime (win-arm64-ffx), no
+#                amd_fidelityfx_vk.dll (FidelityFX is disabled on ARM64), README.arm64.txt,
+#                port_build win-arm64-vk-opt, the ARM64 Visual C++ runtime, and
+#                out\release\RinkSide-<Version>-arm64.zip + rinkside-setup-arm64.exe
+#                (published to /updates/arm64 by publish_update.ps1 -Platform arm64).
 #
 #   powershell -ExecutionPolicy Bypass -File tools\release\package_online.ps1 -Version 0.7.0
 param(
     [string]$Version = "0.7.0",
-    [string]$OptBuild = "out\build\win-amd64-vk-opt",
-    [string]$SdkInstall = "third_party\rexglue-sdk\out\install\win-amd64-ffx",
+    [string]$OptBuild = "",
+    [string]$SdkInstall = "",
     [Parameter(Mandatory = $true)][string]$BasePayload,
     [string]$Server = "",  # match server URL players connect to (server.txt)
     [string]$OutDir = "out\release",
     [string]$RustBuild = "launcher\target\release",
-    # Visual C++ runtime (VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT); found with vswhere when empty.
-    [string]$VcCrt = ""
+    # Visual C++ runtime (VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT; arm64 with -Arm64);
+    # found with vswhere when empty.
+    [string]$VcCrt = "",
+    [switch]$Arm64
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 function Resolve-RepoPath($p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $repo $p } }
+if (-not $OptBuild) { $OptBuild = if ($Arm64) { "out\build\win-arm64-vk-opt" } else { "out\build\win-amd64-vk-opt" } }
+if (-not $SdkInstall) { $SdkInstall = if ($Arm64) { "third_party\rexglue-sdk\out\install\win-arm64-ffx" } else { "third_party\rexglue-sdk\out\install\win-amd64-ffx" } }
 $opt = Resolve-RepoPath $OptBuild; $sdk = Resolve-RepoPath $SdkInstall; $out = Resolve-RepoPath $OutDir
 $rs = Resolve-RepoPath $RustBuild
 
-$name = "RinkSide-$Version"
+$name = "RinkSide-$Version" + $(if ($Arm64) { "-arm64" } else { "" })
 $stage = Join-Path $out $name
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 $payload = Join-Path $stage "payload"
@@ -65,7 +75,8 @@ Copy-Item (Need "$rs\nhl-legacy-builder.exe") $stage
 # --- Payload: installed next to the game by the builder -------------------------
 Copy-Item (Need "$opt\nhllegacy.exe") $payload
 Copy-Item (Need "$sdk\bin\rexruntime.dll") $payload
-Copy-Item (Need "$sdk\bin\amd_fidelityfx_vk.dll") $payload
+# FidelityFX is disabled on ARM64: the bilinear path is used, and the DLL is x64.
+if (-not $Arm64) { Copy-Item (Need "$sdk\bin\amd_fidelityfx_vk.dll") $payload }
 foreach ($f in "ffmpeg.exe", "ffmpeg-LICENSE.txt", "tunables_schema.tsv") {
     Copy-Item (Need "$BasePayload\$f") $payload
 }
@@ -83,7 +94,7 @@ if (-not $xexHash) { throw "no xex sha256 in $BasePayload\manifest.toml" }
 [tool]
 version      = "$Version"
 sdk_version  = "0.8.1"
-port_build   = "win-amd64-vk-opt"
+port_build   = "$(if ($Arm64) { "win-arm64-vk-opt" } else { "win-amd64-vk-opt" })"
 runtime_dll  = "rexruntime.dll"
 
 [xex]
@@ -99,7 +110,7 @@ exe_sha256   = "$exeHash"
 if ($Server) { [IO.File]::WriteAllText((Join-Path $stage "server.txt"), $Server) }
 
 # --- Docs ------------------------------------------------------------------------
-Copy-Item (Need (Join-Path $PSScriptRoot "README.online.txt")) (Join-Path $stage "README.txt")
+Copy-Item (Need (Join-Path $PSScriptRoot $(if ($Arm64) { "README.arm64.txt" } else { "README.online.txt" }))) (Join-Path $stage "README.txt")
 $notices = Get-Content (Need (Join-Path $PSScriptRoot "THIRD-PARTY-NOTICES.txt")) -Raw
 $notices += @"
 
@@ -126,7 +137,7 @@ $size = [math]::Round((Get-Item $zip).Length / 1MB)
 if (-not $VcCrt) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = & $vswhere -latest -products * -property installationPath
-    $VcCrt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory |
+    $VcCrt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$(if ($Arm64) { "arm64" } else { "x64" })\Microsoft.VC143.CRT" -Directory |
         Sort-Object { [version]($_.Parent.Parent.Name) } | Select-Object -Last 1 -ExpandProperty FullName
     if (-not $VcCrt) { throw "no Visual C++ redist under '$vs\VC\Redist\MSVC' - pass -VcCrt" }
 }
@@ -135,8 +146,10 @@ foreach ($f in "msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "
 }
 # Launchers from before the rename ("NHL Legacy Online.exe") update themselves by
 # name: the update (not the zip) also carries the launcher under that name; it
-# hands over to RinkSide.exe, which then removes it.
-Copy-Item "$stage\RinkSide.exe" "$stage\NHL Legacy Online.exe"
+# hands over to RinkSide.exe, which then removes it. No ARM64 launcher predates
+# the rename.
+if (-not $Arm64) { Copy-Item "$stage\RinkSide.exe" "$stage\NHL Legacy Online.exe" }
 # The one file players share: downloads this zip from the server.
-Copy-Item (Need "$rs\rinkside-setup.exe") (Join-Path $out "RinkSide-Setup.exe")
-Write-Host "Packaged $zip ($size MB) and RinkSide-Setup.exe"
+$setupName = if ($Arm64) { "rinkside-setup-arm64.exe" } else { "RinkSide-Setup.exe" }
+Copy-Item (Need "$rs\rinkside-setup.exe") (Join-Path $out $setupName)
+Write-Host "Packaged $zip ($size MB) and $setupName"

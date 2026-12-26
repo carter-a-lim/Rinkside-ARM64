@@ -1,0 +1,65 @@
+# Windows ARM64 checks: the launcher and installer built natively for
+# aarch64-pc-windows-msvc on GitHub's Windows 11 ARM64 runner, the launcher
+# tests, and an offline rehearsal of the ARM64 update channel
+# (package_online.ps1 -Arm64 -> publish_update.ps1 -Platform arm64 -> the real
+# updater, tools/e2e/arm64_update_rehearsal.ps1).
+name: Windows ARM64 checks
+
+on:
+  push:
+    branches: [win-arm64, master, staging]
+    paths:
+      - "launcher/**"
+      - "tools/release/**"
+      - "tools/deploy/publish_update.ps1"
+      - "tools/e2e/arm64_update_rehearsal.ps1"
+      - ".github/workflows/windows-arm64.yml"
+  pull_request:
+    branches: [win-arm64, master, staging]
+    paths:
+      - "launcher/**"
+      - "tools/release/**"
+      - "tools/deploy/publish_update.ps1"
+      - "tools/e2e/arm64_update_rehearsal.ps1"
+      - ".github/workflows/windows-arm64.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-arm64-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launcher:
+    # Keep PRs off the hosted ARM64 queue. Match the Windows 11 ARM64 release image.
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify ARM64 and build the launcher
+        working-directory: launcher
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne "ARM64") { throw "not an ARM64 runner: $env:PROCESSOR_ARCHITECTURE" }
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked -p rinkside -p nhl-legacy-builder
+          # The programs must be ARM64 (PE machine 0xAA64), not x64 under emulation.
+          foreach ($exe in "target/debug/rinkside.exe", "target/debug/nhl-legacy-builder.exe") {
+            $b = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+            $machine = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+            if ($machine -ne 0xAA64) { throw "$exe is not ARM64 (PE machine 0x$($machine.ToString('X4')))" }
+          }
+      - name: Test the launcher and ISO installer
+        working-directory: launcher
+        shell: pwsh
+        run: cargo +stable test --locked --workspace -q --exclude rinkside-setup
+      - name: Rehearse the ARM64 update channel offline
+        shell: pwsh
+        run: ./tools/e2e/arm64_update_rehearsal.ps1

@@ -731,7 +731,7 @@ impl App {
     }
 
     pub fn start_update(&mut self) {
-        // The server's channel is x64 only: never pull it over an ARM64 build.
+        // A build with no server update channel never pulls the server's releases.
         if !updater::SERVER_UPDATES {
             self.update_note = updater::NO_SERVER_UPDATES.to_string();
             return;

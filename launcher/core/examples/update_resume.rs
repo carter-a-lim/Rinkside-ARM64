@@ -3,7 +3,7 @@
 //! Prints one JSON report: what each returned, the files' SHA-256 and the progress the bar
 //! showed (sampled every 20 ms).
 //!
-//!   update_resume <server> <app dir> <zip path on server> <zip out file>
+//!   update_resume <server> <app dir> <zip path on server> <zip out file> [install dir]
 
 use rinkside_core::{http, updater};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (server, app_dir, zip_path, zip_out) = (&a[1], std::path::PathBuf::from(&a[2]), &a[3], &a[4]);
+    let install = a.get(5).map(std::path::PathBuf::from);
     std::fs::create_dir_all(&app_dir).unwrap();
 
     let progress = Arc::new(AtomicU32::new(0));
@@ -36,7 +37,7 @@ fn main() {
         })
     };
     let t0 = Instant::now();
-    let update = updater::run_update(server, &app_dir, None, app_dir.join("hashes.json"), &progress, "");
+    let update = updater::run_update(server, &app_dir, install.as_deref(), app_dir.join("hashes.json"), &progress, "");
     let update_secs = t0.elapsed().as_secs_f32();
     stop.store(true, Ordering::Relaxed);
     let samples = sampler.join().unwrap();

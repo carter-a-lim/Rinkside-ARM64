@@ -31,15 +31,13 @@ Getting started
    needs this newest release: the server only gives a game ticket to the
    newest version, so an older ARM64 zip cannot play online.
 
-Updates - important
--------------------
-This ARM64 build does NOT update from the RinkSide server. The public update
-channel is x64 only and would replace the ARM64 game with an x64 build, so
-the launcher refuses server updates and shows a note on the Settings page.
-To update, download a newer RinkSide ARM64 zip from this release page.
-Settings -> Check for updates only shows that note; it does not download the
-server's x64 release. The official RinkSide Setup downloader is x64 too and
-must not be used.
+Updates
+-------
+This ARM64 build updates itself from the RinkSide server's ARM64 channel
+(/updates/arm64): on every start the launcher checks for a newer ARM64 release
+and installs it, the launcher and the ARM64 game program and runtime included.
+Settings -> Check for updates checks now. The x64 release and the x64 RinkSide
+Setup downloader are separate and are not used by this build.
 
 Known issues in this build
 --------------------------

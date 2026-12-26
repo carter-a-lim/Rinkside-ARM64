@@ -1,10 +1,11 @@
 //! Automatic updates. The server lists the current release in a manifest
-//! (tools/deploy/publish_update.ps1): `/updates/manifest.json` for Windows,
-//! `/updates/linux/manifest.json` for Linux. The launcher downloads the files
-//! whose SHA-256 differs from its own (gzip over HTTPS), checks them, and swaps
-//! them in: its own files beside it (the launcher itself included: renamed to
-//! .old while it runs, then restarted), and the game files of the payload into
-//! the install folder ("install" in the manifest).
+//! (tools/deploy/publish_update.ps1): `/updates/manifest.json` for Windows x64,
+//! `/updates/arm64/manifest.json` for Windows ARM64, `/updates/linux/manifest.json`
+//! for Linux and `/updates/macos/manifest.json` for macOS. The launcher downloads
+//! the files whose SHA-256 differs from its own (gzip over HTTPS), checks them,
+//! and swaps them in: its own files beside it (the launcher itself included:
+//! renamed to .old while it runs, then restarted), and the game files of the
+//! payload into the install folder ("install" in the manifest).
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -16,11 +17,12 @@ use crate::http;
 use crate::join_rel;
 use crate::paths;
 
-/// Whether this build may install the server's releases. The Windows update
-/// channel publishes the x64 port only: on Windows ARM64 its payload would
-/// replace the ARM64 game program and runtime with x64 binaries, so an ARM64
-/// build updates by downloading a newer release zip instead.
-pub const SERVER_UPDATES: bool = !cfg!(all(windows, target_arch = "aarch64"));
+/// Whether this build may install the server's releases. Every platform has its
+/// own channel (`channel()`): Windows x64 `/updates`, Windows ARM64
+/// `/updates/arm64`, Linux `/updates/linux` and macOS `/updates/macos`. The ARM64
+/// channel carries the ARM64 game program and runtime, so an ARM64 launcher never
+/// pulls the x64 payload of the Windows channel.
+pub const SERVER_UPDATES: bool = true;
 
 /// Shown by a build with no server update channel.
 pub const NO_SERVER_UPDATES: &str = "This is the ARM64 build: download a newer RinkSide ARM64 release zip to update.";
@@ -29,6 +31,8 @@ pub const NO_SERVER_UPDATES: &str = "This is the ARM64 build: download a newer R
 pub fn channel() -> &'static str {
     if cfg!(target_os = "macos") {
         "/updates/macos"
+    } else if cfg!(all(windows, target_arch = "aarch64")) {
+        "/updates/arm64"
     } else if cfg!(windows) {
         "/updates"
     } else {
@@ -557,16 +561,35 @@ mod tests {
     }
 
     #[test]
-    fn arm64_builds_never_pull_the_server_channel() {
-        assert_eq!(super::SERVER_UPDATES, !cfg!(all(windows, target_arch = "aarch64")));
-        if super::SERVER_UPDATES {
-            return;
-        }
+    fn server_updates_are_on_for_every_platform() {
+        assert!(super::SERVER_UPDATES);
+        let expected = if cfg!(target_os = "macos") {
+            "/updates/macos"
+        } else if cfg!(all(windows, target_arch = "aarch64")) {
+            "/updates/arm64"
+        } else if cfg!(windows) {
+            "/updates"
+        } else {
+            "/updates/linux"
+        };
+        assert_eq!(super::channel(), expected);
+    }
+
+    #[test]
+    fn arm64_builds_update_from_the_arm64_channel() {
+        // The ARM64 launcher pulls the ARM64 release (its own game program and
+        // runtime), never the x64 payload of the Windows channel.
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        assert_eq!(super::channel(), "/updates/arm64");
         let dir = test_dir("arm64");
-        // Port 1 isn't listening: any network attempt would fail differently.
-        let r = super::run_update("http://127.0.0.1:1", &dir, None, dir.join("hashes.json"), &AtomicU32::new(0), "");
-        assert_eq!(r.err().as_deref(), Some(super::NO_SERVER_UPDATES));
-        assert!(!dir.join("hashes.json").exists());
+        let (base, server) = serve(vec![(200, manifest()), (200, b"hi".to_vec())]);
+        let r = super::run_update(&base, &dir, None, dir.join("hashes.json"), &AtomicU32::new(0), "").unwrap();
+        assert_eq!(r.changed, 1);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"hi");
+        let heads = server.join().unwrap();
+        let channel = super::channel();
+        assert!(heads[0].starts_with(&format!("get {channel}/manifest.json ")), "{heads:?}");
+        assert!(heads[1].starts_with(&format!("get {channel}/1.0/a.txt ")), "{heads:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

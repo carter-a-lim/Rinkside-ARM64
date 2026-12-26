@@ -266,3 +266,11 @@ repository names no server. It uploads the release to `/opt/nhl/updates/<version
 switches `manifest.json` to it last (the previous version is kept). Files unchanged
 since the live version are not uploaded but hard-linked from its folder. The
 zip from `package_online.ps1` is only needed for new players.
+
+Windows ARM64 releases use their own channel: `package_online.ps1 -Arm64` stages the
+ARM64 payload (no `amd_fidelityfx_vk.dll`, `port_build win-arm64-vk-opt`) as
+`out\release\RinkSide-<version>-arm64.zip` and `rinkside-setup-arm64.exe`, and
+`publish_update.ps1 -Platform arm64` publishes them to `/opt/nhl/updates/arm64/`
+(manifest `/updates/arm64/manifest.json`, zip `/updates/download/RinkSide-arm64.zip`,
+setup `/updates/download/rinkside-setup-arm64.exe`). The ARM64 launcher updates from
+that channel; the x64 channel is untouched.
