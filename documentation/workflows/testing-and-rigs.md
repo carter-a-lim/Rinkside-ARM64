@@ -819,7 +819,7 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
 - `bench` runs on Linux too (2026-12-26): `--blaze` a script with `exec taskset -c 0,2 <server>` holds the server to two cores.
 - `eashlstats [--blaze2 B] [--data dump.sql]` (about 25 s with two builds, needs PostgreSQL; `statsquery.rs`): every EASHL stat group
   at every position, every player's career and lobby card, and the player boards, over 60 players and 600 made-up games, then
-  again with later columns and tables missing. Fails when a database connection holds over 8 MB afterwards. With `--blaze2`
+  again with later columns and tables missing. Fails when a database connection holds over 14 MB afterwards. With `--blaze2`
   (a build from before the change) both must give the same answers, listed in `differences-*.txt` if not: run it for any change to
   `eashl_stats::count_sql`. `--data` (with `RINKSIDE_PG_BIN` only) asks about a `pg_dump` of `reports_otp`, `games`,
   `eashl_games`, `eashl_outcomes`, `eashl_walkovers`, `forfeits` and `forfeit_players` instead (571 players: 110 s). 2026-12-23, that data,
