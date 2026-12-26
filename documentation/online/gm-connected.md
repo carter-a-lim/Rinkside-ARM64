@@ -193,8 +193,10 @@ transaction wrote something (`total_changes` moved: a bad read once dropped ever
 always released (a raised BEGIN/COMMIT once held it forever and GM Connected stopped answering until a restart).
 
 In-memory cache: `Store.cache[(league, coll)] -> {stored key: record}` filled by `doc_map`, updated by `cached_put`;
-`CACHED_LEAGUES` = 6 leagues stay parsed (a league is ~30 MB parsed), the others are evicted by `used()` and memory is
-returned with `release_memory()`. Callers of `doc_map`/`docs` get SHARED records and must copy before changing one.
+at most `CACHED_LEAGUES` = 6 leagues stay parsed (a league is 20-30 MB parsed), the others are evicted by `used()` and memory
+is returned with `release_memory()`. A league unused for `LEAGUE_IDLE` (5 minutes; `RINKSIDE_TEST_LEAGUE_IDLE_MS` for tests) goes
+too (`Store::drop_idle`, from the `gmc-idle` thread); its next request reads it again (80 ms for 4,400 players). Before
+2026-12-26 six stayed for good, ~100 MB of the match server's 155 in production. Callers of `doc_map`/`docs` get SHARED records and must copy before changing one.
 `drop_stale_snapshots` (at start) deletes advance snapshots older than `TICK_SNAPSHOT_DAYS` = 7 (and adds the `at`
 column to old dbs).
 
