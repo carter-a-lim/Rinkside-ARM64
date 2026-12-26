@@ -237,6 +237,7 @@ void ThreadProbeOnFrame();  // shared/diagnostics/thread_probe.cpp
 void ThreadProbeMark(const PPCContext& ctx, const char* what);
 void ScoreProbeOnFrame();  // online/client/diagnostics/score_probe.cpp
 namespace visual_integrity_diag { void OnFrame(); }
+namespace faceoff_diag { void OnFrame(); }  // shared/diagnostics/faceoff_diag.cpp
 }
 
 // Input-manager update: reads all four pads (XamInputGetState) and folds them
@@ -271,6 +272,7 @@ REX_HOOK_RAW(__imp__VdSwap) {
 #ifndef __APPLE__
   nhl::ScoreProbeOnFrame();
   nhl::visual_integrity_diag::OnFrame();
+  nhl::faceoff_diag::OnFrame();
 #endif
   nhl::probe::OnPresent();
   if (nhl::netplay::Active()) {

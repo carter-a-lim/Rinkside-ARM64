@@ -213,6 +213,9 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE online/client/diagnostics/score_probe.cpp)
     # Bounded screenshot/state pairs for intermittent visual transform defects.
     target_sources(nhllegacy PRIVATE shared/diagnostics/visual_integrity_diag.cpp)
+    # Faceoff referee diagnostic (NHL_FACEOFF_DIAG=1): logs each centre draw and
+    # captures a screenshot when the referee stays short of the dot.
+    target_sources(nhllegacy PRIVATE shared/diagnostics/faceoff_diag.cpp)
     # Guest frame-rate cap (fps_cap setting / NHL_FPS_CAP), pass-through otherwise.
     target_sources(nhllegacy PRIVATE shared/performance/frame_pacing.cpp)
     # Pre-recorded shader/pipeline storage merged on boot (shader_seed.* by the exe).
