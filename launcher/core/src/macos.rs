@@ -1,6 +1,8 @@
 //! Launch the matching signed local game bundle. Let its Finder entry point
 //! own Metal options, account isolation, chat and online roster validation.
-use crate::{config::Config, game_settings::GameSettings, paths, updater};
+use crate::{config::Config, game_settings::GameSettings, paths};
+#[cfg(feature = "network")]
+use crate::updater;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -80,9 +82,13 @@ pub fn start(cfg: &Config, env: &BTreeMap<String, String>) -> Result<Child, Stri
         if cfg.server.trim_end_matches('/') != crate::config::DEFAULT_SERVER {
             return Err("Use the standalone Mac client for private servers.".into());
         }
+        #[cfg(feature = "network")]
+        let version = updater::release_version(&paths::exe_dir());
+        #[cfg(not(feature = "network"))]
+        let version = "dev".to_string();
         data = serde_json::to_vec(&serde_json::json!({
           "ticket":ticket,"token":cfg.token,"id":cfg.id_name(),"name":cfg.username,
-          "server":crate::config::DEFAULT_SERVER,"version":updater::release_version(&paths::exe_dir())
+          "server":crate::config::DEFAULT_SERVER,"version":version
         })).map_err(|e| e.to_string())?;
     }
     let mut child = cmd

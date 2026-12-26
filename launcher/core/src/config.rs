@@ -100,7 +100,10 @@ impl Default for Config {
             roster_mod: String::new(),
             mods: Vec::new(),
             sx_path: String::new(),
+            #[cfg(feature = "network")]
             auto_update: crate::updater::SERVER_UPDATES,
+            #[cfg(not(feature = "network"))]
+            auto_update: false,
             runner: "auto".into(),
             proton_dir: String::new(),
             theme: "light".into(),
