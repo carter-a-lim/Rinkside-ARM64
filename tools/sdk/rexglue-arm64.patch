@@ -1,3 +1,48 @@
+diff --git a/include/rex/codegen/config.h b/include/rex/codegen/config.h
+index 418d0c5d..1878adbd 100644
+--- a/include/rex/codegen/config.h
++++ b/include/rex/codegen/config.h
+@@ -71,6 +71,31 @@ struct FunctionEntry {
+   std::string name;  // optional, defaults to "sub_XXXXXXXX"
+ };
+ 
++/** How a vector float instruction is emitted. */
++enum class VectorMath : uint8_t {
++  kFast,  /**< Host SSE arithmetic, rounding and denormal results differ from the guest. */
++  kExact, /**< Bit exact guest results. */
++};
++
++/**
++ * TOML table `[vector_math]`, each key `"fast"` or `"exact"`. A key covers the 128 forms of its
++ * instruction. vlogefp is always exact. The fres and frsqrte keys cover the scalar estimates.
++ *
++ * Unlike upstream, the defaults here keep the instructions that fixed the NHL Legacy glitches
++ * exact (estimates and dot products) and use the old fast emission for multiply-add.
++ */
++struct VectorMathConfig {
++  VectorMath vmaddfp = VectorMath::kFast;     /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
++  VectorMath vnmsubfp = VectorMath::kFast;    /**< vnmsubfp and vnmsubfp128. */
++  VectorMath vmsum3fp128 = VectorMath::kExact; /**< vmsum3fp128. */
++  VectorMath vmsum4fp128 = VectorMath::kExact; /**< vmsum4fp128. */
++  VectorMath vrefp = VectorMath::kExact;       /**< vrefp and vrefp128. */
++  VectorMath vrsqrtefp = VectorMath::kExact;   /**< vrsqrtefp and vrsqrtefp128. */
++  VectorMath vexptefp = VectorMath::kExact;    /**< vexptefp and vexptefp128. */
++  VectorMath fres = VectorMath::kExact;        /**< fres. */
++  VectorMath frsqrte = VectorMath::kExact;     /**< frsqrte. */
++};
++
+ struct RecompilerConfig {
+   // === Required user-provided fields ===
+   std::string projectName = "rex";  ///< Project name for output files
+@@ -94,6 +119,8 @@ struct RecompilerConfig {
+   uint32_t dataRegionThreshold = 16;  ///< Consecutive invalid instructions to mark as data region
+   uint32_t largeFunctionThreshold = 1048576;  ///< 1MB - warn if function exceeds this size
+ 
++  VectorMathConfig vectorMath;  ///< TOML table `[vector_math]`.
++
+   // Optional override for DLL module flag. If unset, the orchestrator infers
+   // from the module's position in the manifest (entrypoint = false, modules = true).
+   std::optional<bool> isDll;
 diff --git a/include/rex/graphics/pipeline/shader/interpreter.h b/include/rex/graphics/pipeline/shader/interpreter.h
 index 9a90df25..52a55c9d 100644
 --- a/include/rex/graphics/pipeline/shader/interpreter.h
@@ -1573,10 +1618,10 @@ index 93d87b93..c43ec885 100644
  // Vector Shift Left by Octet - shift entire vector left by bytes in bits [121:124] of vB
 diff --git a/include/rex/ppc/multiply_add.h b/include/rex/ppc/multiply_add.h
 new file mode 100644
-index 00000000..99e6d2cd
+index 00000000..90bd66fb
 --- /dev/null
 +++ b/include/rex/ppc/multiply_add.h
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,325 @@
 +/**
 + * @file        ppc/multiply_add.h
 + *
@@ -1593,6 +1638,9 @@ index 00000000..99e6d2cd
 +
 +#include <simde/x86/fma.h>
 +#include <simde/x86/sse4.1.h>
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE)
++#include <arm_neon.h>
++#endif
 +
 +#include <rex/ppc/estimate.h>
 +#include <rex/types.h>
@@ -1771,7 +1819,7 @@ index 00000000..99e6d2cd
 +  return simde_mm_castsi128_ps(result);
 +}
 +
-+#if defined(__FMA__)
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE) || defined(__FMA__)
 +/**
 + * Computes the fused multiply add of 4 lanes, or its negated subtract form, with the host fused
 + * instruction. The operands are flushed first, so the host denormals are zero mode does not
@@ -1779,6 +1827,9 @@ index 00000000..99e6d2cd
 + * either. A NaN result lane, which covers a NaN operand and an invalid product or sum, and a result
 + * of exactly the smallest normal go to MultiplyAddFull. The host detects a tiny result after
 + * rounding and the guest before it, so only that magnitude can differ between the two.
++ *
++ * On ARM64 the fused instruction is NEON vfmaq_f32/vfmsq_f32; the x86 __FMA__ path uses
++ * simde_mm_fmadd_ps/simde_mm_fmsub_ps.
 + *
 + * @tparam Negate True for -(a * b - c).
 + * @param a The first multiplier.
@@ -1791,8 +1842,17 @@ index 00000000..99e6d2cd
 +  const auto flushed_a = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(a)));
 +  const auto flushed_b = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(b)));
 +  const auto flushed_c = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(c)));
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE)
++  // vfmaq_f32(c, a, b) = a * b + c. The negated subtract form computes a * b - c as
++  // vfmaq_f32(-c, a, b) and flips the sign afterwards, so the zero signs match the x86 path.
++  const auto raw = Negate ? vfmaq_f32(vnegq_f32(flushed_c), flushed_a, flushed_b)
++                          : vfmaq_f32(flushed_c, flushed_a, flushed_b);
++  constexpr bool kNegateAfter = Negate;
++#else
 +  const auto raw = Negate ? simde_mm_fmsub_ps(flushed_a, flushed_b, flushed_c)
 +                          : simde_mm_fmadd_ps(flushed_a, flushed_b, flushed_c);
++  constexpr bool kNegateAfter = Negate;
++#endif
 +  const auto bits = simde_mm_castps_si128(raw);
 +  const auto magnitude = simde_mm_andnot_si128(Set(kSign32), bits);
 +  const auto unordered = simde_mm_castps_si128(simde_mm_cmpunord_ps(raw, raw));
@@ -1802,7 +1862,7 @@ index 00000000..99e6d2cd
 +  }
 +  const auto tiny = simde_mm_cmpgt_epi32(Set(0x00800000u), magnitude);
 +  auto result = Select(tiny, simde_mm_and_si128(bits, Set(kSign32)), bits);
-+  if constexpr (Negate) {
++  if constexpr (kNegateAfter) {
 +    result = simde_mm_xor_si128(result, Set(kSign32));
 +  }
 +  return simde_mm_castsi128_ps(result);
@@ -1821,7 +1881,7 @@ index 00000000..99e6d2cd
 + */
 +template <bool Negate>
 +inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) {
-+#if defined(__FMA__)
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE) || defined(__FMA__)
 +  if (flush) [[likely]] {
 +    return MultiplyAddFused<Negate>(a, b, c);
 +  }
@@ -2218,7 +2278,7 @@ index 24894f2e..1e0ca1ea 100644
  bool build_cctpl(BuilderContext& ctx);
  bool build_cctpm(BuilderContext& ctx);
 diff --git a/src/codegen/builders/floating_point.cpp b/src/codegen/builders/floating_point.cpp
-index 8f446d2d..096c5fad 100644
+index 8f446d2d..f23581ea 100644
 --- a/src/codegen/builders/floating_point.cpp
 +++ b/src/codegen/builders/floating_point.cpp
 @@ -59,8 +59,8 @@ bool build_fcfid(BuilderContext& ctx) {
@@ -2265,11 +2325,16 @@ index 8f446d2d..096c5fad 100644
        "simde_mm_cvttsd_si32(simde_mm_load_sd(&{1}.f64));",
        ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
    return true;
-@@ -267,14 +267,14 @@ bool build_fnmsubs(BuilderContext& ctx) {
+@@ -267,14 +267,24 @@ bool build_fnmsubs(BuilderContext& ctx) {
  
  bool build_fres(BuilderContext& ctx) {
    ctx.emit_set_flush_mode(false);
 -  ctx.println("\t{}.f64 = double(float(1.0 / {}.f64));", ctx.f(ctx.insn.operands[0]),
++  if (ctx.config().vectorMath.fres == VectorMath::kFast) {
++    ctx.println("\t{}.f64 = double(float(1.0 / {}.f64));", ctx.f(ctx.insn.operands[0]),
++                ctx.f(ctx.insn.operands[1]));
++    return true;
++  }
 +  ctx.println("\t{}.f64 = rex::ppc::ReciprocalEstimate({}.f64);", ctx.f(ctx.insn.operands[0]),
                ctx.f(ctx.insn.operands[1]));
    return true;
@@ -2278,6 +2343,11 @@ index 8f446d2d..096c5fad 100644
  bool build_frsqrte(BuilderContext& ctx) {
    ctx.emit_set_flush_mode(false);
 -  ctx.println("\t{}.f64 = double(float(1.0 / sqrt({}.f64)));", ctx.f(ctx.insn.operands[0]),
++  if (ctx.config().vectorMath.frsqrte == VectorMath::kFast) {
++    ctx.println("\t{}.f64 = double(float(1.0 / sqrt({}.f64)));", ctx.f(ctx.insn.operands[0]),
++                ctx.f(ctx.insn.operands[1]));
++    return true;
++  }
 +  ctx.println("\t{}.f64 = rex::ppc::ReciprocalSqrtEstimate({}.f64);", ctx.f(ctx.insn.operands[0]),
                ctx.f(ctx.insn.operands[1]));
    return true;
@@ -2427,7 +2497,7 @@ index b2d70f53..a9277c3c 100644
  }
  
 diff --git a/src/codegen/builders/vector.cpp b/src/codegen/builders/vector.cpp
-index cbdd7f79..cc8932de 100644
+index cbdd7f79..f688c4a8 100644
 --- a/src/codegen/builders/vector.cpp
 +++ b/src/codegen/builders/vector.cpp
 @@ -13,6 +13,7 @@
@@ -2438,9 +2508,18 @@ index cbdd7f79..cc8932de 100644
  
  #include <simde/x86/sse.h>
  
-@@ -93,21 +94,19 @@ bool build_vmulfp128(BuilderContext& ctx) {
+@@ -92,22 +93,38 @@ bool build_vmulfp128(BuilderContext& ctx) {
+ 
  bool build_vmaddfp(BuilderContext& ctx) {
    ctx.emit_set_flush_mode(true);
++  if (ctx.config().vectorMath.vmaddfp == VectorMath::kFast) {
++    ctx.println(
++        "\tsimde_mm_store_ps({}.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
++        "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)));",
++        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]),
++        ctx.v(ctx.insn.operands[3]));
++    return true;
++  }
    ctx.println(
 -      "\tsimde_mm_store_ps({}.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
 -      "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)));",
@@ -2454,6 +2533,16 @@ index cbdd7f79..cc8932de 100644
  bool build_vnmsubfp(BuilderContext& ctx) {
 -  // vnmsubfp: vD = -(vA * vB - vC) - negation done by XOR with sign bit (0x80000000)
    ctx.emit_set_flush_mode(true);
++  if (ctx.config().vectorMath.vnmsubfp == VectorMath::kFast) {
++    ctx.println(
++        "\tsimde_mm_store_ps({}.f32, "
++        "simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
++        "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)), "
++        "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));",
++        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]),
++        ctx.v(ctx.insn.operands[3]));
++    return true;
++  }
    ctx.println(
        "\tsimde_mm_store_ps({}.f32, "
 -      "simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
@@ -2464,13 +2553,17 @@ index cbdd7f79..cc8932de 100644
        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]),
        ctx.v(ctx.insn.operands[3]));
    return true;
-@@ -126,56 +125,27 @@ bool build_vminfp(BuilderContext& ctx) {
+@@ -126,56 +143,60 @@ bool build_vminfp(BuilderContext& ctx) {
  }
  
  bool build_vrefp(BuilderContext& ctx) {
 -  // TODO: see if we can use rcp safely
    ctx.emit_set_flush_mode(true);
 -  ctx.emit_vec_fp_unary_expr("simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_load_ps({vA}.f32))");
++  if (ctx.config().vectorMath.vrefp == VectorMath::kFast) {
++    ctx.emit_vec_fp_unary_expr("simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_load_ps({vA}.f32))");
++    return true;
++  }
 +  ctx.emit_vec_fp_unary_expr("rex::ppc::simd::ReciprocalEstimate(simde_mm_load_ps({vA}.f32))");
    return true;
  }
@@ -2478,6 +2571,11 @@ index cbdd7f79..cc8932de 100644
  bool build_vrsqrtefp(BuilderContext& ctx) {
 -  // TODO: see if we can use rsqrt safely
    ctx.emit_set_flush_mode(true);
++  if (ctx.config().vectorMath.vrsqrtefp == VectorMath::kFast) {
++    ctx.emit_vec_fp_unary_expr(
++        "simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(simde_mm_load_ps({vA}.f32)))");
++    return true;
++  }
    ctx.emit_vec_fp_unary_expr(
 -      "simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(simde_mm_load_ps({vA}.f32)))");
 +      "rex::ppc::simd::ReciprocalSqrtEstimate(simde_mm_load_ps({vA}.f32))");
@@ -2511,6 +2609,30 @@ index cbdd7f79..cc8932de 100644
 -      "simde_mm_mul_ps(p, simde_mm_castsi128_ps(exp_bits)));",
 -      vD);
 -  ctx.println("\t}}");
++  if (ctx.config().vectorMath.vexptefp == VectorMath::kFast) {
++    auto vD = ctx.v(ctx.insn.operands[0]);
++    auto vA = ctx.v(ctx.insn.operands[1]);
++    ctx.println("\t{{");
++    ctx.println("\t\tsimde__m128 x = simde_mm_load_ps({}.f32);", vA);
++    ctx.println(
++        "\t\tsimde__m128 n = simde_mm_round_ps(x, "
++        "SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);");
++    ctx.println("\t\tsimde__m128 f = simde_mm_sub_ps(x, n);");
++    ctx.println("\t\tsimde__m128 p = simde_mm_set1_ps(1.8775767e-3f);");
++    ctx.println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(8.9893397e-3f));");
++    ctx.println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(5.5826318e-2f));");
++    ctx.println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(2.4015361e-1f));");
++    ctx.println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(6.9315308e-1f));");
++    ctx.println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(1.0f));");
++    ctx.println("\t\tsimde__m128i exp_bits = simde_mm_slli_epi32(");
++    ctx.println("\t\t\tsimde_mm_add_epi32(simde_mm_cvttps_epi32(n), simde_mm_set1_epi32(127)), 23);");
++    ctx.println(
++        "\t\tsimde_mm_store_ps({}.f32, "
++        "simde_mm_mul_ps(p, simde_mm_castsi128_ps(exp_bits)));",
++        vD);
++    ctx.println("\t}}");
++    return true;
++  }
 +  ctx.emit_vec_fp_unary_expr("rex::ppc::simd::Exp2Estimate(simde_mm_load_ps({vA}.f32))");
    return true;
  }
@@ -2525,13 +2647,20 @@ index cbdd7f79..cc8932de 100644
    return true;
  }
  
-@@ -184,22 +154,19 @@ bool build_vlogefp(BuilderContext& ctx) {
+@@ -184,22 +205,33 @@ bool build_vlogefp(BuilderContext& ctx) {
  //=============================================================================
  
  bool build_vmsum3fp128(BuilderContext& ctx) {
 -  // 3-element dot product accounting for guest->host vector element reversal
 -  // 0xEF = dot(yzw) with result broadcast to all elements (see constants doc)
    ctx.emit_set_flush_mode(true);
++  if (ctx.config().vectorMath.vmsum3fp128 == VectorMath::kFast) {
++    ctx.println(
++        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
++        "simde_mm_load_ps({}.f32), 0xEF));",
++        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
++    return true;
++  }
    ctx.println(
 -      "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
 -      "simde_mm_load_ps({}.f32), 0xEF));",
@@ -2544,6 +2673,13 @@ index cbdd7f79..cc8932de 100644
  bool build_vmsum4fp128(BuilderContext& ctx) {
 -  // 4-element dot product: 0xFF = all 4 elements, result to all (see constants doc)
    ctx.emit_set_flush_mode(true);
++  if (ctx.config().vectorMath.vmsum4fp128 == VectorMath::kFast) {
++    ctx.println(
++        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
++        "simde_mm_load_ps({}.f32), 0xFF));",
++        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
++    return true;
++  }
    ctx.println(
 -      "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
 -      "simde_mm_load_ps({}.f32), 0xFF));",
@@ -2552,7 +2688,7 @@ index cbdd7f79..cc8932de 100644
        ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
    return true;
  }
-@@ -1399,9 +1366,9 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+@@ -1399,9 +1431,9 @@ bool build_vupkd3d128(BuilderContext& ctx) {
  
      case 1:  // NORMSHORT2 - unpack 2 shorts to floats (3.0+X form)
        for (size_t i = 0; i < 2; i++) {
@@ -2565,7 +2701,7 @@ index cbdd7f79..cc8932de 100644
        }
        ctx.println("\t{}.f32[1] = 0.0f;", ctx.v_temp());
        ctx.println("\t{}.f32[0] = 1.0f;", ctx.v_temp());
-@@ -1416,22 +1383,14 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+@@ -1416,22 +1448,14 @@ bool build_vupkd3d128(BuilderContext& ctx) {
        //         z --> Guest element 2 (host u32[1]), w --> Guest element 3 (host u32[0])
        auto vSrc = ctx.v(ctx.insn.operands[1]);
        auto vDst = ctx.v(ctx.insn.operands[0]);
@@ -2595,7 +2731,7 @@ index cbdd7f79..cc8932de 100644
        break;
      }
  
-@@ -1464,13 +1423,12 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+@@ -1464,13 +1488,12 @@ bool build_vupkd3d128(BuilderContext& ctx) {
      {
        // Unpack 4 shorts from Guest elements 2-3 (host u16[0-3]) to 4 floats
        // Guest element order is reversed in host arrays
@@ -2613,7 +2749,7 @@ index cbdd7f79..cc8932de 100644
        break;
      }
  
-@@ -1502,19 +1460,15 @@ bool build_vupkd3d128(BuilderContext& ctx) {
+@@ -1502,19 +1525,15 @@ bool build_vupkd3d128(BuilderContext& ctx) {
        auto vSrc = ctx.v(ctx.insn.operands[1]);
        auto vDst = ctx.v(ctx.insn.operands[0]);
        // Format: w(4 bits):z(20 bits):y(20 bits):x(20 bits) in 64 bits
@@ -2642,6 +2778,47 @@ index cbdd7f79..cc8932de 100644
        break;
      }
  
+diff --git a/src/codegen/config.cpp b/src/codegen/config.cpp
+index c0b85790..6406918a 100644
+--- a/src/codegen/config.cpp
++++ b/src/codegen/config.cpp
+@@ -152,6 +152,36 @@ void ApplyToml(const toml::table& toml, RecompilerConfig& cfg, const std::string
+     }
+   }
+ 
++  // --- [vector_math] section: per-instruction fast or exact emission ---
++  if (auto* vectorMathTable = toml["vector_math"].as_table()) {
++    auto& vm = cfg.vectorMath;
++    const std::pair<const char*, VectorMath*> keys[] = {
++        {"vmaddfp", &vm.vmaddfp},
++        {"vnmsubfp", &vm.vnmsubfp},
++        {"vmsum3fp128", &vm.vmsum3fp128},
++        {"vmsum4fp128", &vm.vmsum4fp128},
++        {"vrefp", &vm.vrefp},
++        {"vrsqrtefp", &vm.vrsqrtefp},
++        {"vexptefp", &vm.vexptefp},
++        {"fres", &vm.fres},
++        {"frsqrte", &vm.frsqrte},
++    };
++    for (const auto& [key, mode] : keys) {
++      auto v = (*vectorMathTable)[key].value<std::string>();
++      if (!v) {
++        continue;
++      }
++      if (*v == "fast") {
++        *mode = VectorMath::kFast;
++      } else if (*v == "exact") {
++        *mode = VectorMath::kExact;
++      } else {
++        REXCODEGEN_WARN("[config] {}: key 'vector_math.{}' should be \"fast\" or \"exact\"", filePath,
++                        key);
++      }
++    }
++  }
++
+   // --- Keyed tables: additive, same key = last wins ---
+ 
+   // [rexcrt]
 diff --git a/src/codegen/instruction_dispatch.cpp b/src/codegen/instruction_dispatch.cpp
 index 40ae2699..e1245555 100644
 --- a/src/codegen/instruction_dispatch.cpp
