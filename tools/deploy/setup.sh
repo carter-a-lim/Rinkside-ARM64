@@ -442,6 +442,10 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+# Room for every player connecting at once (after a restart): connections past the queue are dropped.
+printf 'net.core.somaxconn = 16384\nnet.ipv4.tcp_max_syn_backlog = 16384\n' > /etc/sysctl.d/60-rinkside.conf
+sysctl -q -p /etc/sysctl.d/60-rinkside.conf || true
+
 # The VM's own firewall (Oracle's Ubuntu images reject everything but SSH).
 open_port() {
   iptables -C INPUT -p "$1" --dport "$2" -j ACCEPT 2>/dev/null || iptables -I INPUT -p "$1" --dport "$2" -j ACCEPT
