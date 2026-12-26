@@ -21,8 +21,9 @@ use crate::eashl::{ok, rows, stats};
 use crate::fakematch::FakeMatch;
 use crate::pg::Pg;
 
-/// The most one connection may hold once it ran every text (a new one: about 1.3 MB).
-const MAX_CONNECTION_MB: f64 = 8.0;
+/// The most one connection may hold once it ran every text (a new one: about 1.3 MB). A quiet server asks them all
+/// on one connection (blazeserver `Db::pick`): 10 MB, where 17 taken in turn held up to 7 each.
+const MAX_CONNECTION_MB: f64 = 14.0;
 const KEY: &str = "harness-observer-key";
 const CLIENTS: usize = 8;
 /// Ids a stats request; the server answers them one after another.
@@ -34,7 +35,7 @@ const BOARDS: [&str; 7] = ["ClubPlayerPointsLB", "ClubPlayerGoalsLB", "ClubPlaye
 
 /// 60 players in 600 games of six: wins, overtime, quits, games never finished, reports without a
 /// position, ranked and unranked, EASHL and not, forfeits, substitutes, walkovers (one of them reported).
-const SEED: &str = "SELECT setseed(0.5);
+pub const SEED: &str = "SELECT setseed(0.5);
 ALTER TABLE games ADD COLUMN IF NOT EXISTS rank BOOLEAN, ADD COLUMN IF NOT EXISTS ovrt BIGINT, ADD COLUMN IF NOT EXISTS shoo BIGINT;
 DO $$ DECLARE c TEXT; BEGIN
   FOREACH c IN ARRAY string_to_array('post,swin,gwin,got,gendphase,quit,disc,sgls,sass,sgwg,sppg,sshg,splu,spim,soff,sfgt,sftw,sfot,sfow,shit,sbs,ssht,sdkm,sdek,sgva,stak,sscc,sscg,gsht,gsav,gso,gsop,gmin,gdsv,gbsh,gbsv,gpns,gpsv,sovr,spos,stem,ssta,govr,gpos,gtem,gsta', ',') LOOP
@@ -75,7 +76,7 @@ struct Asked {
 }
 
 /// What PostgreSQL holds for each connection of the server, from its log.
-fn memory(pg: &Pg) -> Result<Vec<f64>, String> {
+pub fn memory(pg: &Pg) -> Result<Vec<f64>, String> {
     let before = pg.log().len();
     let n: usize = pg.sql("SELECT count(pg_log_backend_memory_contexts(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")?.parse().map_err(e)?;
     let deadline = Instant::now() + Duration::from_secs(10);

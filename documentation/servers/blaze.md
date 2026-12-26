@@ -189,8 +189,9 @@ minutes; test rigs only). Units also set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=
 `game-server-provider-config.yml` is read by `online/zamboni/ZamboniGameServerProvider` (not by this
 project) from the same working directory. Keys: `MatchmakingServers` (IPs allowed to call the provider; the
 C# default is a hardcoded external IP plus 127.0.0.1, the setup scripts write `127.0.0.1`), `PublicIp`
-(`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `MatchServerUrl`/
-`MatchServerKey` (provider telemetry). Production slots: a 17600-17650, b 17650-17700 (ZProtocol 3737/3738);
+(`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `RelayHosts` (relay processes the matches share; default one for each CPU
+on Linux, 0 = a process for each match, the default elsewhere), `MatchServerUrl`/
+`MatchServerKey` (provider telemetry). Production slots: a 17700-22700, b 22700-27700 (ZProtocol 3737/3738);
 staging uses 17600-17610 and 17610-17620 (see `tools/deploy/staging/compose.yml`). More in [zamboni.md](zamboni.md).
 Two classes are both called `GameServerProviderConfig`: `online/blazeserver/GameServerProviderConfig.cs` (a
 ping-site entry inside `zamboni-config.yml`) and the provider project's (the separate YAML file).
@@ -290,6 +291,10 @@ opened for a friend, cannot take a searcher's team, and the searcher gets "An er
 Ultimate Team info to your opponent" (production, 2026-12-14 to 24: 37 of 37 failed, one idle host turning away every HUT
 search). Two HUT searches are paired with each other; a friend still gets in with `joinGame`. Test: the Blaze harness's
 "HUT searches".
+A game holds the seats of the players a search is bringing in (`Game.expected`) until they are in or given up: a
+third search used to be put into a pair's game before its second player was (seen when the 5 s matching tick fell
+between the two joins), who then got GAME_FULL.
+
 A search whose game cannot be made or joined (`SendToMatchMakingGame`, `JoinOpenGame` throwing) is told
 `SESSION_TERMINATED` (`SearchFailed`) unless its player got into the game; a rule named twice, unnamed or without a
 value is skipped when the game's attributes are built (`ToStringDictionary`).
@@ -792,21 +797,27 @@ copies only add rows (`WhoReportedTuple`). `GetNextGameId` can overflow at 2^63 
 The Rust port makes the same tables with the same statements (`online/rust/crates/blazeserver/src/db/`); either
 server opens a database the other made (`rinkside-blaze-harness dbcompat`, [blaze-rust-port.md](blaze-rust-port.md)).
 
+Connections follow the load (`db/mod.rs` `Db::client`): a query takes the first shared connection that is not busy, and
+another opens in the background, up to 16, when every open one has `BUSY` = 2 queries. One unused for `IDLE` = 60 s closes;
+one always stays. Those for transactions open as needed, up to 24, and close the same way. `rinkside-blaze-harness dbpool`
+checks it; `RINKSIDE_TEST_DB_IDLE_MS` sets a shorter idle time. After 1,000 clients at once PostgreSQL went from 157 MB to
+42 MB; before 2026-12-26 it kept 170 MB, as 16 connections were taken in turn and never closed.
+
 PostgreSQL's memory (Rust server): each of a slot's connections (16 shared, up to 24 for transactions) keeps every
 different query text it ran, parsed and planned, for as long as it lives. A long text therefore costs its size times the
 connections, times two while a deploy runs both slots. The EASHL stats query (`eashl_stats::count_sql`) once repeated its
 conditions in each stat and had one text for each position: 1.3 MB a text, and production's PostgreSQL (2 GB of memory)
 was killed for it on 2026-12-23 (56 minutes without online matches). It now reads the player's counted games once (`mine`) and
-takes the position as a parameter. `rinkside-blaze-harness eashlstats` fails when a connection holds over 8 MB. On the
+takes the position as a parameter. `rinkside-blaze-harness eashlstats` fails when a connection holds over 14 MB. On the
 server, `SELECT pg_log_backend_memory_contexts(pid) FROM pg_stat_activity` writes what each connection holds to
 PostgreSQL's log (`CachedPlanSource` and `CachedPlanQuery` are these texts).
 
 ## Production and staging layout
 
 Production (Linux VM, `/opt/nhl`, systemd; `tools/deploy/setup.sh`): services `nhl-redirector` (TCP 42124),
-`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17600-17700), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
+`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17700-27699), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
 are loopback-only (the firewall drops other interfaces); an operator reaches them through an SSH tunnel. The relay port
-range 17600-17700 is open for UDP and TCP (TCP carries the spectator streams). Each slot
+range 17600-27699 is open for UDP and TCP (TCP carries the spectator streams). Each slot
 folder `/opt/nhl/slots/<a|b>/` holds `zamboni-config.yml`, `game-server-provider-config.yml`, `build/` (self-contained
 `blazeserver`), `result-queue/`, `logs/`, `drain`, and the HUT yml files; `/opt/nhl/slots/active` names the active port.
 Secrets (not in the repo): `/opt/nhl/server.key` (match server key), `db.key`, `observer.key`. `setup.sh` creates the

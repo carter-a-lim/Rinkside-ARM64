@@ -284,7 +284,7 @@ See `documentation/online/spectate-ui.md` (what players see, "To check" list). M
 
 Short version (full version `documentation/online/spectating-live-join.md`):
 
-1. The relay replays every TICK frame from the match's first round after `OK` (log in memory up to 32 MB, older 64 KB blocks spill to a temp file), preceded by the newest SNAP.
+1. The relay replays every TICK frame from the match's first round after `OK` (the newest 256 KB of the log in memory, older 64 KB blocks in a temp file), preceded by the newest SNAP.
 2. The spectator runs stock setup and the pre-game from record 1; `JoinGate` pushes the first record repeatedly until its own game-start milestone is taken (`mgr+0x15`).
 3. It picks the newest SNAP (under about 20 s old in the design), drops records until X, forces SYNCHING at X's A tick, loads the checkpoint at R (see hooks table in 3.5), then plays everything with the x8 clock to LIVE.
 4. At every later faceoff the copy takes its own milestone (it is now the players' state).

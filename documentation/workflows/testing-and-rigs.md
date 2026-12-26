@@ -84,6 +84,7 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Rust launcher / node tests | Run `cargo test --release --workspace -q` separately in `launcher/` and `online/rust/` |
 | Rust node end-to-end against real relays | `tools/tests/test_orchestrator_e2e.ps1` / `.cs` |
 | Black-box relay checks and benchmark (C# or Rust relay) | `online/rust/crates/relay-harness` (section 9, "Relay harness") |
+| A server update over matches in progress (setup.sh, nhl-blaze-deploy, rollback) | `tools/deploy/test/switch.sh <old package> <new package> <harness folder>` as root in WSL or on Linux (systemd-container, debootstrap): a throwaway Ubuntu with real systemd and PostgreSQL, no network; about 95 s; `$WORK/results.log` and each service's log. The Docker one for the C# server is `slots.sh` |
 | The Rust harnesses on Linux | Docker commands in section 10, "The Rust harnesses on Linux (Docker)"; results and glibc in [../servers/rust-linux.md](../servers/rust-linux.md) |
 | Blue/green deploy script tests in containers | `tools/deploy/test/slots.sh`, `tools/deploy/test/staging.sh` |
 | Blaze handlers over the real protocol: before sign-in, signed in, connection dropped mid-command; HUT viewCards list kinds; no handler exception in the server log | `tools/tests/test_blaze_protocol.ps1`, `tools/tests/test_blaze_protocol_client.cs` (throwaway database on the portable PostgreSQL, port 16867; artifacts in `out/blaze-protocol-<time>`) |
@@ -601,7 +602,12 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
   round trips and loss counted against the profile with a tolerance), `ctrlc` (a standalone relay in its own process
   group gets CTRL_BREAK on Windows, SIGINT elsewhere: exit 0, `Shutting down...`, `Server stopped`, Disconnect to the
   player, tick log `end` line),
+  `observer-late-join` (a 30 s match watched from its first round and joined late twice: every round arrives, and the
+  relay keeps only the newest 256 KB in memory),
   `deadlines` (30 s silent before the match, 60 s load deadline, 5 s stall in the match, 60 s never in the match).
+- `--hosted` (conformance and bench): the matches run in `rinkside-relay --host` processes, as Blaze runs them on Linux.
+  Bench sizes: `--hosts n`, `--players 2,6`, `--pump-ms n` (the harness wakes its players that often, one thread for
+  many: 5,000 matches need `--pump-ms 8` and about 13 of this PC's cores for the harness alone).
 - `bench --exe <relay> [--runs 3] [--seconds 20] [--matches 4] [--same-phase] [--baseline <json>]`: 4 concurrent
   matches of 2, 3 and 6 synthetic players (ZamboniSynth's input pattern), one managed relay process per match as the
   node runs them; samples every relay's CPU time, working set and private bytes every 100 ms, the machine's busy time
@@ -621,8 +627,7 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
 - `machine`: the machine info both reports carry (CPU, cores, RAM, OS, .NET and rustc versions, git commit; no host or
   user names).
 
-Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); the 32 MB observer spill to disk (inputs are now
-capped at 252 bytes, so filling it through a relay takes about 12 minutes of play); NAT port changes beyond one stray
+Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); NAT port changes beyond one stray
 endpoint; the Blaze side of the node link (`test_node_link.cs`, Blaze code); `test_observers.cs` (Blaze's observer
 tickets); timing equality with and without observers (too noisy on a shared machine).
 
@@ -813,9 +818,13 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   the month's start, read as the game does (by place in the tree) and as the website does, then the leaders' tags. Last, 585 players and 14,000
   made-up reports (production's size): the first count of every board must answer in 5 s (`boards-full.json`, to compare two
   builds; `postgres-slow.log`). PostgreSQL built without LLVM has no JIT, so a JIT slowdown shows only on one that has it.
+- `dbpool` (under 30 s, needs PostgreSQL; `dbpool.rs`): 48 clients ask at once, go quiet, ask again as connections close, and
+  after PostgreSQL dropped every connection. The HUT checks with `RINKSIDE_TEST_DB_IDLE_MS=50`, and the match harness' `gmc`
+  checks with `RINKSIDE_TEST_LEAGUE_IDLE_MS=5`, run with connections and parsed leagues dropped all the time.
+- `bench` runs on Linux too (2026-12-26): `--blaze` a script with `exec taskset -c 0,2 <server>` holds the server to two cores.
 - `eashlstats [--blaze2 B] [--data dump.sql]` (about 25 s with two builds, needs PostgreSQL; `statsquery.rs`): every EASHL stat group
   at every position, every player's career and lobby card, and the player boards, over 60 players and 600 made-up games, then
-  again with later columns and tables missing. Fails when a database connection holds over 8 MB afterwards. With `--blaze2`
+  again with later columns and tables missing. Fails when a database connection holds over 14 MB afterwards. With `--blaze2`
   (a build from before the change) both must give the same answers, listed in `differences-*.txt` if not: run it for any change to
   `eashl_stats::count_sql`. `--data` (with `RINKSIDE_PG_BIN` only) asks about a `pg_dump` of `reports_otp`, `games`,
   `eashl_games`, `eashl_outcomes`, `eashl_walkovers`, `forfeits` and `forfeit_players` instead (571 players: 110 s). 2026-12-23, that data,
@@ -832,7 +841,8 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   result): pairs make a lobby (createGame, joinGame, the host starts it), both leave, then every client searches for a
   Versus match at once and waits for its game; latency per step (`steps_ms`: create_game, join_game, join_to_setup,
   advance_game_state, remove_player, start_matchmaking, search_to_game, the last bound by the 5 s matchmaking tick)
-  and the phase's CPU and memory (`games.phase`). `--relayed`: `--games` with every game on an H2H relay (the
+  and the phase's CPU and memory (`games.phase`). `--dedicated`: `--games` with every game on `rinkside-relay`, as in
+  production (`--clients 10000` makes 5,000 matches). `--relayed`: `--games` with every game on an H2H relay (the
   provider in the server's process, ZamboniTopology Relayed), so each create and join also goes through ZProtocol.
   `--db`: the server on a PostgreSQL container emptied before each run
   and seeded with 50 clubs; after sign-in each client saves and loads a user setting and lists clubs (`findClubs`),

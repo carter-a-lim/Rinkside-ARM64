@@ -124,15 +124,16 @@ impl Game {
     }
 
     pub fn pump(&mut self) {
-        let mut buf = vec![0u8; 70000];
-        loop {
-            match self.sock.recv_from(&mut buf) {
-                Ok((n, _)) => self.handle(&buf[..n].to_vec()),
+        // One a thread: clearing a new one each time was most of what a player cost in the bench.
+        thread_local!(static BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; 70000]));
+        BUF.with_borrow_mut(|buf| loop {
+            match self.sock.recv_from(buf) {
+                Ok((n, _)) => self.handle(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
                 // Windows reports an earlier send's ICMP unreachable as a reset here.
                 Err(_) => continue,
             }
-        }
+        })
     }
 
     fn handle(&mut self, d: &[u8]) {

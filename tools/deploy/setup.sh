@@ -17,7 +17,7 @@
 #            the game's own online mode, in two slots (blue/green, README.md): one takes
 #            the players, the other is idle or lets its last matches finish after an
 #            update. Each has its own folder (config, result queue, HUT files) and core port
-#            (TCP 16767 / 16768); their Online Team Play game servers use UDP 17600-17700.
+#            (TCP 16767 / 16768); their Online Team Play game servers use UDP 17700-27699.
 #            slots/active names the active slot's core port.
 #   redirector/  the Blaze redirector (TCP 42124): sends every sign-in to the active slot
 #   match/   the match server (online/matchserver): launcher accounts, stats,
@@ -171,8 +171,10 @@ slot_config() {  # <slot> <core port> <API port> <relay callback port> <provider
   setkey $g PortRangeStart "$6"
   setkey $g PortRangeEnd "$7"
 }
-slot_config a 16767 8082 3939 3737 17600 17650
-slot_config b 16768 8083 3941 3738 17650 17700
+# 5,000 matches each, below the ports Linux gives outgoing connections (32768 on). Until 2026-12-26 the slots had
+# 17600-17649 and 17650-17699: clear of those, so a slot still draining on them is not in the way.
+slot_config a 16767 8082 3939 3737 17700 22700
+slot_config b 16768 8083 3941 3738 22700 27700
 # Spectating (the lobby's In Progress rows, Watch) runs on the relays only with an observer key
 # (/opt/nhl/observer.key, made once), and EASHL mid-match joins (documentation/online/mid-match-join.md: a Lobby
 # room's Mid-Game rows) need it plus MidMatchJoins, in both slots. Left as they are when a slot's
@@ -440,6 +442,10 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+# Room for every player connecting at once (after a restart): connections past the queue are dropped.
+printf 'net.core.somaxconn = 16384\nnet.ipv4.tcp_max_syn_backlog = 16384\n' > /etc/sysctl.d/60-rinkside.conf
+sysctl -q -p /etc/sysctl.d/60-rinkside.conf || true
+
 # The VM's own firewall (Oracle's Ubuntu images reject everything but SSH).
 open_port() {
   iptables -C INPUT -p "$1" --dport "$2" -j ACCEPT 2>/dev/null || iptables -I INPUT -p "$1" --dport "$2" -j ACCEPT
@@ -449,10 +455,10 @@ open_port tcp 42124
 open_port tcp 16767
 open_port tcp 16768
 open_port udp 47801
-open_port udp 17600:17700
+open_port udp 17600:27699
 # Each relay's spectator stream and players' faceoff checkpoints: TCP on the relay's port number
 # (online/zamboni/ZamboniDedicated/ObserverStream.cs).
-open_port tcp 17600:17700
+open_port tcp 17600:27699
 # The game server providers' control ports (ZProtocolPort), the slots' relay callback ports
 # (CoreServerZProtocolPort) and the slots' APIs (ApiServerPort: player names, observer mints)
 # are for this machine only; reach an API from elsewhere through an SSH tunnel.
@@ -603,4 +609,4 @@ echo "      journalctl -u nhl-redirector -f   /   journalctl -u nhl-bot -f"
 echo "Blaze updates: sudo nhl-blaze-deploy <nhl-server.tar.gz> (tools/deploy/README.md)"
 if [ -n "$domain" ]; then web="80, 443"; else web="8470"; fi
 echo "Cloud firewall (e.g. an AWS security group): allow TCP 42124, 16767, 16768, $web,"
-echo "UDP 47801, and UDP and TCP 17600-17700 (Online Team Play relays and their spectator streams)."
+echo "UDP 47801, and UDP and TCP 17600-27699 (Online Team Play relays and their spectator streams)."

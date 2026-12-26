@@ -124,6 +124,8 @@ pub struct Game {
     pub instance: Option<(String, u16)>,
     /// Made by matchmaking (only such Versus games are ranked).
     pub matchmade: bool,
+    /// The players a search is bringing in (ids): their seats are no other search's.
+    pub expected: Vec<i64>,
     /// The settings as the lobby had them (the host closes every game to go to lineups).
     pub lobby_settings: GameSettings,
     pub in_game_since: Option<Instant>,
@@ -270,6 +272,11 @@ pub struct Queued {
 impl Queued {
     pub fn size(&self) -> usize {
         1 + self.companions.len()
+    }
+
+    /// The searcher and who it brings.
+    pub fn ids(&self) -> impl Iterator<Item = i64> + '_ {
+        std::iter::once(&self.player).chain(&self.companions).map(|p| p.id())
     }
 }
 
@@ -458,12 +465,14 @@ pub const GAME_SERVER_ID: i64 = 123;
 /// the game server link, asked for outside the lock. None from the link: the game plays peer hosted,
 /// its topology, host slot and host address made over (left as asked, a dedicated game's creator
 /// waited for a server that never came), as C# does.
-pub async fn create_linked(srv: &Arc<Server>, host: &Arc<Player>, req: CreateGameRequest, asked: Topology, matchmade: bool) -> Option<u64> {
+pub async fn create_linked(srv: &Arc<Server>, host: &Arc<Player>, req: CreateGameRequest, asked: Topology, made_for: Vec<i64>) -> Option<u64> {
+    let matchmade = !made_for.is_empty();
     let protocol = req.game_protocol_version_string.clone().unwrap_or_default();
     let game_id = new_game_id(srv).await?;
     let (id, uuid, site, max) = {
         let mut gm = srv.gm.lock().unwrap();
         let id = create(&mut gm, host, req, asked, matchmade, game_id)?;
+        gm.games.get_mut(&id)?.expected = made_for;
         let g = &gm.games[&id];
         super::events::push(srv, serde_json::json!({"kind": "game_created", "game": id, "name": host.name,
             "mode": super::presence::mode_of(g), "topology": asked.name(), "matchmade": matchmade}));
@@ -589,6 +598,7 @@ pub fn create(gm: &mut Gm, host: &Arc<Player>, req: CreateGameRequest, asked: To
         topology: asked,
         instance: None,
         matchmade,
+        expected: Vec::new(),
         in_game_since: None,
         match_started_at: None,
         last_played: None,

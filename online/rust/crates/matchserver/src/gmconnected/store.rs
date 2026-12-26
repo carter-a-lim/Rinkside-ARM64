@@ -9,10 +9,22 @@ use rusqlite::types::{ToSqlOutput, Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ToSql};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-/// Leagues whose records stay parsed in memory (Store.CACHED_LEAGUES).
+/// Leagues whose records stay parsed in memory, at most (Store.CACHED_LEAGUES).
 pub const CACHED_LEAGUES: usize = 6;
+/// ... and for this long after a league's last request: each holds ~20 MB, and reading it again takes one request
+/// a fraction of a second.
+const LEAGUE_IDLE: Duration = Duration::from_secs(300);
 pub const TICK_SNAPSHOT_DAYS: f64 = 7.0;
+
+/// `LEAGUE_IDLE`, or the harness' shorter time.
+pub fn league_idle() -> Duration {
+    static IDLE: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
+        std::env::var("RINKSIDE_TEST_LEAGUE_IDLE_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(LEAGUE_IDLE)
+    });
+    *IDLE
+}
 
 /// A collection's records by stored key, in Python's dict order.
 pub type Coll = IndexMap<Box<str>, Arc<J>>;
@@ -20,8 +32,8 @@ pub type Coll = IndexMap<Box<str>, Arc<J>>;
 pub struct Inner {
     pub conn: Connection,
     cache: HashMap<(i64, String), Coll>,
-    /// league -> (), the least recently used first
-    recent: IndexMap<i64, ()>,
+    /// league -> its last use, the least recently used first
+    recent: IndexMap<i64, Instant>,
     /// the persona whose request this is
     pub who: i64,
     pub moves: super::advance::Moves,
@@ -133,6 +145,23 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the parsed records of the leagues unused for `league_idle`; they stay in the database.
+    pub fn drop_idle(&self) {
+        let idle = league_idle();
+        let mut db = self.lock();
+        let mut gone = Vec::new(); // freed after the lock
+        while let Some((&league, _)) = db.recent.first().filter(|(_, used)| used.elapsed() >= idle) {
+            db.recent.shift_remove(&league);
+            let keys: Vec<_> = db.cache.keys().filter(|k| k.0 == league).cloned().collect();
+            gone.extend(keys.iter().filter_map(|k| db.cache.remove(k)));
+        }
+        drop(db);
+        if !gone.is_empty() {
+            drop(gone);
+            super::release_memory();
+        }
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -188,10 +217,10 @@ impl Inner {
     /// `used`: keep the most recently used leagues' records parsed; forget the others'.
     fn used(&mut self, league: i64) {
         self.recent.shift_remove(&league);
-        self.recent.insert(league, ());
+        self.recent.insert(league, Instant::now());
         let mut evicted = false;
         while self.recent.len() > CACHED_LEAGUES {
-            if let Some((old, ())) = self.recent.shift_remove_index(0) {
+            if let Some((old, _)) = self.recent.shift_remove_index(0) {
                 self.cache.retain(|k, _| k.0 != old);
                 evicted = true;
             }

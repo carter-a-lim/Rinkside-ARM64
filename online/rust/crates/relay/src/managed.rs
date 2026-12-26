@@ -2,7 +2,7 @@
 //! <1-12> [--tps n] [--log-level 0-6] [--game-id n]`, a child of rinkside-node (contract B):
 //! JSON lines on stdin, events on stdout (flushed, one lock), the log on stderr only.
 
-use crate::dedicated::{Dedicated, Events};
+use crate::dedicated::{Dedicated, Events, Handle};
 use crate::json;
 use crate::log::{self, Level};
 use crate::telemetry::sink::{Piped, Uploader};
@@ -11,12 +11,15 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const EXIT_OK: i32 = 0;
-const EXIT_BAD_ARGS: i32 = 2;
-const EXIT_BIND_FAILED: i32 = 3;
-const EXIT_STOP_TIMEOUT: i32 = 4;
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_BAD_ARGS: i32 = 2;
+pub const EXIT_BIND_FAILED: i32 = 3;
+pub const EXIT_STOP_TIMEOUT: i32 = 4;
 // The node expects an exit within 2 s of stop; leave room for the exit itself.
 const STOP_GRACE_MS: u64 = 1500;
+pub const STOP_GRACE: Duration = Duration::from_millis(STOP_GRACE_MS);
+pub const PLAY_STARTED: &str = r#"{"ev":"play_started"}"#;
+pub const STOPPED: &str = r#"{"ev":"stopped"}"#;
 
 static STDOUT: Mutex<()> = Mutex::new(());
 
@@ -93,7 +96,55 @@ pub fn command(line: &str) -> Command {
     }
 }
 
-fn joined(name: &str, slot: Option<u8>) -> String {
+pub fn ready(port: u16) -> String {
+    format!(r#"{{"ev":"ready","port":{port}}}"#)
+}
+
+pub fn player_leaving(slot: u8) -> String {
+    format!(r#"{{"ev":"player_leaving","slot":{slot}}}"#)
+}
+
+pub fn observer_hello(name: &str, ip: std::net::IpAddr) -> String {
+    format!(r#"{{"ev":"observer_hello","name":{},"ip":{}}}"#, json::string(name), json::string(&ip.to_string()))
+}
+
+/// What a mid-match join tells the parent (promotion.rs).
+pub fn mid_match(h: &Handle, emit: impl Fn(&str) + Clone + Send + Sync + 'static) {
+    let (e, f) = (emit.clone(), emit.clone());
+    h.on_mid_match(
+        Box::new(move |name, text| emit(&format!(r#"{{"ev":"seat_request","name":{},"text":{}}}"#, json::string(name), json::string(text)))),
+        Box::new(move |text| e(&format!(r#"{{"ev":"lineup","text":{}}}"#, json::string(text)))),
+        Box::new(move |name| f(&format!(r#"{{"ev":"observer_loaded","name":{}}}"#, json::string(name)))),
+    );
+}
+
+/// Any command but stop, answered through `emit`.
+pub fn act(h: &Handle, c: Command, emit: &dyn Fn(&str)) {
+    match c {
+        Command::Stop => {}
+        Command::Join { id, slot, ip } => {
+            let ok = h.add_joining_player(slot, &ip);
+            emit(&format!(r#"{{"ev":"join_result","id":{id},"ok":{ok}}}"#));
+        }
+        Command::Revoke(name) => {
+            h.revoke_observer(&name);
+            emit(&format!(r#"{{"ev":"revoked","name":{}}}"#, json::string(&name)));
+        }
+        Command::Kick(slot) => {
+            h.kick_by_vote(slot);
+            emit(&format!(r#"{{"ev":"kicked","slot":{slot}}}"#));
+        }
+        Command::Promote(name) => {
+            if !h.request_join(&name) {
+                emit(&joined(&name, None));
+            }
+        }
+        Command::CancelPromote(name) => h.cancel_join(&name),
+        Command::Invalid(msg) => emit(&format!(r#"{{"ev":"error","msg":{}}}"#, json::string(msg))),
+    }
+}
+
+pub fn joined(name: &str, slot: Option<u8>) -> String {
     format!(r#"{{"ev":"joined","name":{},"slot":{}}}"#, json::string(name), slot.map(|s| s.to_string()).unwrap_or("null".into()))
 }
 
@@ -112,35 +163,29 @@ pub fn run(args: &[String]) -> i32 {
     // Set by Blaze's provider when its telemetry is on.
     let piped = (telemetry.is_none() && std::env::var("NHL_DEDICATED_TELEMETRY_STDOUT").is_ok_and(|v| v == "1"))
         .then(|| Piped::start(|line| emit(&format!(r#"{{"ev":"telemetry","line":{}}}"#, json::string(line)))));
-    let hello: crate::observer::stream::HelloFn = Box::new(|name, ip| {
-        emit(&format!(r#"{{"ev":"observer_hello","name":{},"ip":{}}}"#, json::string(name), json::string(&ip.to_string())));
-    });
-    let (relay, handle) = match Dedicated::new(a.tps, a.max, a.port, false, a.game, Some(hello)) {
+    let hello: crate::observer::stream::HelloFn = Box::new(|name, ip| emit(&observer_hello(name, ip)));
+    let (relay, handle) = match Dedicated::new(a.tps, a.max, a.port, false, a.game, Some(hello), Default::default()) {
         Ok(r) => r,
         Err(e) => {
             crate::log!(Level::Error, "UDP bind on port {} failed: {e}", a.port);
             return EXIT_BIND_FAILED;
         }
     };
-    handle.on_mid_match(
-        Box::new(|name, text| emit(&format!(r#"{{"ev":"seat_request","name":{},"text":{}}}"#, json::string(name), json::string(text)))),
-        Box::new(|text| emit(&format!(r#"{{"ev":"lineup","text":{}}}"#, json::string(text)))),
-        Box::new(|name| emit(&format!(r#"{{"ev":"observer_loaded","name":{}}}"#, json::string(name)))),
-    );
+    mid_match(&handle, emit);
     // (stopped, stop requested)
     let state = Arc::new((Mutex::new((false, false)), Condvar::new()));
     let s = state.clone();
     let _ = relay.start(Events {
-        leaving: Box::new(|slot| emit(&format!(r#"{{"ev":"player_leaving","slot":{slot}}}"#))),
-        play_started: Box::new(|| emit(r#"{"ev":"play_started"}"#)),
+        leaving: Box::new(|slot| emit(&player_leaving(slot))),
+        play_started: Box::new(|| emit(PLAY_STARTED)),
         joined: Box::new(|name, slot| emit(&joined(name, slot))),
         stopped: Box::new(move || {
-            emit(r#"{"ev":"stopped"}"#);
+            emit(STOPPED);
             s.0.lock().unwrap().0 = true;
             s.1.notify_all();
         }),
     });
-    emit(&format!(r#"{{"ev":"ready","port":{}}}"#, a.port));
+    emit(&ready(a.port));
     crate::log!(Level::Info, "Managed relay: TPS {}, max players {}, port {}", a.tps, a.max, a.port);
     let (s, h) = (state.clone(), handle.clone());
     std::thread::Builder::new().name("StdinThread".into()).spawn(move || {
@@ -151,26 +196,8 @@ pub fn run(args: &[String]) -> i32 {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             match command(line.trim_end_matches('\r')) {
-                Command::Join { id, slot, ip } => {
-                    let ok = h.add_joining_player(slot, &ip);
-                    emit(&format!(r#"{{"ev":"join_result","id":{id},"ok":{ok}}}"#));
-                }
                 Command::Stop => return request_stop(),
-                Command::Revoke(name) => {
-                    h.revoke_observer(&name);
-                    emit(&format!(r#"{{"ev":"revoked","name":{}}}"#, json::string(&name)));
-                }
-                Command::Kick(slot) => {
-                    h.kick_by_vote(slot);
-                    emit(&format!(r#"{{"ev":"kicked","slot":{slot}}}"#));
-                }
-                Command::Promote(name) => {
-                    if !h.request_join(&name) {
-                        emit(&joined(&name, None));
-                    }
-                }
-                Command::CancelPromote(name) => h.cancel_join(&name),
-                Command::Invalid(msg) => emit(&format!(r#"{{"ev":"error","msg":{}}}"#, json::string(msg))),
+                c => act(&h, c, &emit),
             }
         }
         // EOF: the node closed stdin or died, so the relay must not outlive it.

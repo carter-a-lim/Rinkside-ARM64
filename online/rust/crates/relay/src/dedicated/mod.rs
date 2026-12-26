@@ -1,7 +1,9 @@
 //! Dedicated.cs: the per-match relay. Construction binds the UDP port (a taken one is an
-//! error before anything starts). `start` runs a receive thread (decode, queue) and the tick
-//! thread, which owns every player and does the work of each tick in a fixed order.
+//! error before anything starts). `start` runs a receive thread (decode, queue; on Linux the tick reads the
+//! socket itself, drain.rs) and the tick thread, which owns every player and does the work of each tick in a fixed order.
 
+#[cfg(target_os = "linux")]
+mod drain;
 mod incoming;
 mod kicks;
 mod observers;
@@ -42,6 +44,9 @@ const CATCH_UP_REFILL_TICKS: f64 = 6.0;
 // The game copies each CombinedInputs entry into a 252-byte buffer; framing has 4-bit kinds.
 const MAX_INPUT_BYTES: usize = 252;
 const MAX_PENDING_INPUTS: usize = 1024;
+/// Datagrams one tick takes from the socket, at most: a flood waits (and overflows) in the kernel, not here.
+#[cfg(target_os = "linux")]
+const MAX_DATAGRAMS_PER_TICK: usize = 4096;
 pub const LOAD_LIMIT_MS: i64 = 60000;
 
 fn env(name: &str) -> Option<String> {
@@ -62,6 +67,12 @@ fn catch_up_enabled() -> bool {
 }
 fn precise_clock() -> bool {
     env("NHL_DEDICATED_TICKCLOCK").as_deref() == Some("1")
+}
+
+/// What a host sets for one match (a process of its own reads its environment).
+#[derive(Default)]
+pub struct Options {
+    pub ticklog: Option<std::path::PathBuf>,
 }
 
 /// What the tick thread tells its owner (Managed or the standalone CLI).
@@ -143,6 +154,7 @@ impl Handle {
 pub type Incoming = Arc<Mutex<Vec<(SocketAddr, packet::Packet, f64)>>>;
 
 pub struct Dedicated {
+    port: u16,
     sock: Arc<UdpSocket>,
     players: Vec<Option<Player>>,
     /// Slots a player left during this match: never handed to a joiner (promotion.rs free_slot).
@@ -171,6 +183,8 @@ pub struct Dedicated {
     observer_addresses: HashSet<IpAddr>,
     incoming: Incoming,
     undecodable: Arc<AtomicI64>,
+    /// The tick reads the socket itself (Linux, drain.rs).
+    reads_itself: bool,
     play_started: bool,
     head_to_head_over: bool,
     last_stats_ms: i64,
@@ -186,7 +200,7 @@ pub struct Dedicated {
 }
 
 impl Dedicated {
-    pub fn new(tps: u32, max: usize, port: u16, standalone: bool, game: u64, on_hello: Option<HelloFn>) -> std::io::Result<(Dedicated, Handle)> {
+    pub fn new(tps: u32, max: usize, port: u16, standalone: bool, game: u64, on_hello: Option<HelloFn>, options: Options) -> std::io::Result<(Dedicated, Handle)> {
         // NHL_DEDICATED_BIND=<ipv4>: answer from that address only (a second local test stack).
         let bind: IpAddr = match env("NHL_DEDICATED_BIND").filter(|b| !b.is_empty()) {
             Some(b) => b.parse().map_err(|_| std::io::Error::other(format!("NHL_DEDICATED_BIND {b} is no address")))?,
@@ -198,7 +212,7 @@ impl Dedicated {
         let _ = socket2::SockRef::from(&*sock).set_recv_buffer_size(RECEIVE_BUFFER);
         let clock = Clock(Instant::now());
         let period_ms = 1000.0 / tps as f64;
-        let ticklog = TickLog::open(game, port, max, tps, clock).map(Arc::new);
+        let ticklog = TickLog::open(options.ticklog, game, port, max, tps, clock).map(Arc::new);
         let dir = Arc::new(PlayerDir::default());
         let stream = ObserverStream::open(bind, port, game, clock, ticklog.clone(), dir.clone(), on_hello);
         let h = Handle {
@@ -211,6 +225,7 @@ impl Dedicated {
             promotions: Arc::default(),
         };
         let d = Dedicated {
+            port,
             sock,
             players: (0..max).map(|_| None).collect(),
             left_in_match: vec![None; max],
@@ -235,6 +250,7 @@ impl Dedicated {
             observer_addresses: HashSet::new(),
             incoming: Arc::default(),
             undecodable: Arc::new(AtomicI64::new(0)),
+            reads_itself: false,
             play_started: false,
             head_to_head_over: false,
             last_stats_ms: 0,
@@ -253,16 +269,60 @@ impl Dedicated {
 
     /// Starts the receive and tick threads; the tick thread raises `events.stopped` at the end.
     pub fn start(mut self, events: Events) -> thread::JoinHandle<()> {
-        self.events = Some(events);
-        let (sock, incoming, undecodable, stop, clock) = (self.sock.clone(), self.incoming.clone(), self.undecodable.clone(), self.h.stop.clone(), self.clock);
-        let net = thread::Builder::new().name("NetworkThread".into()).spawn(move || receive_loop(sock, incoming, undecodable, stop, clock)).unwrap();
-        if let Some(s) = &self.stream {
-            s.start();
-        }
+        let net = self.begin(events, false);
         thread::Builder::new().name("MainThread".into()).spawn(move || {
             self.main_loop();
             self.cleanup(net);
         }).unwrap()
+    }
+
+    /// Starts all but the tick thread. The receive thread, where the tick does not read the socket itself.
+    fn begin(&mut self, events: Events, hosted: bool) -> Option<thread::JoinHandle<()>> {
+        self.events = Some(events);
+        // The simulated network needs each packet as it comes.
+        #[cfg(target_os = "linux")]
+        {
+            self.reads_itself = crate::lagsim::get().is_none() && self.sock.local_addr().is_ok_and(|a| a.is_ipv4()) && drain::stamp(&self.sock);
+        }
+        let net = (!self.reads_itself).then(|| {
+            let (sock, incoming, undecodable, stop, clock) = (self.sock.clone(), self.incoming.clone(), self.undecodable.clone(), self.h.stop.clone(), self.clock);
+            crate::log::spawn("NetworkThread", move || receive_loop(sock, incoming, undecodable, stop, clock))
+        });
+        if let Some(s) = &self.stream {
+            s.start(hosted);
+        }
+        net
+    }
+
+    /// In a host (host.rs), which calls `hosted_tick` every period and `end_hosted` once that is false.
+    pub fn start_hosted(&mut self, events: Events) {
+        let _ = self.begin(events, true);
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The tick that was due at `due`; false once the match is over.
+    pub fn hosted_tick(&mut self, due: Instant) -> bool {
+        if self.stopping() {
+            return false;
+        }
+        self.next_deadline_ms = due.saturating_duration_since(self.clock.0).as_secs_f64() * 1000.0;
+        self.guarded_tick();
+        self.ticks_run += 1;
+        !self.stopping()
+    }
+
+    /// Ends the match and waits (at most 6 s) for the last thread that holds its port.
+    pub fn end_hosted(mut self) {
+        self.cleanup(None);
+        let sock = Arc::downgrade(&self.sock);
+        drop(self);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while sock.strong_count() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn stopping(&self) -> bool {
@@ -387,7 +447,7 @@ impl Dedicated {
         p.conn.reset_stats();
     }
 
-    fn cleanup(&mut self, net: thread::JoinHandle<()>) {
+    fn cleanup(&mut self, net: Option<thread::JoinHandle<()>>) {
         for i in 0..self.players.len() {
             if let Some(p) = &self.players[i] {
                 p.conn.send_signal(DISCONNECT, 0);
@@ -419,7 +479,7 @@ impl Dedicated {
             s.close();
         }
         let deadline = Instant::now() + Duration::from_secs(1);
-        while !net.is_finished() && Instant::now() < deadline {
+        while net.as_ref().is_some_and(|n| !n.is_finished()) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
         crate::log!(Level::Info, "Server stopped");

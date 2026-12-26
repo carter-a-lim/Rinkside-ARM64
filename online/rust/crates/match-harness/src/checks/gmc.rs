@@ -50,6 +50,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.waiver_mail", run: waiver_mail, covers: t!("test_waiver_reaches_a_mailbox") },
         Check { name: "gmc.build_your_ai", run: build_your_ai, covers: t!("test_build_your_ai_strategy") },
         Check { name: "gmc.many_leagues", run: many_leagues, covers: t!("test_only_a_few_leagues_stay_parsed") },
+        Check { name: "gmc.idle_leagues_leave_memory", run: idle_leagues, covers: &[] },
         Check { name: "gmc.box_scores", run: box_scores,
                 covers: t!("test_box_scores_feed_the_stats", "test_a_played_game_counts_once", "test_traded_player_has_one_single_stats_line") },
         Check { name: "gmc.members_and_roles", run: members, covers: t!("test_join_and_roles") },
@@ -1328,6 +1329,53 @@ fn many_leagues(c: &Ctx) -> R {
     eq!(arr(&g.lg(&u, leagues[0], "team/0/players", None)?["players"]).len(), 4);
     eq!(g.lg(&u, leagues[0], "player/0/info", None)?["bio"]["jersey"], json!(5));
     ensure!(g.lg(&u, leagues[1], "player/0/info", None)?["bio"].get("jersey").is_none());
+    Ok(())
+}
+
+/// Leagues nobody asks for are forgotten (LEAGUE_IDLE, here 3 s) and read again as they were stored. What can go
+/// wrong: they stay in memory (production kept 100 MB of six, 2026-12-26), one comes back without its last
+/// changes, or a request fails as its league goes. Every other gmc check with RINKSIDE_TEST_LEAGUE_IDLE_MS=5 in
+/// the environment covers the last two for each kind of request.
+fn idle_leagues(c: &Ctx) -> R {
+    // As many players as a real league, each record about as long.
+    let mut t = template();
+    let players = t["players"].as_array_mut().expect("the template's players");
+    for pid in 1000..5400 {
+        let mut p = player(pid, -1, -1, 0, 200, 0);
+        for k in 0..150 {
+            p["attributesSkater"][format!("p_attribute_{k}")] = json!(k % 90);
+        }
+        players.push(p);
+    }
+    let mut imp = c.imp.clone();
+    imp.env.push(("RINKSIDE_TEST_LEAGUE_IDLE_MS".into(), "3000".into()));
+    let g = Gm::start(&Ctx { imp, other: None }, &t)?;
+    let u = g.user("user_7")?;
+    let leagues = (0..4).map(|n| g.create(&u, &format!("L{n}"), 0)).collect::<R<Vec<_>>>()?;
+    let ask = |l: i64| -> R<Value> { g.lg(&u, l, "player/1000/info", None) };
+    for &l in &leagues {
+        g.lg(&u, l, "player/update/skaters", Some(json!({"players": [{"bio": {"playerId": 1000, "jersey": l}}]})))?;
+    }
+    let before = leagues.iter().map(|&l| ask(l)).collect::<R<Vec<_>>>()?;
+    let anon = |g: &Gm| -> f64 {
+        let status = g.s.pid().and_then(|p| std::fs::read_to_string(format!("/proc/{p}/status")).ok()).unwrap_or_default();
+        status.lines().find_map(|l| l.strip_prefix("RssAnon:")?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
+    };
+    let held = anon(&g);
+    std::thread::sleep(Duration::from_secs(8));
+    let left = anon(&g);
+    let at = Instant::now();
+    let again = ask(leagues[0])?;
+    let (first, one) = (at.elapsed(), anon(&g));
+    println!("     idle leagues: {held:.0} MB with 4 leagues, {left:.0} MB with none, {one:.0} MB with one read again in {} ms", first.as_millis());
+    eq!(again, before[0]);
+    for (l, b) in leagues.iter().zip(&before) {
+        eq!(&ask(*l)?, b);
+        eq!(b["bio"]["jersey"], json!(l));
+    }
+    // Read from /proc: Linux only. The parsed template goes later (TEMPLATE_IDLE).
+    ensure!(held == 0.0 || held - left > 0.5 * (held - left + 3.0 * (one - left)), "{held:.0} MB, {left:.0} MB after the leagues went idle");
+    ensure!(first < Duration::from_secs(3), "the first request after took {first:?}");
     Ok(())
 }
 

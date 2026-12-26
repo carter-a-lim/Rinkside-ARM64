@@ -92,6 +92,13 @@ fn drop_queued() {
     q.clear();
 }
 
+/// What is queued now, on this thread: a hosted match's last lines go out before it closes.
+pub fn hand_over(emit: fn(&str)) {
+    while let Some(line) = { let l = LINES.lock().unwrap().pop_front(); l } {
+        emit(&line);
+    }
+}
+
 /// The lines for the parent process, handed to `emit` on a thread of their own: a parent that stops
 /// reading stalls this thread, never a round.
 pub struct Piped {
@@ -106,9 +113,7 @@ impl Piped {
         let e = end.clone();
         let thread = thread::Builder::new().name("Telemetry".into()).spawn(move || loop {
             let last = e.load(Ordering::SeqCst);
-            while let Some(line) = { let l = LINES.lock().unwrap().pop_front(); l } {
-                emit(&line);
-            }
+            hand_over(emit);
             if last {
                 return;
             }

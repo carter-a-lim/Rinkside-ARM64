@@ -555,8 +555,8 @@ committed).
 - **`crates/blazeserver/src/db/`** on tokio-postgres (why, and the query style: the crate README): the connection
   from `DatabaseConnectionString` in Npgsql's format (Host/Server, Port, Username/User Id, Password, Database,
   Timeout); off when empty or unreachable, a slot waits up to 60 s and exits, as C#. The C# DDL statement for
-  statement, in C#'s order (`Database.cs`, `Clubs.cs`, `KnownUsers.cs`), all `IF NOT EXISTS`. Eight connections,
-  taken in turn. Game ids from the shared sequence when the database is on (`games::new_game_id`: createGame,
+  statement, in C#'s order (`Database.cs`, `Clubs.cs`, `KnownUsers.cs`), all `IF NOT EXISTS`. Connections
+  open and close with the load (`Db::client`, blaze.md). Game ids from the shared sequence when the database is on (`games::new_game_id`: createGame,
   resetDedicatedServer, matchmaking), else counted per process as before.
 - **User settings** (`userSettingsSave`, `userSettingsLoad`, `userSettingsLoadAll`; FirstTimeFlag not stored, the
   pro level 17 only when nothing is stored).
@@ -640,7 +640,7 @@ refused; C#: +256 MiB, and the deep ping killed it in 3 of 4 runs, once it survi
 | Report member order within one row: schema (tag) order | reflection (declaration) order | only matters for two keys of one column in one report; none of the report types has one |
 | A legacy value like `Infinity` or `1,5` is TEXT | `double.TryParse` (invariant) accepts `Infinity` | rare, and only the type of a new column |
 | `RedirectorOnly` opens no database | opens it | the redirector uses none |
-| Sixteen database connections taken in turn, pipelined, and 24 for transactions (eight and 32 before 2026-11-29); every statement prepared once per connection | Npgsql's pool (up to 100), a connection per call; every statement parsed and planned on each call | see the crate README, the bench below and rust-port-benchmarks.md (HUT) |
+| Up to 16 shared database connections, pipelined, and 24 for transactions, opened as needed and closed after 60 s idle (16 taken in turn and never closed before 2026-12-26); every statement prepared once per connection | Npgsql's pool (up to 100), a connection per call; every statement parsed and planned on each call | see the crate README, the bench below and rust-port-benchmarks.md (HUT) |
 
 ### Bench, database on (2026-11-28)
 
@@ -770,8 +770,9 @@ made at once (429 ms at 50, 8.3 s at 200); Rust's stays near the relay's own sta
 
 | Rust | C# | Why |
 |---|---|---|
-| Dedicated games of the in-process provider run as `rinkside-relay` children (`RelayCommand`, default beside the binary) | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
+| Dedicated games of the in-process provider run in `rinkside-relay` children (`RelayCommand`, default beside the binary): on Linux many in one `--host` process (`RelayHosts`), else one each | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
 | An abnormal relay end in the in-process provider is a server failure (match void) | cannot happen apart from the server | follows from the line above |
+| The provider in this process is called directly | over its ZProtocol port | thousands of games at once overflowed that listener's queue |
 | ZProtocol calls time out after 10 s | no limit | a hung provider held a game's creation forever |
 | A provider host that is not an IPv4 address: the game is peer hosted | GetIPAddressAsUInt throws, ERR_SYSTEM | an error is worse than C#'s own fallback |
 | The provider's port alerts are logged only | also posted as `port_alert` telemetry | rinkside-node's log line carries it; not wired to the telemetry queue |
