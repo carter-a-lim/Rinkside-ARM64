@@ -273,6 +273,12 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   `COIN`: nothing paid. Most of these games are offline, so the server cannot check the amount. There is no daily
   limit (the owner's choice, 2026-12-22): a claim pays the whole balance, at most the 2,500 a game can hold
   (`MaxBalance`, against forged amounts). A lost answer leaves the balance in the game, which can then be sent again.
+  The main menu's X (Redeem Coins, shown with coins to redeem) opens a screen whose Redeem Coins button only entered
+  HUT; since 2026-12-26 HUT's menu then redeems by itself (`tools/content/ui_patch.py` `PUCK_REDEMPTION`,
+  `redeem_on_menu`; roster pack). The game saves the balance on leaving the match for the menu and after a claim.
+  The game's own rates are low: a whole game pays 10 for completing it and a few per stat (13 to 15 measured, about 100
+  at most) against about 1,000 for a HUT game. The rates are `EOGB_*` client config keys (`sub_829FE888`), which the
+  servers do not send. Test: `tools/e2e/hut_redeem_coins.ps1`.
 - **Auction coin transfers**: a player could move coins to a second account by listing a junk card at a huge buy-out
   and buying it from the other account. `HutTradeManager.PriceCeiling` is the most a card may cost, by rating (under
   70: 1,500; 70-74: 3,000; 75-79: 7,500; 80-84: 25,000; 85-89: 60,000; 90+: 150,000; non-players 5,000; rares half

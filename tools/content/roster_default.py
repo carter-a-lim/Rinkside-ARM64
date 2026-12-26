@@ -191,7 +191,13 @@ EJECTION_TEXTS = {
 # Create Game Session's OTP Club Rules row reads "Use EASHL Player" (on: everyone plays their
 # EASHL pro; off: any player, as before). Only the row's name changes, in English in every
 # language; its help text ("Turn on to play with your online Pro.") already says what it does.
-RENAMED_TEXTS = {"TXT_OTP_CLUB_RULES_HEADER": "Use EASHL Player"}
+# The Redeem Coins screen told players to look in HUT's Extras menu; its button redeems now
+# (tools/content/ui_patch.py PUCK_REDEMPTION).
+RENAMED_TEXTS = {
+    "TXT_OTP_CLUB_RULES_HEADER": "Use EASHL Player",
+    "TXT_REDEEM_BLURB": "Playing other modes earns Hockey Ultimate Team Coins. Select 'Redeem Coins' to enter "
+                        "Hockey Ultimate Team and add them to your club.",
+}
 
 
 def renamed_texts(text):
