@@ -24,6 +24,8 @@
 //!   dbpool      [--blaze <exe>] [--out <dir>]: PostgreSQL connections open in a rush and close after it, under a minute (dbpool.rs)
 //!   leaders     --match <rinkside-match> [--blaze <exe>] [--out <dir>] [--hold <s>]: the leaderboards by week, month and all
 //!               time and the leaders' names, with a real match server (leaders.rs)
+//!   hold        --redirector <ip:port> --name <tag> --xuid <n> --until <file>: two players in a match on a server already
+//!               running, until the file exists (hold.rs; tools/deploy/test/switch.sh)
 //!   queuecompat --blaze <A> --blaze2 <B> [--out <dir>]: a result queue folder left by A drained by B and the reverse
 //!
 //! Output goes to out/blaze-harness/<command>-<time>/ under the repo root. Localhost only; the
@@ -40,6 +42,7 @@ mod dbpool;
 mod eashl;
 mod fakematch;
 mod gameservers;
+mod hold;
 mod hutchecks;
 mod leaders;
 mod lobby;
@@ -80,6 +83,18 @@ fn now() -> (String, String) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).cloned().unwrap_or_default();
+    if cmd == "hold" {
+        let (Some(at), Some(until)) = (arg(&args, "--redirector").and_then(|s| s.parse().ok()), arg(&args, "--until")) else {
+            eprintln!("hold needs --redirector <ip:port> and --until <file>");
+            std::process::exit(2);
+        };
+        let xuid = arg(&args, "--xuid").and_then(|s| s.parse().ok()).unwrap_or(7001);
+        if let Err(e) = hold::run(at, &arg(&args, "--name").unwrap_or("hold".into()), xuid, Path::new(&until)) {
+            println!("hold: FAILED: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo = manifest.join("../../../..").canonicalize().expect("repo root");
     let exe = match blaze::find_exe(arg(&args, "--blaze").as_deref(), &repo) {
