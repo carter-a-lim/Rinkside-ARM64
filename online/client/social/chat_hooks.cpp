@@ -36,11 +36,15 @@
 #include "online/client/social/chat.h"
 #include "online/client/social/local_guests.h"
 #include "online/client/network/game_registry.h"
+#include "online/client/match/afk_kick.h"
 #include "online/client/match/forfeit.h"
+#include "online/client/match/match_rules.h"
 #include "online/client/match/vote_kick.h"
 #if defined(NHL_HAVE_VULKAN_BACKEND) || defined(__APPLE__)
 #include "online/client/network/online.h"
 #include "online/client/social/voice.h"
+#include "online/client/spectating/midjoin.h"
+#include "online/client/spectating/observer.h"
 #endif
 
 REX_EXTERN(__imp__sub_82E755B8);
@@ -108,7 +112,7 @@ const Scratch &SendScratch(uint8_t *base) {
 // lobby and handed to them in a stand-in service. The target must be a real
 // game: the message constructor calls into it.
 // `type`: 'gcht' for a chat line, 'vkck' for a vote kick line (online/client/match/vote_kick.h) or 'frft' for a forfeit
-// line (online/client/match/forfeit.h), those two for the server only.
+// line (online/client/match/forfeit.h) or 'afkk' for a player away (online/client/match/afk_kick.h), those three for the server only.
 void Send(PPCContext &ctx, uint8_t *base, uint32_t game, const std::string &text, uint32_t type = kChatType) {
   const Scratch &scratch = SendScratch(base);
   if (!scratch.listener) return;
@@ -183,6 +187,8 @@ extern "C" REX_FUNC(sub_82E972E8) {
     Send(ctx, base, game, format, 0x72666D74); // 'rfmt' private server control
   nhl::vote_kick::SetGame(connected, nhl::online::OnlineTeamPlay());
   nhl::forfeit::SetGame(connected, nhl::online::OnlineTeamPlay() || nhl::online::OnlineGameMode() == 5);
+  nhl::afk_kick::Tick(base, connected && nhl::online::AfkRules() && (!nhl::observer::On() || nhl::midjoin::Playing()),
+                      nhl::online::OnlineGameMode());
 #endif
   nhl::chat::SetConnected(connected, game_id);  // the id: its post-game room on the match server
   if (!connected) return;
@@ -206,6 +212,7 @@ extern "C" REX_FUNC(sub_82E972E8) {
     if (!line) break;
     Send(ctx, base, game, *line, nhl::forfeit::kType);
   }
+  if (auto line = nhl::afk_kick::TakeOutgoing()) Send(ctx, base, game, *line, nhl::afk_kick::kType);
 }
 
 // The SDK messaging component's NotifyMessage dispatch, r4 = the decoded
@@ -220,10 +227,11 @@ REX_HOOK_RAW(sub_82520218) {
 extern "C" REX_FUNC(sub_82520218) {
 #endif
   const uint32_t message = ctx.r4.u32;
-  // Vote kick and forfeit lines from the server (online/client/match/vote_kick.h, online/client/match/forfeit.h): no listener of the
+  // Vote kick, forfeit and AFK lines from the server (their headers above): no listener of the
   // game's knows the types.
   if (const uint32_t payload = message ? REX_LOAD_U32(message + 160) : 0;
-      payload && (REX_LOAD_U32(payload + 52) == nhl::vote_kick::kType || REX_LOAD_U32(payload + 52) == nhl::forfeit::kType)) {
+      payload && (REX_LOAD_U32(payload + 52) == nhl::vote_kick::kType || REX_LOAD_U32(payload + 52) == nhl::forfeit::kType ||
+                  REX_LOAD_U32(payload + 52) == nhl::afk_kick::kType)) {
     const uint32_t type = REX_LOAD_U32(payload + 52);
     if (const uint32_t map = REX_LOAD_U32(payload + 100)) {
       const uint32_t first = REX_LOAD_U32(map + 4), end = REX_LOAD_U32(map + 8);
@@ -231,6 +239,7 @@ extern "C" REX_FUNC(sub_82520218) {
         if (REX_LOAD_U32(entry) == kTextAttribute) {
           const std::string text = GuestString(base, REX_LOAD_U32(entry + 4), 999);
           if (type == nhl::forfeit::kType) nhl::forfeit::Received(text);
+          else if (type == nhl::afk_kick::kType) nhl::afk_kick::Received(text);
           else nhl::vote_kick::Received(text);
           break;
         }

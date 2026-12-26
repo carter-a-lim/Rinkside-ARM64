@@ -71,6 +71,9 @@
 #   -PeerTunnel        (implies -Versus, -Tunnel) the baseline for -Direct: Blaze VersusOnGameServer
 #                      false (RINKSIDE_VERSUS_PEER=1) and NHL_DIRECT=0, so the pair plays peer hosted
 #                      through the tunnel as before game servers and the direct path
+#   -Afk               with -Versus or -Shootout: Player1 lets go of the controller in play and Player2 plays
+#                      (online/client/match/afk_kick.h; -AfkSeconds <s>, default 30, is the limit players have 120 s of):
+#                      Player1 must be warned, taken out and lose the match on the match server; Player2 must be told and win.
 #   -Shootout          (implies -Versus) an Online Shootout match instead: Play > Online > Online
 #                      Shootout, Ranked Quick Match; a whole match is a shootout (a few minutes).
 #   -HandsOn <n>       a person plays Player<n> with a real controller (NHL_DEV_PAD_REAL=1 and
@@ -240,7 +243,9 @@ param(
     [switch]$Shootout,
     [switch]$Direct,
     [switch]$PeerTunnel,
-    [int]$DirectCut = -1
+    [int]$DirectCut = -1,
+    [switch]$Afk,
+    [ValidateRange(20, 600)][int]$AfkSeconds = 30
 )
 if (-not $env:NHL_MUTE) { $env:NHL_MUTE = "1" }   # test copies stay silent (NHL_MUTE=0 to hear them)
 $ErrorActionPreference = "Stop"
@@ -264,6 +269,7 @@ if ($SwitchAt -ge 0 -and -not $ToEnd -and -not $PSBoundParameters.ContainsKey("S
 if ($DirectCut -ge 0) { $Direct = $true }
 if ($Direct) { $Versus = $true; $Tunnel = $true; $env:RINKSIDE_PEER_FAR_MS = "0" } else { Remove-Item Env:RINKSIDE_PEER_FAR_MS -ErrorAction SilentlyContinue }
 if ($PeerTunnel) { $Versus = $true; $Tunnel = $true; $env:RINKSIDE_VERSUS_PEER = "1" } else { Remove-Item Env:RINKSIDE_VERSUS_PEER -ErrorAction SilentlyContinue }
+if ($Afk) { $env:NHL_AFK_SECONDS = "$AfkSeconds" } else { Remove-Item Env:NHL_AFK_SECONDS -ErrorAction SilentlyContinue }
 if ($Shootout) { $Versus = $true }   # the Versus flow, Online Shootout instead of Online Versus Play
 $gated = -not ($Versus -or $ClassicMenu)
 # Versus walks the same gated menus to its room: fixed presses lost one on the main menu and
@@ -1531,7 +1537,24 @@ try {
     $moves = @{ 1 = @("LX 24000 1500", "LY 24000 1500", "A", "LX -24000 1500", "LY -24000 1500", "X")
                 2 = @("LY -24000 1200", "LX -24000 1200", "X", "LX -24000 600", "LY 24000 1200", "LX 24000 1200", "A", "LX 24000 600") }  # never at P1's press: the probe times any pad's
     $moves[3] = $moves[1]; $moves[4] = $moves[2]   # joiners, once they play (-ToEnd)
-    if ($Churn) { Churn } elseif ($ToEnd -or $SwitchAt -ge 0) {
+    if ($Churn) { Churn } elseif ($Afk) {
+        Say "Player1 lets go of the controller"
+        $script:sentAt = -99
+        # Player2 plays on meanwhile, 8 s of moves at a time.
+        $play = { if ($clock.Elapsed.TotalSeconds - $sentAt -ge 8) { $script:feedQ[2] = @($moves[2]); $script:sentAt = $clock.Elapsed.TotalSeconds }; Feed 2 }
+        Until "Player1 is warned" ($AfkSeconds + 150) { & $play; (LogFrom 1 0) -match "\[match-notice\] Are you still there" }
+        WindowShot 1 "afk_warned"
+        Until "Player1 is taken out" ($AfkSeconds + 60) { & $play; (LogFrom 1 0) -match "\[afk\] server: out" }
+        Pause 3
+        foreach ($n in 1, 2) { WindowShot $n "afk_out" }
+        Pause 5
+        foreach ($n in 1, 2) { WindowShot $n "afk_after" }
+        # Blaze waits 30 s for the reports before the forfeit goes to the match server.
+        Until "the match server has the match" 60 {
+            $script:afkMatch = "$(py -c "import sqlite3,sys; print(*sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True).execute('SELECT m.status, u.username FROM matches m LEFT JOIN users u ON u.id = m.forfeit_by').fetchall())" (Join-Path $test "matchserver.db").Replace('\', '/'))"
+            [bool]$afkMatch.Trim()
+        }
+    } elseif ($ToEnd -or $SwitchAt -ge 0) {
         # 8 s of moves at a time, so little is left queued when the match ends (or the players
         # leave); the A presses take the intermissions too.
         $script:sentAt = -99; $script:chunk = 0
@@ -1898,6 +1921,11 @@ try {
             Verdict "Join into the Versus match is refused" ($versusAnswer -like "refused*") $versusAnswer
         }
         Verdict "the game's topology is $want" ($got -eq $want) "$(if ($got) { $got } else { 'no topology line' }); $(if ($asked) { $asked.Matches[0].Value })"
+    }
+    if ($Afk) {
+        $told = Get-Content -Raw (Join-Path $Out "nhllegacy_p2.log")
+        Verdict "Player2 is told, never warned nor taken out" ($told -match "\[afk\] server: gone\tPlayer1" -and $told -notmatch "Are you still there|\[afk\] server: out")
+        Verdict "the match server has Player1's forfeit, not a void match" ($afkMatch -match "'Player1'" -and $afkMatch -notmatch "voided") $afkMatch
     }
     if ($Direct) {
         Verdict "Blaze chose peer hosted from the direct probe" ([bool](Select-String -Path (Join-Path $Out "blaze.log") -Pattern "match: Player[12] vs Player[12]: direct .* -> peer hosted" -ErrorAction SilentlyContinue))

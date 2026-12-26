@@ -56,6 +56,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_NAME_TAG_PROBE` | Any: log where name / gamertag label textures are bound | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_NAME_TAG_SHOTS` | Any, with `NHL_DEV_PAD`: appends `shot nametag_N_<tag>` commands to the pad file to screenshot the first frames that draw labels | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_RATING_CARD_TEST` | Any: show the latest counted ranked game's rating card immediately (preview) | `online/client/ui/nhl_rating_card.cpp` |
+| `NHL_AFK_SECONDS` | Seconds (120, Online Shootout 40; 20 at least): how long a player may do nothing in online play before a loss, for the rigs | `online/client/match/afk_kick.cpp` |
 | `NHL_RATING_CARD_TEST_LINE` | `rating,change[,placement played,placement required[,forfeit 0\|1]]`, several separated by `;`: rank cards for made-up results in turn, without a server, one every `NHL_RATING_CARD_TEST` seconds (at least 10). The ranks follow from the ratings; played < required is still placing, played = required reveals the rank. Every state: `1186,18;1142,-21;1000,0;1688,14;1040,-24,0,0,1;1016,16,1,5;1320,22,5,5;1118,24;1504,19;1289,-22` | `online/client/ui/nhl_rating_card.cpp` |
 | `NHL_SCORER_BANNER` | `0`: no EASHL scorer banner | `online/client/match/scorer_banner.cpp` |
 | `NHL_SCORER_BANNER_TEST` | `<gamertag>`: a scorer banner for that player every 20 s (preview) | `online/client/match/scorer_banner.cpp` |

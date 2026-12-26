@@ -53,6 +53,7 @@ std::atomic<int> g_session_club_rules{-1};
 std::atomic<bool> g_format_patch{false}, g_format_host{false};
 std::atomic<int> g_format_players{0}, g_format_request{0};
 std::atomic<int> g_online_game_mode{-1};
+std::atomic<bool> g_afk_rules{false};  // AfkRules(), but for a friend's game
 
 std::string GuestString(uint8_t *base, uint32_t va, uint32_t max) {
   std::string s;
@@ -122,6 +123,8 @@ void UpdateMatchRules(PPCContext &ctx, uint8_t *base, uint32_t game) {
   }
   g_eashl.store(eashl, std::memory_order_relaxed);
   g_online_game_mode.store(m, std::memory_order_relaxed);
+  const auto unset = [&](const char* name) { const std::string v = Attribute(base, game, name); return v.empty() || v == "0"; };
+  g_afk_rules.store(game && m > 0 && unset("MudCompetitionId") && unset("ClubIDPractice"), std::memory_order_relaxed);
   g_relay_game.store(m == kModeClub || m == kModeTeamPlay, std::memory_order_relaxed);
   // Club games and Team Play with OTP Club Rules on (EASHL Drop-In, a lobby session with Club
   // Rules on: "1"; Online Team Play leaves it "abstain", a lobby session with it off "0").
@@ -179,6 +182,7 @@ bool EashlFights() { return g_eashl_fights.load(std::memory_order_relaxed); }
 bool TeamPlayGame() { return g_relay_game.load(std::memory_order_relaxed); }
 bool OnlineTeamPlay() { return g_online_game_mode.load(std::memory_order_relaxed) == kModeTeamPlay; }
 bool LobbySession() { return g_session_club_rules.load(std::memory_order_relaxed) >= 0; }
+bool AfkRules() { return g_afk_rules.load(std::memory_order_relaxed) && !(OnlineGameMode() == 1 && InFriendGame()); }
 int OnlineGameMode() { return g_online_game_mode.load(std::memory_order_relaxed); }
 int LobbySessionClubRules() { return g_session_club_rules.load(std::memory_order_relaxed); }
 

@@ -1,5 +1,6 @@
 //! The Blaze components ported so far (one file each, as the C# `Components/Blaze`).
 
+pub mod afk_kick;
 pub mod authentication;
 pub mod card_house;
 pub mod card_house_trnmnt;

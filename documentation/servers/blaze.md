@@ -709,6 +709,23 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
   (`MessagingComponent.Notice`, Rust `messaging::notice`): "You are muted by an admin: your messages are not sent.",
   at most every 30 s, logged as `<name>: game chat not sent, muted by an admin` (never the text). Conformance:
   `game details` (mute, told once, lifted) and `banned` (sign-out) in `crates/blaze-harness/src/conformance.rs`.
+- `components/afk_kick.rs` (Rust only; C# ignores it): a player away from the controller loses and is taken out of the
+  match. Their own game counts (`online/client/match/afk_kick.cpp`): 120 s without a `pad_activity.h` action, so a held
+  stick or the same press again and again is nothing; only while the scoreboard shows, so not in loading, intermissions,
+  replays or pauses, or during a shootout's attempts (live play without a scoreboard; not a team
+  game's; in Online Shootout the limit is 40 s, two rounds of 10 s attempts), and
+  not while their player sits in the penalty box. A notice warns them 30 s before. Then it sends
+  type `'afkk'` "afk"; the server answers "out" to them and `gone	<name>` to the others, and has the relay drop them
+  (peer hosted: Blaze removes them). Not in a GM Connected league's game, a club practice, or Versus against or with a
+  friend; not to a spectator. An older client is not checked, an older server does nothing. What they lose, by mode:
+  - Versus and Online Shootout: a forfeit, as for leaving (`state/forfeit.rs`), but no report can undo it
+    (`results::away`): with the link cut, their own game says that the opponent dropped.
+  - Team Play and EASHL: a game and a loss at their position (`afk_losses`, added by `eashl_stats.rs`), and nothing
+    else of that match (no goals, no XP). Their team plays on; the last one of a team leaves the others a walkover.
+    No loss when no lineup named their position.
+  - HUT: a loss and no coins ([zamboni-hut.md](zamboni-hut.md), "Away in an online match").
+
+  Tests: `tools/e2e/afk_kick.ps1`, `tools/e2e/hut_afk_disconnect.ps1`; the stats in the conformance's `EASHL away`.
 - `components/forfeit_vote.rs` (Rust only): forfeit votes in team games (`OSDK_gameMode` 3 or 5 on a dedicated relay).
   Lines (`'frft'`, attribute `0xFF02`): game -> server `side	<0|1>`, `start	<own score>	<other score>	<period>`,
   `yes`, `no`; server -> game `vote	<starter>	<yes>	<needed>	<s left>	<your vote 0/1/2>` (the starter's side only),

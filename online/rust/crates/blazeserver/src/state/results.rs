@@ -83,6 +83,8 @@ struct Pending {
     flagged_by_others: HashSet<String>,
     /// Upper-cased names of the players whose own report came.
     reported: HashSet<String>,
+    /// Upper-cased name of the player taken out for being away: they forfeit whatever a report says.
+    away: Option<String>,
     seen: Option<Instant>,
 }
 
@@ -173,6 +175,9 @@ pub fn add(srv: &Arc<Server>, game: u64, game_type: &str, finished: bool, lines:
     let payload = {
         let mut all = pending().lock().unwrap();
         let p = entry(&mut all, game, live.as_ref());
+        if p.away.is_some() {
+            return;
+        }
         if let (true, Some(own)) = (lost_link, &own_name) {
             p.lost_link.insert(own.clone());
         }
@@ -327,6 +332,21 @@ async fn grace(srv: Arc<Server>, game: u64) {
     send(&srv, payload);
 }
 
+/// The player is taken out of a match in play for being away (components/afk_kick.rs): leaving it is their
+/// forfeit, and no report counts any more, theirs least of all (with the link cut it says that the opponent dropped).
+pub fn away(game: u64, name: &str) {
+    let mut all = pending().lock().unwrap();
+    // The forfeit brings the match id (`forfeit_starts`), as for any player leaving before a report.
+    let p = all.entry(game).or_default();
+    p.away = Some(name.to_uppercase());
+    p.seen = Some(Instant::now());
+}
+
+/// The player was taken out for being away (`away`).
+pub fn was_away(game: u64, name: &str) -> bool {
+    pending().lock().unwrap().get(&game).is_some_and(|p| p.away.as_deref() == Some(name.to_uppercase().as_str()))
+}
+
 /// A leave started a forfeit (ResultForwarder.Forfeit): false when a report already did.
 pub fn forfeit_starts(info: &ForfeitGame) -> bool {
     let mut all = pending().lock().unwrap();
@@ -348,6 +368,9 @@ pub fn forfeit_decided(game: u64, quitter: &str) -> Result<Option<&'static str>,
     // dropped in the 3rd period, the game ended with him, and his opponent's report, which came
     // after it, voided the forfeit as "the game had finished").
     let q = quitter.to_uppercase();
+    if p.away.as_ref() == Some(&q) {
+        return Ok(None);
+    }
     let flagged_left = p.flagged_by_others.contains(&q) && !p.reported.contains(&q);
     Ok(if !p.interrupted && !p.players.is_empty() && !flagged_left {
         Some("the game had finished")
