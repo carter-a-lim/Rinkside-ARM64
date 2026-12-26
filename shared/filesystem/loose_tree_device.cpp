@@ -309,6 +309,12 @@ class LooseTreeEntry final : public fs::Entry {
     // stickN.big, so the set of N logged == the selectable catalog. Grep the log
     // for the asset family of interest (createplayer\sticks, \brands, ...).
     nhl::observer::OnAssetOpen(path());  // the observer's menu walk
+#ifdef NHL_HAVE_VULKAN_BACKEND
+    if (auto data = nhl::branding::QuickSettings(path(), host_)) {
+      *out_file = new MemFile(desired_access, this, std::move(data));
+      return X_STATUS_SUCCESS;
+    }
+#endif
     // Spectating front end: the state movie, and the spectator menu's commands.
     if (auto data = nhl::spectate_ui::ServeAsset(path())) {
       *out_file = new MemFile(desired_access, this, std::move(data));

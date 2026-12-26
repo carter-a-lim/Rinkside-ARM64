@@ -5,7 +5,7 @@ One Linux VM runs everything online play needs:
 | Service | Ports | What |
 | --- | --- | --- |
 | `nhl-redirector` | TCP 42124 | Blaze redirector: sends each game that signs in to the active Blaze slot |
-| `nhl-blaze@a`, `nhl-blaze@b` | TCP 16767 / 16768, UDP and TCP 17600-17700 | Blaze server (`online/blazeserver`) in two slots: the game's own online mode, matchmaking, the Online Team Play game servers. One slot takes the players; the other is idle, or lets its last matches finish after an update |
+| `nhl-blaze@a`, `nhl-blaze@b` | TCP 16767 / 16768, UDP and TCP 17600-27699 | Blaze server (`online/blazeserver`) in two slots: the game's own online mode, matchmaking, the Online Team Play game servers. One slot takes the players; the other is idle, or lets its last matches finish after an update |
 | `nhl-match` | TCP 8470 (loopback only behind Caddy, with a domain) | Match server (`online/matchserver`): launcher accounts, stats, roster packs, the website |
 | `nhl-tunnel` | UDP 47801 | The match server's UDP side: the game tunnel that carries players' game traffic (no router setup for anyone) and voice |
 
@@ -43,7 +43,7 @@ docker run --rm -v "${PWD}:/work/repo" -w /work/repo rust:1 bash tools/deploy/bu
    ("Out of capacity": try another availability domain, or again later.)
 3. **Networking > Virtual cloud networks > (the VCN) > Security Lists > Default**:
    add ingress rules from `0.0.0.0/0`: TCP 8470, TCP 42124, TCP 16767, TCP 16768,
-   UDP 47801, UDP and TCP 17600-17700 (TCP: the relays' spectator streams).
+   UDP 47801, UDP and TCP 17600-27699 (TCP: the relays' spectator streams).
 4. Upload and install (the VM's user is `ubuntu`):
 
 ```
@@ -147,8 +147,8 @@ The redirector's own build (`/opt/nhl/redirector/build`) changes only by hand (c
 `systemctl restart nhl-redirector`: sign-ins fail for a few seconds, no match ends).
 
 **Firewall:** slot b's core port, TCP 16768, must be open in the cloud firewall (the VM's
-own is opened by `setup.sh`). UDP 17600-17700 already is: slot a's game servers use
-17600-17649, slot b's 17650-17699. TCP on the same range carries each relay's spectator stream
+own is opened by `setup.sh`). UDP 17600-27699 already is: slot a's game servers use
+17700-22699, slot b's 22700-27699. TCP on the same range carries each relay's spectator stream
 and players' faceoff checkpoints: open it too (`setup.sh` opens the VM's own). The slots' APIs
 (TCP 8082 / 8083) answer on loopback only: from another PC (`tools/e2e/rink_observer.ps1`) use an
 SSH tunnel, e.g. `ssh -L 8082:127.0.0.1:8082 <user>@<name>`, and `-BlazeApi http://127.0.0.1:8082/nhl14`.

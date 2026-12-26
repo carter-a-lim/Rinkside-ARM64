@@ -17,6 +17,18 @@ use rinkside_core::audio_devices;
 use rinkside_core::config::Config;
 use rinkside_core::game_settings::GameSettings;
 use rinkside_core::http::{self, Body, HttpResult};
+use rinkside_core::pad::layout_view;
+
+/// Older launchers wrote this blanket Switch swap automatically. It is now treated as
+/// launcher-owned legacy state only when no explicit user marker exists, and is cleared
+/// rather than being applied to a newly detected controller.
+const PAD_SWITCH_SWAP_OLD: &str = "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
+/// Config::pad_remap_auto for a remap the player set themselves (set_controller), so it is
+/// never mistaken for the launcher's own even when it equals the old swap.
+const PAD_REMAP_USER: &str = "user";
+/// The verified PowerA Core (Plus) Wired profile's remap (pad::switch_remap); a remap still
+/// holding it with no marker recorded yet is the launcher's own.
+const PAD_POWERA_REMAP: &str = "B,Y,A,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
 use rinkside_core::runner::{self, Runner};
 use rinkside_core::{launch, launcher_log, mods, mover, music, packs, paths, roster_saves, updater};
 
@@ -48,7 +60,8 @@ const PAD_BUTTONS: [&str; 16] = [
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT",
     "DPAD_RIGHT",
 ];
-
+/// Historical automatic Switch face-button mapping.  Kept only to recognise and remove
+/// old launcher-generated settings; player-created Custom mappings use the same format.
 #[cfg(target_os = "macos")]
 use rinkside_core::macos::{Graphics, EFFECTS, FPS_CAPS, WINDOW_SIZES};
 #[cfg(target_os = "macos")]
@@ -355,7 +368,7 @@ impl App {
             auth: Job::default(),
             update: Job::default(),
             update_progress: Arc::default(),
-            update_note: String::new(),
+            update_note: if updater::SERVER_UPDATES { String::new() } else { updater::NO_SERVER_UPDATES.to_string() },
             roster: Job::default(),
             packs_changed: false,
             art: Job::default(),
@@ -719,6 +732,11 @@ impl App {
     }
 
     pub fn start_update(&mut self) {
+        // The server's channel is x64 only: never pull it over an ARM64 build.
+        if !updater::SERVER_UPDATES {
+            self.update_note = updater::NO_SERVER_UPDATES.to_string();
+            return;
+        }
         // A Mac bundle must stay intact. Never run the loose-file updater on it.
         if !rinkside_core::GAME_RUNS_HERE || !updater::packaged_release(&self.exe_dir) || self.update.busy() || self.game_running() {
             return;
@@ -1132,13 +1150,19 @@ impl App {
     }
 
     /// Finds vgmstream (the launcher's tools folder, the PATH, the downloaded one) or downloads it.
-    fn vgmstream_finder(&self) -> impl Fn() -> Result<PathBuf, String> + Send + 'static {
+    fn vgmstream_finder(&self) -> impl Fn(bool) -> Result<PathBuf, String> + Send + 'static {
         let (bundled, tools) = (self.exe_dir.join("tools"), self.music_tools());
-        move || {
+        move |allow_download| {
             music::find_vgmstream(&bundled)
                 .or_else(|| music::find_vgmstream(&tools))
                 .map(Ok)
-                .unwrap_or_else(|| music::fetch_vgmstream(&tools))
+                .unwrap_or_else(|| {
+                    if allow_download {
+                        music::fetch_vgmstream(&tools)
+                    } else {
+                        Err("no local decoder for volume matching".into())
+                    }
+                })
         }
     }
 
@@ -1171,13 +1195,17 @@ impl App {
     }
 
     fn read_music(&mut self) {
-        if self.cfg.install_dir.is_empty() || self.music_job.busy() {
+        if self.cfg.install_dir.is_empty() || self.busy_with_game_files() {
             return;
         }
         self.music_read = true;
+        let running = self.game_running();
         let (install, under) = (self.install_path(), self.enabled_mod_ids());
         self.music_job.run(move || {
-            // RinkSide's music under the player's: mods out of _mods (back on at Play).
+            // Never pull the active bank out from under a running game.
+            if running {
+                return music::list_slots(&install).map(MusicDone::Slots);
+            }
             mods::remove_mods(&install);
             if let Err(e) = music::set_music_under(&install, &under) {
                 launcher_log::line(format!("music: couldn't build My music on the mods' music: {e}"));
@@ -1200,11 +1228,9 @@ impl App {
             .unwrap_or_default();
         self.view.music_status = "Getting the song ready to play...".into();
         self.music_job.run(move || {
-            let vgm = vgm()?;
             let sps = out.with_extension("sps");
-            mods::remove_mods(&install);
             music::extract_slot(&install, index, disc, &sps)?;
-            music::decode(&vgm, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1213,18 +1239,10 @@ impl App {
     /// Reads the picked song (a .wav, or a converted .sps) to trim and play, and how
     /// loud the song it replaces is, to match it.
     fn stage_song(&mut self, file: PathBuf) {
-        if self.music_targets.is_empty() || self.music_job.busy() {
+        if self.music_targets.is_empty() || !self.music_can_change() {
             return;
         }
         let is_wav = file.extension().map(|e| e.eq_ignore_ascii_case("wav")).unwrap_or(false);
-        if is_wav && self.find_sx().is_none() {
-            self.toast(if cfg!(windows) {
-                "EA's Sound eXchange is missing from the launcher's tools\\sx folder"
-            } else {
-                "Converting .wav songs needs Windows for now; pick an already converted .sps"
-            });
-            return;
-        }
         self.drop_staged();
         let name = file
             .file_stem()
@@ -1244,7 +1262,7 @@ impl App {
             } else {
                 let copy = dir.join(format!("source-{n}.sps"));
                 std::fs::copy(&file, &copy).map_err(|e| format!("can't read {}: {e}", file.display()))?;
-                music::decode(&vgm()?, &copy, &src)?;
+                music::decode(|| vgm(true), &copy, &src)?;
                 sps = Some(copy);
             }
             let loud = music::measure_wav(&src)?;
@@ -1254,8 +1272,8 @@ impl App {
                 let old_wav = dir.join(format!("old-{n}.wav"));
                 mods::remove_mods(&install);
                 music::extract_slot(&install, slots[0], false, &old).ok()?;
-                music::decode(&vgm().ok()?, &old, &old_wav).ok()?;
-                let l = music::measure_wav(&old_wav).ok();
+                // An optional comparison should never hold up a WAV import for a download.
+                let l = music::decode(|| vgm(false), &old, &old_wav).and_then(|_| music::measure_wav(&old_wav)).ok();
                 let _ = std::fs::remove_file(&old);
                 let _ = std::fs::remove_file(&old_wav);
                 l
@@ -1276,17 +1294,20 @@ impl App {
     }
 
     /// The staged song, trimmed and turned up or down, as a game stream (.sps bytes).
-    /// Runs in a job: sx is None where songs can't be converted.
+    /// Sound eXchange is optional. Without it, use the game's streamed PCM format.
     fn render_staged(st: &StagedSong, edit: SongEdit, seconds: f64, sx: Option<&Path>, work: &Path) -> Result<Vec<u8>, String> {
         if let (Some(sps), true) = (&st.sps, edit.unchanged(seconds)) {
             return std::fs::read(sps).map_err(|e| e.to_string());
         }
-        let Some(sx) = sx else {
-            return Err("trimming or changing the volume needs Windows (EA's Sound eXchange) for now".into());
-        };
         let wav = work.with_extension("edit.wav");
         music::edit_wav(&st.src, &wav, edit.start, edit.end, edit.gain)?;
-        let r = music::encode_wav(sx, &wav, &work.with_extension("sx"));
+        let r = match sx {
+            Some(sx) => music::encode_wav(sx, &wav, &work.with_extension("sx")).or_else(|e| {
+                launcher_log::line(format!("music: {e}. Using uncompressed PCM instead."));
+                music::encode_pcm_sps(&wav)
+            }),
+            None => music::encode_pcm_sps(&wav),
+        };
         let _ = std::fs::remove_file(&wav);
         r
     }
@@ -1301,15 +1322,15 @@ impl App {
         self.view.music_status = "Getting it ready to play...".into();
         self.music_job.run(move || {
             let label = format!("{} (as it will sound in the game)", st.name);
-            if sx.is_none() && !edit.unchanged(seconds) {
-                // No converter here: the trimmed .wav, which sounds nearly the same.
+            if sx.is_none() {
+                // The PCM encoder stores these samples losslessly.
                 music::edit_wav(&st.src, &out, edit.start, edit.end, edit.gain)?;
-                return Ok(MusicDone::Preview(out, format!("{} (trimmed)", st.name)));
+                return Ok(MusicDone::Preview(out, label));
             }
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &out.with_extension("work"))?;
             let sps = out.with_extension("sps");
             std::fs::write(&sps, data).map_err(|e| e.to_string())?;
-            music::decode(&vgm()?, &sps, &out)?;
+            music::decode(|| vgm(true), &sps, &out)?;
             let _ = std::fs::remove_file(&sps);
             Ok(MusicDone::Preview(out, label))
         });
@@ -1326,7 +1347,7 @@ impl App {
         self.view.music_status = "Writing the game's music...".into();
         self.music_job.run(move || {
             let data = Self::render_staged(&st, edit, seconds, sx.as_deref(), &work.with_extension("work"))?;
-            let song = music::NewSong { data, title: title.trim().to_string(), artist: artist.trim().to_string() };
+            let song = music::NewSong { data: data.into(), title: title.trim().to_string(), artist: artist.trim().to_string() };
             let shown = if song.title.is_empty() { st.name.clone() } else { song.title.clone() };
             let changes: BTreeMap<usize, music::Replacement> = st.slots.iter().map(|&i| (i, Some(song.clone()))).collect();
             mods::remove_mods(&install);
@@ -1387,7 +1408,6 @@ impl App {
                         Some(_) => "Your song is about as loud as the song it replaces".into(),
                         None => String::new(),
                     },
-                    can_edit: self.find_sx().is_some(),
                 };
                 self.music_staged = Some(st);
             }
@@ -1631,6 +1651,7 @@ impl App {
     }
 
     fn spawn_game(&mut self, env: &BTreeMap<String, String>) -> Result<Child, String> {
+        self.sync_pad_remap();
         // The start itself stays launch::start_game; on Windows the same launch is kept for a
         // diagnostic retry if Windows stops the game while loading its DLLs.
         let child = launch::start_game(&self.cfg, env)?;
@@ -1725,6 +1746,10 @@ impl App {
             return;
         }
         if !prep.outdated.is_empty() {
+            if !updater::SERVER_UPDATES {
+                self.toast(updater::NO_SERVER_UPDATES.to_string());
+                return;
+            }
             // Not started: the game couldn't sign in online. Bring the release up to date.
             let note = if !cfg!(target_os = "macos") && updater::packaged_release(&self.exe_dir) {
                 format!("{} - updating now", prep.outdated)
@@ -2310,8 +2335,7 @@ impl App {
                     .unwrap_or_default();
                 if !slots.is_empty() && self.music_can_change() {
                     self.music_targets = slots;
-                    let exts: &[&str] = if self.find_sx().is_some() { &["wav", "sps"] } else { &["sps"] };
-                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", exts);
+                    self.pick_file("song", "Choose a song (.wav, or a converted .sps)", "Songs", &["wav", "sps"]);
                 }
             }
             "music_listen" | "music_put_in" => {
@@ -2401,6 +2425,9 @@ impl App {
                 #[cfg(rinkside_sparkle)]
                 if !self.game_running() {
                     crate::mac_updates::check(self.cfg.auto_update, true);
+                }
+                if !updater::SERVER_UPDATES {
+                    self.toast(updater::NO_SERVER_UPDATES.to_string());
                 }
                 self.start_update();
             }
@@ -2625,7 +2652,6 @@ impl App {
             self.read_music();
         }
         self.view.music_busy = self.music_job.busy();
-        self.view.music_wav_ok = self.find_sx().is_some();
         self.view.mods_busy = self.mods_job.busy();
         self.view.mods = self.mods_view();
         self.view.rosters_busy = self.roster.busy() || self.art.busy();
@@ -3021,6 +3047,13 @@ impl App {
             })
             .collect();
         let remap = gs.str("pad_remap", "");
+        // The stored layout: Auto (the game's own detection), Xbox, Switch, PlayStation,
+        // or Custom (the manual pad_remap). Empty is the default: Auto, unless a manual
+        // remap is set.
+        let layout = layout_view(&gs.str("pad_layout", ""), &remap);
+        let sony = rinkside_core::pad::sony_pad_connected();
+        let switch_pad = rinkside_core::pad::switch_pad_connected();
+        let pad_raw: Vec<String> = rinkside_core::pad::raw_face_inputs().iter().map(|s| s.to_string()).collect();
         // Defaults as the game's (nhl_settings.h, the SDK's vsync cvar, nhllegacy_app.h).
         let hud = (
             gs.bool("vsync", true),
@@ -3033,7 +3066,7 @@ impl App {
             gs.bool("goal_cards", true),
         );
         let key = format!(
-            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{}/{}/{hud:?}",
+            "{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{sony}/{switch_pad}/{pad_raw:?}/{}/{}/{hud:?}",
             gs.int("supersampling", 1),
             gs.bool("render_1080p", false),
             gs.int("anisotropic", 5),
@@ -3098,16 +3131,70 @@ impl App {
         v.voice_enabled = gs.bool("voice", true);
         v.pad_values = pad;
         v.pad_remap = remap;
+        v.pad_layout = layout.to_string();
+        v.pad_sony = sony;
+        v.pad_switch = switch_pad;
+        v.pad_raw = pad_raw;
         v.pad_mute_p2 = gs.bool("pad_mute_p2", false);
         v.menu_kbm = gs.bool("menu_kbm", true);
         self.settings_key = key;
     }
 
-    /// Advanced controller settings: `values` maps `pad_*` keys to their new values, so a
-    /// preset is one save. A value out of range or of the wrong kind is skipped.
+    /// Removes a legacy launcher-generated face-button swap when the current automatic
+    /// profile does not explicitly request one.  Controller family and VID/PID tell us
+    /// which button glyphs to show, not the raw order delivered by the active Windows
+    /// driver; only a verified profile may modify gameplay input.  Custom mappings always
+    /// belong to the player and are never replaced or removed.
+    fn sync_pad_remap(&mut self) {
+        let marker = self.cfg.pad_remap_auto.clone();
+        let want = rinkside_core::pad::switch_remap();
+        let s = self.game_settings();
+        let stored = s.str("pad_layout", "");
+        let remap = s.str("pad_remap", "");
+        if layout_view(&stored, &remap) == "custom" {
+            return;
+        }
+        // A remap the launcher wrote, or one of its known remaps (the verified PowerA
+        // profile, or the old blanket Switch swap) with no marker recorded yet, is the
+        // launcher's: replaced or cleared as the pad changes.
+        let ours = (!marker.is_empty() && remap == marker)
+            || (marker.is_empty() && (remap == PAD_SWITCH_SWAP_OLD || remap == PAD_POWERA_REMAP));
+        let mut set_marker: Option<String> = None;
+        if let Some(want) = want {
+            if remap.is_empty() || (ours && remap != want) {
+                s.set_str("pad_remap", want);
+                if stored.is_empty() {
+                    s.set_str("pad_layout", "auto");
+                }
+                s.save();
+                set_marker = Some(want.to_string());
+            } else if stored.is_empty() {
+                s.set_str("pad_layout", "auto");
+                s.save();
+            } else if remap == want && marker.is_empty() {
+                // Adopt the verified profile's remap already in the ini as the launcher's.
+                set_marker = Some(want.to_string());
+            }
+        } else if ours {
+            s.set_str("pad_remap", "");
+            s.save();
+            set_marker = Some(String::new());
+        }
+        if let Some(m) = set_marker {
+            self.cfg.pad_remap_auto = m;
+            self.cfg.save();
+        }
+    }
+
+    /// Controller settings: `values` maps `pad_*` keys to their new values, so a preset
+    /// is one save. A value out of range or of the wrong kind is skipped. `pad_layout`
+    /// picks the icon set (Auto, Xbox, Switch, PlayStation, or Custom for the manual
+    /// remap). Auto never guesses a gameplay remap from controller appearance; picking
+    /// Custom starts the player from an identity mapping.
     fn set_controller(&mut self, values: &Value) {
         let Some(values) = values.as_object() else { return };
         let s = self.game_settings();
+        let old_layout = layout_view(&s.str("pad_layout", ""), &s.str("pad_remap", "")).to_string();
         for (key, value) in values {
             if let Some(&(_, _, lo, hi)) = PAD_INTS.iter().find(|p| p.0 == key) {
                 if let Some(v) = value.as_i64().filter(|v| (lo as i64..=hi as i64).contains(v)) {
@@ -3126,10 +3213,42 @@ impl App {
                 } else if names.len() == PAD_BUTTONS.len() && names.iter().all(|n| PAD_BUTTONS.contains(n)) {
                     s.set_str(key, list);
                 }
+            } else if key == "pad_layout" {
+                if let Some(layout) = value.as_str() {
+                    let layout = match layout {
+                        "" | "auto" | "xbox" | "switch" | "playstation" | "custom" => layout,
+                        _ => continue,
+                    };
+                    s.set_str("pad_layout", layout);
+                }
             }
         }
-        let saved = s.save();
+        let mut saved = s.save();
+        let new_layout = s.str("pad_layout", "");
+        let new_remap = s.str("pad_remap", "");
+        // A remap sent here is the player's own, not the launcher's: marked "user" so it is
+        // kept even when it equals the old swap.
+        let mut marker = self.cfg.pad_remap_auto.clone();
+        let ours = (!marker.is_empty() && new_remap == marker)
+            || (marker.is_empty() && (new_remap == PAD_SWITCH_SWAP_OLD || new_remap == PAD_POWERA_REMAP));
+        if values.contains_key("pad_remap") {
+            marker = if new_remap.is_empty() { String::new() } else { PAD_REMAP_USER.to_string() };
+        }
+        // Picking Custom hands the face buttons back to the player: a Switch pad's swap
+        // written by the launcher is cleared, so Custom starts from identity. A remap
+        // sent in the same call is the player's own and is kept.
+        if !values.contains_key("pad_remap") && new_layout == "custom" && old_layout != "custom" && ours {
+            let s = self.game_settings();
+            s.set_str("pad_remap", "");
+            saved = s.save();
+            marker.clear();
+        }
+        if marker != self.cfg.pad_remap_auto {
+            self.cfg.pad_remap_auto = marker;
+            self.cfg.save();
+        }
         self.saved_voice_setting(saved);
+        self.sync_pad_remap();
         // The answer to this call carries the saved values (a preset's name, "Custom").
         self.refresh_graphics();
     }
@@ -3378,7 +3497,6 @@ fn demo(v: &mut View) {
             seconds: 215.4,
             suggest_gain: 4.5,
             loudness_note: "Your song is 5 dB quieter than the song it replaces".into(),
-            can_edit: true,
         };
         v.music_preview_label = "Heroes (not in the game yet)".into();
     }
@@ -3607,5 +3725,19 @@ mod tests {
         // The main token travels in the body only: it's no session of the staging server's.
         assert!(!request.to_ascii_lowercase().contains("authorization"), "{request}");
         assert!(request.ends_with(r#"{"token":"main-tok"}"#), "{request}");
+    }
+
+    #[test]
+    fn controller_layout_view_shows_auto_or_custom_for_the_default() {
+        assert_eq!(layout_view("", ""), "auto");
+        assert_eq!(layout_view("", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "custom");
+        assert_eq!(layout_view("auto", ""), "auto");
+        assert_eq!(layout_view("auto", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "auto");
+        assert_eq!(layout_view("xbox", ""), "xbox");
+        assert_eq!(layout_view("switch", ""), "switch");
+        assert_eq!(layout_view("playstation", ""), "playstation");
+        assert_eq!(layout_view("custom", ""), "custom");
+        assert_eq!(layout_view("custom", "B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT"), "custom");
+        assert_eq!(layout_view("bogus", ""), "auto");
     }
 }

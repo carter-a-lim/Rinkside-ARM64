@@ -2,7 +2,6 @@
 //! lobbies of their mode, then pairs searches that agree on the match rules (mode, roster version,
 //! club rules, practice club). The first of a pair hosts; the guest joins a second later.
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -203,23 +202,22 @@ pub async fn run(srv: Arc<Server>) {
 
 /// A search first fills an open lobby of its mode (club and HUT searches never do, `open_for`).
 fn join_open_games(srv: &Arc<Server>, gm: &mut Gm) {
-    let mut reserved: HashMap<u64, usize> = HashMap::new();
     let mut i = 0;
     while i < gm.queue.len() {
         let q = &gm.queue[i];
-        let open = q.player.conn.is_open().then(|| gm.games.values().find(|g| open_for(srv, gm, g, q, &reserved)).map(Game::id)).flatten();
+        let open = q.player.conn.is_open().then(|| gm.games.values().find(|g| open_for(srv, gm, g, q)).map(Game::id)).flatten();
         let Some(id) = open else {
             i += 1;
             continue;
         };
         let q = gm.queue.remove(i);
-        *reserved.entry(id).or_default() += q.size();
+        gm.games.get_mut(&id).unwrap().expected.extend(q.ids());
         log_info!("GameManager", "match: {} joins open game {id}", q.player.name);
         tokio::spawn(join_open_game(srv.clone(), id, q));
     }
 }
 
-fn open_for(srv: &Server, gm: &Gm, g: &Game, q: &Queued, reserved: &HashMap<u64, usize>) -> bool {
+fn open_for(srv: &Server, gm: &Gm, g: &Game, q: &Queued) -> bool {
     let d = &g.data;
     if d.game_settings.0 & GameSettings::OpenToMatchmaking.0 == 0 || !lobby(d.game_state) || outdated_member(srv, g).is_some() {
         return false;
@@ -237,7 +235,10 @@ fn open_for(srv: &Server, gm: &Gm, g: &Game, q: &Queued, reserved: &HashMap<u64,
     if MATCH_RULES.iter().any(|r| normal(r, g.attr(r).unwrap_or("")) != rule(&q.req, r)) {
         return false;
     }
-    g.members.len() + reserved.get(&g.id()).copied().unwrap_or(0) + q.size() <= g.player_capacity()
+    // The players another search is bringing in have their seats: a third player used to take the one of
+    // a pair's second player, who then got GAME_FULL.
+    let coming = g.expected.iter().filter(|&&id| g.member_by_id(id).is_none()).count();
+    g.members.len() + coming + q.size() <= g.player_capacity()
 }
 
 /// Its rank label, when the game is a ranked one.
@@ -251,11 +252,20 @@ async fn join(srv: &Arc<Server>, game: u64, q: &Queued, reason: GameSetupReason)
     games::join(srv, game, &q.player, reason, d.as_ref()).await.map_err(|e| format!("error 0x{e:08X}"))
 }
 
+/// These searches are done with the game, joined or not: a seat one of them did not take is open again.
+fn arrived<'a>(gm: &mut Gm, game: u64, searches: impl IntoIterator<Item = &'a Queued>) {
+    if let Some(g) = gm.games.get_mut(&game) {
+        let ids: Vec<i64> = searches.into_iter().flat_map(Queued::ids).collect();
+        g.expected.retain(|id| !ids.contains(id));
+    }
+}
+
 async fn join_open_game(srv: Arc<Server>, game: u64, q: Queued) {
     let r = async {
         join(&srv, game, &q, matchmaking_reason(q.session, MatchmakingResult::SUCCESS_JOINED_EXISTING_GAME)).await?;
         add_companions(&srv, game, &q).await
     }.await;
+    arrived(&mut srv.gm.lock().unwrap(), game, [&q]);
     if let Err(e) = r {
         log_warn!("GameManager", "{} could not join game {game}: {e}", q.player.name);
         search_failed(&srv.gm.lock().unwrap(), &q, Some(game));
@@ -377,7 +387,8 @@ async fn to_matchmaking_game(srv: Arc<Server>, host: Queued, guest: Queued, more
         if topology == Topology::Dedicated && more.is_empty() && head_to_head(&srv, &host.req) {
             topology = peer_if_far(&srv, &host, &guest, topology).await;
         }
-        let id = games::create_linked(&srv, &host.player, matchmade_request(&host.req, topology), topology, true).await.ok_or("no slots")?;
+        let made_for = [&host, &guest].into_iter().chain(&more).flat_map(Queued::ids).collect();
+        let id = games::create_linked(&srv, &host.player, matchmade_request(&host.req, topology), topology, made_for).await.ok_or("no slots")?;
         made = Some(id);
         join(&srv, id, &host, matchmaking_reason(host.session, MatchmakingResult::SUCCESS_CREATED_GAME)).await?;
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -395,6 +406,9 @@ async fn to_matchmaking_game(srv: Arc<Server>, host: Queued, guest: Queued, more
         }
         Ok(())
     }.await;
+    if let Some(id) = made {
+        arrived(&mut srv.gm.lock().unwrap(), id, [&host, &guest].into_iter().chain(&more));
+    }
     if let Err(e) = r {
         log_warn!("GameManager", "match: game for {} failed: {e}", host.player.name);
         let gm = srv.gm.lock().unwrap();

@@ -236,10 +236,9 @@ const Config& Cfg() {
     Config c;
     const char* on = std::getenv("NHL_ONLINE");
     if (!on || !*on || std::strcmp(on, "0") == 0) return c;
-    // Mods (offline/mods/mods.h) change the game's files or values: a match stays in step only when every
-    // player runs the same, so a game with mods on stays offline.
-    if (nhl::mods::Active()) {
-      REXLOG_WARN("[online] off: mods are on ({}). Turn them off to play online.", nhl::mods::Summary());
+    // Local music does not affect simulation. Other mods still require offline play.
+    if (nhl::mods::BlocksOnline()) {
+      REXLOG_WARN("[online] off: mods are on ({}). Only local music is allowed online.", nhl::mods::Summary());
       return c;
     }
     c.enabled = true;

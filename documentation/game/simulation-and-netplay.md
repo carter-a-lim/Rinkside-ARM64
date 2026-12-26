@@ -100,6 +100,7 @@ A guest function can have only one `REX_FUNC` / `REX_HOOK_RAW` definition, so se
 | `sub_834469B0`, `sub_83447300`, `sub_83447C50` | shootout camera updates 1/2/3 | `shared/gameplay/shootout_camera.cpp` | Camera update, not sim state (thread inferred: render) |
 | `sub_8331B508`, `sub_83311140`, `sub_8330BEA0`, `sub_83384D08`, `sub_83322870`, `sub_833CCE18`, `sub_833CC3E0`, `sub_833FAE30`, `sub_829B3BB8`, `sub_83311BA8`, `sub_8331E470`, `sub_833C25B8`, `sub_8331A180`, `sub_83324440` | overtime, penalty box, lines | `shared/gameplay/overtime.cpp` | Sim (except `sub_829B3BB8`: HUD text, UI) |
 | `sub_8331B1B0` | goalie interference: hold as a potential penalty or call now | `shared/gameplay/goalie_interference.gen.cpp` (generated copy, one change) | Sim |
+| `sub_827009C8`, `sub_82700A10` | Mac free-list pop and detach | `shared/runtime/freelist_lock.cpp` | Sim and all threads |
 | `sub_827009A8`, `sub_82700908`, `sub_82700C20`, `sub_826FDB20`, `sub_826FE700` | allocator atomics | `shared/runtime/freelist_lock.cpp` | Sim and all threads |
 | `sub_82714390` | engine `free` | `shared/runtime/heap_guard.cpp` | All |
 | `sub_8249F0C0`, `sub_8249F160` | FE script value stack push/pop | `shared/runtime/script_stack_guard.cpp` | UI (frontend) |
@@ -235,7 +236,7 @@ If the peer leaves (`kBye`), `OnFrame` stops waiting for it and keeps advancing 
 
 ### 4.6 Input sources
 
-- Default: local controller 0 through `InputSystem::GetState(0)` (`SampleController`).
+- Default: `SampleController` reads local controller 0 through `InputSystem::GetState(0)`. On Windows and Proton it merges [keyboard input](frontend-and-assets.md#keyboard-input-during-play) into that same local sample before recording and sending it. Playback and the guest's reads of the synchronized pads skip the merge.
 - `NHL_NETPLAY_PAD=none`: idle pad (two copies on one PC, one controller).
 - `NHL_NETPLAY_PAD=replay:<file>`: lines `frame buttons(hex) lt rt lx ly rx ry`.
 - `NHL_NETPLAY_RECORD=<file>`: appends the same format for every sampled frame (flushed every 300 frames).
@@ -425,9 +426,10 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
 
 ### 7.3 `shared/runtime/freelist_lock.cpp` (NHL_FREELIST_LOCK)
 
-- Background: the game wraps every `lwarx/stwcx.` in `mtmsrd r13` (interrupts off on its hardware thread); the codegen maps `mtmsrd r13` to the SDK's one global recursive mutex and `stwcx.` to a value CAS. On the console `mtmsrd` excludes nothing across hardware threads, so only each reservation pair being atomic matters; a value CAS is that except for ABA, which only matters when the stored value depends on memory read inside the section. A scan of 802 `lwarx/ldarx` sections found one such: the free-list pop `sub_827009C8` (reads `head->next`).
-- Fix: hooks are copies of the generated functions with the global lock removed; the pop stays locked. Hooked: `sub_827009A8` (free-list push), `sub_82700908` (refcount +1/-1 at obj+4; at zero tail-calls `sub_826FE778`), `sub_82700C20` (pop wrapper), `sub_826FDB20` (count +1 at `[r4+4]+32`), `sub_826FE700` (push onto a 64-bit tagged list head). Left locked: `sub_827009C8` pop, `sub_82700A10` exchange-to-0, `sub_827005B8`, `sub_826FE778`, `sub_826FDBC8`.
-- `NHL_FREELIST_LOCK=global` restores the global-lock path (logged as `[freelist]`).
+- Apple Silicon: `REX_ENTER_GLOBAL_LOCK` updates the guest MSR without locking. The Mac hooks stripe 64 mutexes by list head address. Push (`sub_827009A8`), pop (`sub_827009C8`) and exchange to zero (`sub_82700A10`) hold the same mutex for one generated operation on a given head. This covers the read of the next link through removal and clearing it. The counter switch never disables list protection.
+- Windows background: the game wraps every `lwarx/stwcx.` in `mtmsrd r13` (interrupts off on its hardware thread); the codegen maps `mtmsrd r13` to the SDK's one global recursive mutex and `stwcx.` to a value CAS. On the console `mtmsrd` excludes nothing across hardware threads, so only each reservation pair being atomic matters; a value CAS is that except for ABA, which only matters when the stored value depends on memory read inside the section. A scan of 802 `lwarx/ldarx` sections found one such: the free-list pop `sub_827009C8` (reads `head->next`).
+- Windows hooks are copies of the generated functions with the global lock removed. The pop stays locked. Hooked: `sub_827009A8` (free-list push), `sub_82700908` (refcount +1/-1 at obj+4; at zero tail-calls `sub_826FE778`), `sub_82700C20` (pop wrapper), `sub_826FDB20` (count +1 at `[r4+4]+32`), `sub_826FE700` (push onto a 64-bit tagged list head). Left locked: `sub_827009C8` pop, `sub_82700A10` exchange-to-0, `sub_827005B8`, `sub_826FE778`, `sub_826FDBC8`.
+- On Windows `NHL_FREELIST_LOCK=global` restores the global-lock path (logged as `[freelist]`).
 - Whole engine, all threads. Gotcha: these are line-by-line transcriptions of generated code; regenerate carefully if the SDK emitter changes.
 
 ### 7.4 `shared/runtime/heap_guard.cpp`

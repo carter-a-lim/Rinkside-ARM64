@@ -28,6 +28,8 @@ title update can prevent installation.
 
 For a local Apple Silicon build, see the [experimental macOS client and two-player setup](documentation/macos.md).
 
+For a local Windows on ARM build, see the [experimental Windows ARM64 port](documentation/windows-arm64.md).
+
 For Windows and Linux, you’ll need about **10 GB free**, a Vulkan-capable GPU and an **x86-64-v3 CPU** with AVX2, FMA and BMI1/2.
 
 | Platform | Install |
@@ -51,6 +53,36 @@ Run the bundled builder from the launcher directory. Verification leaves your ga
 ```
 
 </details>
+
+### Keyboard controls
+
+On Windows, Linux and [Mac](documentation/macos.md#standalone-game), you can play with just a keyboard. If you plug in a controller, both
+control player one. Keyboard controls are on by default. On Windows and Linux, turn them and menu mouse input
+off under **Settings → Controller → Keyboard controls** in the launcher.
+
+Open **Controller Settings** from **Customize → Settings** or the pause menu, then click
+**Keyboard settings** in the title bar. Pick a key from a dropdown to apply and save it immediately. Picking a key in use swaps the bindings.
+**Restore keyboard defaults** resets only the keyboard layout.
+
+In menus, WASD or the arrows move, Space selects and Esc goes back. Those keys stay fixed.
+The default match layout works with the game's control presets, including NHL 94.
+
+| Default match keys | Controller action |
+|---|---|
+| WASD | Left stick (skate) |
+| IJKL | Right stick (Skill Stick) |
+| C / M | Left / right stick click |
+| 1 / 3 | Left / right trigger |
+| Q / E | Left / right bumper |
+| Space / F or Esc or Backspace | A / B |
+| X / Y or R | X / Y |
+| Arrows | D-pad |
+| Tab / H | Start (pause) / Back |
+
+With the default keys, Skill Stick and your team attacking up, hold **K** to wind up, then release it and press **I**
+for a slap shot. **Open chat (online)** defaults to Enter. Changing it only affects opening
+the chat box. Enter still sends, Esc cancels and Tab switches rooms. In menus, T opens chat
+when Enter or your chosen key is used for navigation.
 
 ## Make a mod
 

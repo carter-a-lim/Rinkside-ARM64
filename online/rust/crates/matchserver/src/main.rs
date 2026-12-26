@@ -21,6 +21,7 @@ mod friends;
 mod gmconnected;
 mod handler;
 mod http;
+mod leaders;
 mod listings;
 mod log;
 mod moderation;
@@ -247,6 +248,7 @@ async fn serve(args: cli::Args, db_path: String, server_key: Option<String>, rol
     // The watchable games; asked of Blaze only while its presence report lists any game.
     let observers = spectate::Observers::new(blaze_api.as_deref(), observer_key.as_deref(), presence.clone());
     let otp_lines = spectate::OtpLines::new(blaze_api.as_deref(), observer_key.as_deref());
+    let leaders = leaders::Leaders::new(blaze_api.as_deref(), observer_key.as_deref());
     // The bot here unless it runs as a service of its own (rinkside-bot, --no-discord-bot).
     let bot_token_here = if args.flag("--no-discord-bot") { None } else { bot_token };
     let bot = discordbot::DiscordBot::new(client_id, bot_token_here, public_url, args.get("--discord-public-key"), &discord_api)
@@ -354,6 +356,7 @@ async fn serve(args: cli::Args, db_path: String, server_key: Option<String>, rol
         ticklogs,
         observers,
         otp_lines,
+        leaders,
         rink,
         remote: spectate::RemoteSpectate::default(),
         admin,

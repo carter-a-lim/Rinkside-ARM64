@@ -8,7 +8,7 @@
 //! Players' games upload checkpoints on the same port ("RSC1 1" store, "RSC1 2" agreement).
 //!
 //! The tick thread appends each frame once to a shared log of 64 KB blocks (the oldest spill to a
-//! temp file past 32 MB) and wakes one fan-out thread at most once a tick; that thread sends each
+//! temp file past 256 KB) and wakes one fan-out thread at most once a tick; that thread sends each
 //! observer what is new without blocking (a full socket waits for the next wake, an observer that
 //! stays behind is dropped).
 
@@ -37,7 +37,8 @@ const BACKLOG_MS: i64 = 300000;
 const HELLOS_PER_MINUTE: i32 = 20;
 const BLOCK_SHIFT: u32 = 16;
 const BLOCK: usize = 1 << BLOCK_SHIFT;
-const MEMORY_BLOCKS: usize = (32 << 20) / BLOCK;
+/// A 1v1 fills a block in about half a minute, so a match kept growing until its end (32 MB before 2026-12-26).
+const MEMORY_BLOCKS: usize = (256 << 10) / BLOCK;
 // At most this much of one observer's log per send, so one joiner's catch-up cannot hold the others.
 const SEND_CHUNK: u64 = 256 * 1024;
 const SNAP_LIMIT: i32 = 64 * 1024;
@@ -215,7 +216,9 @@ pub struct ObserverStream {
     key: String,
     game: u64,
     max: usize,
-    listener: TcpListener,
+    /// The accept thread takes it, so the port is free as soon as that ends.
+    listener: Mutex<Option<TcpListener>>,
+    address: SocketAddr,
     clock: Clock,
     ticklog: Option<Arc<TickLog>>,
     pub dir: Arc<PlayerDir>,
@@ -255,7 +258,12 @@ pub struct ObserverStream {
     spill_path: PathBuf,
     closing: AtomicBool,
     closed: AtomicBool,
+    /// From the first observer on.
     fan_out: Mutex<Option<thread::JoinHandle<()>>>,
+    /// The file with the log's oldest blocks, and whether it failed.
+    disk: Mutex<(Option<File>, bool)>,
+    /// Its connections are taken by the host's thread (accept.rs).
+    shared_accept: AtomicBool,
 }
 
 impl ObserverStream {
@@ -270,12 +278,13 @@ impl ObserverStream {
                 return None;
             }
         };
+        let address = listener.local_addr().ok()?;
         let mut rnd = [0u8; 16];
         let _ = getrandom::fill(&mut rnd);
         let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
         let spill_path = std::env::temp_dir().join(format!("rinkside-observers-{game}-{port}-{tag}.bin"));
         Some(Arc::new(ObserverStream {
-            key, game, max, listener, clock, ticklog, dir, on_hello,
+            key, game, max, address, listener: Mutex::new(Some(listener)), clock, ticklog, dir, on_hello,
             on_seat: std::sync::OnceLock::new(),
             on_lineup: std::sync::OnceLock::new(),
             on_loaded: std::sync::OnceLock::new(),
@@ -304,14 +313,46 @@ impl ObserverStream {
             closing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             fan_out: Mutex::new(None),
+            disk: Mutex::default(),
+            shared_accept: AtomicBool::new(false),
         }))
     }
 
-    pub fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>, hosted: bool) {
+        #[cfg(target_os = "linux")]
+        if hosted {
+            let mut l = self.listener.lock().unwrap();
+            if l.as_ref().is_some_and(|l| super::accept::add(self.address.port(), l, Arc::downgrade(self))) {
+                crate::log!(Level::Info, "Observers: listening on TCP {}", self.address);
+                self.shared_accept.store(true, Ordering::SeqCst);
+                *l = None;
+                return;
+            }
+        }
+        let _ = hosted;
         let me = self.clone();
-        thread::Builder::new().name("ObserverAccept".into()).spawn(move || me.accept_loop()).unwrap();
+        crate::log::spawn("ObserverAccept", move || me.accept_loop());
+    }
+
+    fn start_fan_out(self: &Arc<Self>) {
         let me = self.clone();
-        *self.fan_out.lock().unwrap() = Some(thread::Builder::new().name("ObserverFanOut".into()).spawn(move || me.fan_out()).unwrap());
+        self.fan_out.lock().unwrap().get_or_insert_with(|| crate::log::spawn("ObserverFanOut", move || me.fan_out()));
+    }
+
+    /// One thread for the process moves old blocks to their files while nobody watches (disk writes never hold a tick).
+    fn spill_later(self: &Arc<Self>) {
+        static SPILLER: std::sync::OnceLock<std::sync::mpsc::Sender<Arc<ObserverStream>>> = std::sync::OnceLock::new();
+        let to = SPILLER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Arc<ObserverStream>>();
+            crate::log::tagged(0, "ObserverSpill", move || {
+                for s in rx {
+                    crate::log::tag(s.address.port());
+                    s.spill(s.published.load(Ordering::SeqCst), &mut s.disk.lock().unwrap());
+                }
+            });
+            tx
+        });
+        let _ = to.send(self.clone());
     }
 
     pub fn snaps(&self) -> u32 {
@@ -371,7 +412,7 @@ impl ObserverStream {
     }
 
     /// Tick thread, once per tick after the round's frames.
-    pub fn kick(&self) {
+    pub fn kick(self: &Arc<Self>) {
         self.release_lineup();
         if self.ticking() {
             let mut t = self.teams.lock().unwrap();
@@ -405,10 +446,15 @@ impl ObserverStream {
             self.append_snap(&c);
         }
         self.compare.lock().unwrap().judge(self.dir.count(), now);
-        // With nobody watching the fan-out still moves old blocks to the spill file.
+        // With nobody watching, old blocks still move to the spill file.
         let spill = (self.published.load(Ordering::SeqCst) >> BLOCK_SHIFT) as usize - self.first_in_memory.load(Ordering::SeqCst).min((self.published.load(Ordering::SeqCst) >> BLOCK_SHIFT) as usize) >= MEMORY_BLOCKS;
-        if (!self.live().is_empty() || spill) && self.dirty.swap(false, Ordering::SeqCst) {
-            self.set_wake();
+        let watched = !self.live().is_empty();
+        if (watched || spill) && self.dirty.swap(false, Ordering::SeqCst) {
+            if watched {
+                self.set_wake();
+            } else {
+                self.spill_later();
+            }
         }
     }
 
@@ -509,8 +555,13 @@ impl ObserverStream {
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.set_wake();
+        #[cfg(target_os = "linux")]
+        if self.shared_accept.load(Ordering::SeqCst) {
+            super::accept::remove(self.address.port());
+        }
         // The accept thread sleeps until someone connects.
-        if let Ok(mut to) = self.listener.local_addr() {
+        if !self.shared_accept.load(Ordering::SeqCst) {
+            let mut to = self.address;
             if to.ip().is_unspecified() {
                 to.set_ip(if to.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
             }
@@ -530,13 +581,14 @@ impl ObserverStream {
     }
 
     fn accept_loop(self: Arc<Self>) {
-        crate::log!(Level::Info, "Observers: listening on TCP {}", self.listener.local_addr().map(|a| a.to_string()).unwrap_or_default());
+        crate::log!(Level::Info, "Observers: listening on TCP {}", self.address);
+        let Some(listener) = self.listener.lock().unwrap().take() else { return };
         while !self.closing.load(Ordering::SeqCst) {
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok(_) if self.closing.load(Ordering::SeqCst) => return,
                 Ok((tcp, peer)) => {
                     let me = self.clone();
-                    thread::spawn(move || me.serve(tcp, peer.ip().to_canonical()));
+                    crate::log::spawn("Observer", move || me.serve(tcp, peer.ip().to_canonical()));
                 }
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
@@ -558,7 +610,7 @@ impl ObserverStream {
         count < HELLOS_PER_MINUTE
     }
 
-    fn serve(self: Arc<Self>, mut tcp: TcpStream, peer: IpAddr) {
+    pub(super) fn serve(self: Arc<Self>, mut tcp: TcpStream, peer: IpAddr) {
         let _ = tcp.set_nonblocking(false);
         if !self.count_hello(peer) {
             crate::log!(Level::Debug, "Observer stream from {peer}: over {HELLOS_PER_MINUTE} hellos a minute, closed");
@@ -667,6 +719,7 @@ impl ObserverStream {
             *self.live.lock().unwrap() = Arc::new(obs.clone());
             r
         };
+        self.start_fan_out();
         // One stream per token: a reconnect replaces the old one.
         if let Some(r) = replaced {
             self.drop_observer(&r, "its token opened a new stream");
@@ -1091,8 +1144,6 @@ impl ObserverStream {
     // something new (at most once a tick), else once a second (LIVE, the lateness rule).
     fn fan_out(self: Arc<Self>) {
         let mut close_by = 0i64;
-        let mut spill: Option<File> = None;
-        let mut spill_failed = false;
         loop {
             {
                 let closing = self.closing.load(Ordering::SeqCst);
@@ -1115,7 +1166,7 @@ impl ObserverStream {
                     continue;
                 }
                 self.send_lobby(o);
-                match self.pump(o, end, now, &mut spill) {
+                match self.pump(o, end, now, &mut self.disk.lock().unwrap().0) {
                     Ok(a) => again |= a,
                     Err(e) => {
                         self.drop_observer(o, &format!("send failed: {e}"));
@@ -1130,7 +1181,7 @@ impl ObserverStream {
                 }
                 self.late(o, end, now, closing);
             }
-            self.spill(end, &mut spill, &mut spill_failed);
+            self.spill(end, &mut self.disk.lock().unwrap());
             if closing && (done || now >= close_by) {
                 return;
             }
@@ -1277,7 +1328,7 @@ impl ObserverStream {
 
     // Past MEMORY_BLOCKS the oldest whole blocks go to the spill file (written from this thread,
     // outside the log's lock) and their memory is freed.
-    fn spill(&self, end: u64, spill: &mut Option<File>, failed: &mut bool) {
+    fn spill(&self, end: u64, (spill, failed): &mut (Option<File>, bool)) {
         let head = (end >> BLOCK_SHIFT) as usize;
         while !*failed && head - self.first_in_memory.load(Ordering::SeqCst).min(head) >= MEMORY_BLOCKS {
             let b = self.first_in_memory.load(Ordering::SeqCst);
@@ -1286,6 +1337,9 @@ impl ObserverStream {
             let r = (|| -> std::io::Result<()> {
                 if spill.is_none() {
                     *spill = Some(std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&self.spill_path)?);
+                    // Gone from the directory at once: the open file stays usable, and a killed relay leaves nothing.
+                    #[cfg(unix)]
+                    let _ = std::fs::remove_file(&self.spill_path);
                 }
                 let f = spill.as_mut().unwrap();
                 f.seek(SeekFrom::Start((b as u64) << BLOCK_SHIFT))?;

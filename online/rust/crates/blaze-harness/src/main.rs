@@ -10,6 +10,7 @@
 //!   hutreset    [--blaze <exe>] [--out <dir>]   only the reset of every HUT club at a server start, under a minute (hutchecks.rs)
 //!   hutawards   [--blaze <exe>] [--out <dir>]   only the coins of finished HUT games, offline and online (hutchecks.rs)
 //!   bench       [--blaze <exe>] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--games] [--hut] [--db]
+//!               --dedicated: the same on rinkside-relay, as production runs its games
 //!               --relayed: --games with every game on a relay (the provider in Blaze's process, ZamboniTopology Relayed)
 //!               --games: after sign-in, pairs create and join lobbies, start and leave them, then all search
 //!               for a Versus match at once (bench.rs games_phase)
@@ -20,26 +21,31 @@
 //!   results     [--blaze <exe>] [--out <dir>]   only conformance's result path checks (resultchecks.rs)
 //!   eashlstats  [--blaze <exe>] [--blaze2 <exe>] [--data <dump.sql>] [--out <dir>]: the EASHL stats query: PostgreSQL's memory after every
 //!               group, position, board and card, and with --blaze2 the same answers from both (statsquery.rs)
+//!   dbpool      [--blaze <exe>] [--out <dir>]: PostgreSQL connections open in a rush and close after it, under a minute (dbpool.rs)
+//!   leaders     --match <rinkside-match> [--blaze <exe>] [--out <dir>] [--hold <s>]: the leaderboards by week, month and all
+//!               time and the leaders' names, with a real match server (leaders.rs)
+//!   hold        --redirector <ip:port> --name <tag> --xuid <n> --until <file>: two players in a match on a server already
+//!               running, until the file exists (hold.rs; tools/deploy/test/switch.sh)
 //!   queuecompat --blaze <A> --blaze2 <B> [--out <dir>]: a result queue folder left by A drained by B and the reverse
 //!
 //! Output goes to out/blaze-harness/<command>-<time>/ under the repo root. Localhost only; the
 //! server runs with the database off, or with `--db` on a throwaway PostgreSQL container (pg.rs).
 //! See documentation/workflows/testing-and-rigs.md.
 
-// bench and baseline measure the server with Windows APIs (metrics.rs): Windows only. The checks
-// speak TCP, HTTP and UDP and run on Linux too (blaze.rs has each OS's process control).
-#[cfg(windows)]
+// Everything runs on Windows and Linux: blaze.rs has each OS's process control, metrics.rs its measurements.
 mod bench;
 mod blaze;
 mod client;
 mod conformance;
 mod dbchecks;
+mod dbpool;
 mod eashl;
 mod fakematch;
 mod gameservers;
+mod hold;
 mod hutchecks;
+mod leaders;
 mod lobby;
-#[cfg(windows)]
 mod metrics;
 mod midmatch;
 mod pg;
@@ -49,10 +55,8 @@ mod statsquery;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-#[cfg(windows)]
 use std::time::Duration;
 
-#[cfg(windows)]
 use serde_json::json;
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -79,9 +83,17 @@ fn now() -> (String, String) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).cloned().unwrap_or_default();
-    if cfg!(not(windows)) && matches!(cmd.as_str(), "bench" | "baseline") {
-        eprintln!("{cmd} measures the server with Windows APIs (metrics.rs): run it on Windows");
-        std::process::exit(2);
+    if cmd == "hold" {
+        let (Some(at), Some(until)) = (arg(&args, "--redirector").and_then(|s| s.parse().ok()), arg(&args, "--until")) else {
+            eprintln!("hold needs --redirector <ip:port> and --until <file>");
+            std::process::exit(2);
+        };
+        let xuid = arg(&args, "--xuid").and_then(|s| s.parse().ok()).unwrap_or(7001);
+        if let Err(e) = hold::run(at, &arg(&args, "--name").unwrap_or("hold".into()), xuid, Path::new(&until)) {
+            println!("hold: FAILED: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo = manifest.join("../../../..").canonicalize().expect("repo root");
@@ -104,8 +116,6 @@ fn main() {
         println!("wrote {}", p.display());
     };
     let exe_dir = exe.parent().unwrap_or(Path::new("."));
-    #[cfg(not(windows))]
-    let _ = (&date, &manifest, exe_dir); // bench and baseline only
     println!("Blaze under test: {}", exe.file_name().unwrap().to_string_lossy());
     match cmd.as_str() {
         "conformance" | "gameservers" | "results" | "midmatch" | "hutpacks" | "hutawards" | "hutcards" | "hutmarket" | "hutreset" => {
@@ -122,6 +132,22 @@ fn main() {
             };
             println!("conformance: {} passed, {} failed ({} s)", r["passed"], r["failed"], r["seconds"]);
             write("conformance.json", &r);
+            std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
+        }
+        "leaders" => {
+            let Some(server) = arg(&args, "--match").and_then(|p| std::path::absolute(p).ok()).filter(|p| p.is_file()) else {
+                eprintln!("leaders needs --match <rinkside-match>");
+                std::process::exit(2);
+            };
+            let r = leaders::run(&exe, &server, &out, arg(&args, "--hold").and_then(|s| s.parse().ok()).unwrap_or(0));
+            println!("leaders: {} passed, {} failed ({} s)", r["passed"], r["failed"], r["seconds"]);
+            write("leaders.json", &r);
+            std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
+        }
+        "dbpool" => {
+            let r = dbpool::run(&exe, &out);
+            println!("dbpool: {} passed, {} failed ({} s)", r["passed"], r["failed"], r["seconds"]);
+            write("dbpool.json", &r);
             std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
         }
         "eashlstats" => {
@@ -147,7 +173,6 @@ fn main() {
             write(&format!("{cmd}.json"), &r);
             std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
         }
-        #[cfg(windows)]
         "bench" | "baseline" => {
             let num = |n: &str, d: u64| arg(&args, n).and_then(|v| v.parse().ok()).unwrap_or(d);
             let o = bench::Options {
@@ -157,8 +182,9 @@ fn main() {
                 ping: Duration::from_millis(num("--ping-ms", 2000)),
                 settle: Duration::from_secs(3),
                 db: args.iter().any(|a| a == "--db"),
-                games: args.iter().any(|a| a == "--games") || args.iter().any(|a| a == "--relayed"),
-                relayed: args.iter().any(|a| a == "--relayed"),
+                games: args.iter().any(|a| ["--games", "--relayed", "--dedicated"].contains(&a.as_str())),
+                relayed: args.iter().any(|a| a == "--relayed" || a == "--dedicated"),
+                dedicated: args.iter().any(|a| a == "--dedicated"),
                 hut: args.iter().any(|a| a == "--hut"),
                 hut_packs: num("--hut-packs", 3) as usize,
             };
@@ -192,7 +218,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|hutmarket|hutreset|bench|baseline|dbcompat|queuecompat|eashlstats [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
+            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|hutmarket|hutreset|bench|baseline|dbcompat|queuecompat|eashlstats|dbpool [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
             std::process::exit(2);
         }
     }

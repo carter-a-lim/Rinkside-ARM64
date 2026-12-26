@@ -129,7 +129,7 @@ impl Slot {
 }
 
 /// `blaze_apis`: --blaze-api is one URL (slot ""), or "a=<url>,b=<url>" for Blaze slots.
-fn blaze_apis(value: &str) -> IndexMap<String, String> {
+pub fn blaze_apis(value: &str) -> IndexMap<String, String> {
     let mut out = IndexMap::new();
     for part in value.split(',') {
         let p = py::strip(part);

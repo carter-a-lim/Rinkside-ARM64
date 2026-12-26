@@ -234,18 +234,16 @@ tick rate and the FPS counter measure different things.
 
 The Mac uses the [PC controller settings](../shared/input/pad_tuning.h) in
 `nhl_enhancements.ini` in the current profile. That includes stick curves,
-sensitivity, remapping and vibration strength. SDL uses connected gamepads first. With no controller attached, focus the game
-window and use the keyboard.
+sensitivity, remapping and vibration strength. The keyboard shares the first controller slot.
+Plugging in a second gamepad still gives the second player a separate controller.
 
-| Keys | Controller |
-|---|---|
-| WASD and IJKL | Left and right sticks |
-| C and M | Left and right stick clicks |
-| Arrow keys | D-pad |
-| Space, F or Escape, Shift, R or Y | A, B, X, Y respectively |
-| Q and E | Left and right bumpers |
-| 1 and 3 | Left and right triggers |
-| Return and Tab | Start and Back |
+Open **Controller Settings** from Customize or the pause menu and click **Keyboard settings** to
+change [match keys](../README.md#keyboard-controls). The Mac app reads SDL scancodes and uses
+the same bindings as Windows. Changes save in `nhl_enhancements.ini` under the Mac settings root.
+The standalone editor closes with Back or Escape. F1 opens the performance panel.
+
+Menus keep the default keys. Use WASD or the arrows to move, Space to select, F or Escape
+to go back and Tab to start. Return also works at PRESS START and Shift also sends X in menus.
 
 ## RinkSide matchmaking
 
@@ -260,6 +258,9 @@ It checks the release and downloads the latest roster when necessary.
 It verifies the pack, original files and reconstructed files with SHA-256
 and stages the result under `RinkSide Mac/Rosters/<digest>`. The game mounts
 this roster ahead of the installed pack and skips optional mod folders.
+The launcher’s Music tab can replace menu and arena tracks with WAV files. The game checks the
+launcher’s mod manifest before it loads the online profile. The local music bank and titles can stay
+enabled online. Other launcher file overrides require offline play (see [Player mods](game/mods.md)).
 Offline saves and the original files stay in place. The Mac version follows
 the upstream gameplay release used to build this port. The server may require
 an update when that release changes.
@@ -269,8 +270,8 @@ to the official service on sign-in and game ticket requests. The standalone app
 keeps the token in memory. The Rust launcher persists its own session in
 `~/Library/Application Support/RinkSide Launcher`. Both pass the game a
 short-lived ticket. Online saves go
-under `RinkSide Mac/Online/<account>`. Press F2 for live lobbies or Return to
-open chat in the game window. Global is public to signed-in players.
+under `RinkSide Mac/Online/<account>`. Press F2 for live lobbies. **Open chat (online)** in
+**Keyboard settings** defaults to Return. Return always sends while typing. Global is public to signed-in players.
 Game reaches players in the same online session.
 
 Use **Play → Online → Online Versus Play → Ranked Quick Match** in the game.
@@ -735,6 +736,48 @@ caller still runs cleanup. In the second visitor this exits at `0x8323E214`
 before dispatch to `sub_8323ABD8`. Each visitor logs its first four failures
 with the instruction address and cursor. Look for
 `Stopped unreadable command stream`. The cause of the invalid cursors is still unknown.
+
+### Simulation stalls during scene cleanup
+
+A local match can stop advancing while Metal continues to present frames.
+In the December 25 session the simulation thread reported nearly 75 million
+expired waits in 25 seconds. The last protection retry was at guest address
+`0x1D`. Passing a scene reference of 5 through `sub_8322CDD0` reproduced
+both symptoms. The original log does not identify the writer of that slot.
+
+The release at `0x8322CDF8` calls `sub_82623E18`, which atomically decrements
+a word at reference + 24. Retrying page protection cannot align this word.
+`NhlSkipSceneParameterVtableRelease` skips the release for the known scene
+vtable, references in the reserved low 64 KiB and unaligned or wrapping
+counters. The rest of the destructor still runs. The first four skips log
+the reference. After a scheduler timeout the Mac watchdog sleeps 1 ms
+between polls and logs at most once per waiting thread every five seconds.
+It still waits for completion.
+
+The Metal SDK also leaves the [allocator's free-list pop](game/simulation-and-netplay.md#73-sharedruntimefreelist_lockcpp-nhl_freelist_lock)
+without the exclusion the Windows build uses. Concurrent pop and reuse
+can give two jobs the same storage. Mac serializes push, pop and detach
+on the same head. The lock is released before a refill or a job runs.
+Normal worker scheduling stays enabled.
+
+After a Mac build, run `python3 tools/tests/test_macos_freelist.py`.
+Six threads share twelve nodes and perform 900,000 pop and push pairs
+per run. Each of ten runs must return every node exactly once. The
+script prints the folder under `out/` containing `result.log`.
+
+For a local check, run Play Now past three minutes after puck drop with
+`NHL_DET_PASS_TIMER=1`. Check that A ticks keep advancing through stoppages
+and that the log contains no `[jobs]` timeouts. Swap counts alone cannot
+confirm simulation progress.
+
+### Quitting while a movie is playing
+
+The SDK can stop the job workers before the movie player reaches its
+closing state. A decoder waiting on picture buffers in `sub_8278AFD8`
+would then sleep indefinitely. On Mac the decoder, its teardown and
+the expired job watchdog use `KernelThread::SleepFor` so the SDK can
+stop those threads during the wait. This leaves normal playback and
+the timeout for closing a movie during gameplay unchanged.
 
 ### Metal frame preparation and presentation
 

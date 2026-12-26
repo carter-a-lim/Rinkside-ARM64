@@ -6,6 +6,7 @@
 #include "online/client/profile/name_tags.h"
 #endif
 #include "online/client/spectating/spectate_ui_assets.h"
+#include "offline/franchise/live_start.h"
 #include <cstdlib>
 #include <algorithm>
 #include <array>
@@ -691,6 +692,10 @@ void Write(const std::filesystem::path &output, const Bytes &bytes) {
 #include "online/client/spectating/spectate_state_assets.inc"
 #endif
 
+#if defined(__APPLE__) || defined(NHL_HAVE_VULKAN_BACKEND)
+#include "offline/franchise/live_settings.inc"
+#endif
+
 bool NativeMenuThemeEnabled() { return native_menu::Enabled(); }
 
 // Keep recently viewed logos in RAM. Prebuilding every team in every format
@@ -834,8 +839,28 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
   PrepareSpectateAssets(root, cache);
 #endif
   PrepareMenuSpeedAssets(root, cache);
+#if defined(__APPLE__) || defined(NHL_HAVE_VULKAN_BACKEND)
+  try {
+    PrepareQuickSettings(root, cache);
+  } catch (const std::exception &e) {
+    complete = false;
+    REXLOG_WARN("[live-start] Quick Settings not patched: {}", e.what());
+  }
+#endif
 #ifndef NHL_OFFLINE_ONLY
   PrepareCoopVersusAssets(root, cache);
+  try {
+    // MudLegacyDraftOrder.MAX_TEAMS_PER_PANEL sets both panels' row counts and the
+    // right panel's rank offset. GetDraftTeamIDsByRound already returns all 32 owners.
+    const std::filesystem::path order = "fe/ion/game/screens/mud/mudlegacydraftorder.big";
+    Write(cache / order, WithScriptEdits(Source(root, order),
+        {{{0xB9, 0x01, 0xA2, 0x3A, 0xB5, 15, 0x4F},
+          {0xB9, 0x01, 0xA2, 0x3A, 0xB5, 16, 0x4F}}}));
+    REXLOG_INFO("[branding] GM Connected draft order shows 16 picks per panel");
+  } catch (const std::exception &e) {
+    complete = false;
+    REXLOG_WARN("[branding] GM Connected draft order unchanged: {}", e.what());
+  }
   try {
     // After the menu logos: the card's emblem was redrawn into the generated copy.
     const std::filesystem::path card =

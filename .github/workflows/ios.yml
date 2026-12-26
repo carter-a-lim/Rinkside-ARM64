@@ -255,12 +255,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: generated/default
-          # The recompiled sources depend on the XEX, the codegen inputs and the
-          # SDK's codegen tool, not on the runtime patches: none of the iOS
-          # patches touch src/codegen, src/ppc sources or the codegen templates,
-          # so a patch change must not force the ~33 min codegen again.
-          key: ios-codegen-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/build/macos/overrides.toml', 'nhllegacy_functions.toml', 'nhllegacy_macos_manifest.toml') }}
-          restore-keys: ios-codegen-${{ vars.MAC_INPUTS_SHA256 }}-
+          # The recompiled sources depend on the XEX, the codegen inputs, the
+          # manifest and the SDK's codegen tool (including the codegen patches
+          # in tools/sdk), so those are in the key. No restore-keys fallback:
+          # a key miss must run codegen rather than reuse older sources.
+          key: ios-codegen-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/macos/overrides.toml', 'nhllegacy_functions.toml', 'nhllegacy_macos_manifest.toml') }}
       - name: Restore the host build
         id: host-build
         if: vars.MAC_INPUTS_SHA256 != ''

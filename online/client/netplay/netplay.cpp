@@ -21,6 +21,7 @@ static uint32_t GetCurrentThreadId() { return pthread_mach_thread_np(pthread_sel
 #endif
 #include "online/client/netplay/netplay.h"
 #include "shared/input/pad_tuning.h"
+#include "shared/input/menu_kbm.h"
 #include "online/client/diagnostics/probe.h"
 
 #include <algorithm>
@@ -50,6 +51,7 @@ static uint32_t GetCurrentThreadId() { return pthread_mach_thread_np(pthread_sel
 #include <rex/system/xmemory.h>
 
 #include "tools/replay/src/image_dump.h"
+#include "shared/renderer/core/nhl_input_gate.h"
 
 #endif
 namespace nhl::netplay {
@@ -715,11 +717,12 @@ Pad SampleController() {
   Pad pad{};
 #ifdef __APPLE__
   // Neutralize only the local pad before lockstep sends it to both players.
-  if (input && !nhl::social::Capturing()) {
+  if (input && !nhl::social::Capturing() && !nhl::menu_kbm::editing_keys) {
+    rex::input::X_INPUT_STATE st{};
+    auto& gp = st.gamepad;
+    uint32_t result = kXErrorDeviceNotConnected;
     if (const auto reading = input->GetState(0)) {
       const auto& s = reading->state;
-      rex::input::X_INPUT_STATE st{};
-      auto& gp = st.gamepad;
       gp.buttons = s.buttons;
       gp.left_trigger = s.left_trigger;
       gp.right_trigger = s.right_trigger;
@@ -728,6 +731,10 @@ Pad SampleController() {
       gp.thumb_rx = s.thumb_rx;
       gp.thumb_ry = s.thumb_ry;
       nhl::pad_tuning::Apply(0, &st);
+      result = kXErrorSuccess;
+    }
+    nhl::menu_kbm::Apply(0, &result, &st);
+    if (result == kXErrorSuccess) {
       pad = {gp.buttons, gp.left_trigger, gp.right_trigger, gp.thumb_lx, gp.thumb_ly,
              gp.thumb_rx, gp.thumb_ry};
     }
@@ -736,8 +743,13 @@ Pad SampleController() {
   auto* is = static_cast<rex::input::InputSystem*>(
       REX_KERNEL_STATE()->emulator()->input_system());
   rex::input::X_INPUT_STATE st{};
-  if (is && is->GetState(0, &st) == kXErrorSuccess) {
-    nhl::pad_tuning::Apply(0, &st);  // the peer gets the pad as this player tuned it
+  uint32_t result = is ? is->GetState(0, &st) : kXErrorDeviceNotConnected;
+  if (result == kXErrorSuccess) nhl::pad_tuning::Apply(0, &st);
+  // Merge only into the local sample before recording and sending it. Both peers
+  // must read the same stream, even if one player's overlay is open.
+  if (!nhl::g_block_guest_input.load() && !nhl::g_chat_typing.load())
+    nhl::menu_kbm::Apply(0, &result, &st);
+  if (result == kXErrorSuccess) {
     pad.buttons = st.gamepad.buttons;
     pad.left_trigger = st.gamepad.left_trigger;
     pad.right_trigger = st.gamepad.right_trigger;

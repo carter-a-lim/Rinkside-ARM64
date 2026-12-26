@@ -28,6 +28,8 @@ pub struct State {
     pub verified: HashMap<String, String>,
     /// The accounts `/api/players` lists (the Elo board).
     pub players: Vec<Json>,
+    /// A real match server (http://ip:port) that answers the players' lists and boards instead.
+    pub forward: Option<String>,
 }
 
 pub struct FakeMatch {
@@ -125,6 +127,11 @@ fn serve(conn: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                 }
             } else if path.starts_with("/api/server/name") {
                 (404, json!({}))
+            } else if let Some(site) = st.forward.as_ref().filter(|_| path.starts_with("/api/players") || path.starts_with("/api/leaderboard")) {
+                match ureq::get(&format!("{site}{path}")).timeout(Duration::from_secs(10)).call().map(|r| (r.status(), r.into_json())) {
+                    Ok((s, Ok(j))) => (s, j),
+                    other => (502, json!({"error": format!("{other:?}")})),
+                }
             } else if path == "/api/players" || path.starts_with("/api/players?") {
                 (200, json!({"players": st.players}))
             } else if path.starts_with("/api/players") {

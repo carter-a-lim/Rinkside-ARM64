@@ -18,7 +18,9 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
+#endif
 #include <tuple>
 
 #include <rex/hook.h>
@@ -227,7 +229,20 @@ void FpProbe(const char* where, const PPCContext& ctx) {
   if (!on) return;
   thread_local uint32_t last = 0xFFFFFFFF;
   thread_local uint64_t calls = 0;
+#if defined(__x86_64__) || defined(_M_X64)
   const uint32_t mx = _mm_getcsr() & 0xFFC0;  // control bits only (no sticky flags)
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  // AArch64 has no MXCSR: map the FPCR (RMode bits 22-23, FZ bit 24) onto the
+  // MXCSR layout the log prints (rounding bits 13-14: 0 nearest, 1 down, 2 up,
+  // 3 toward-zero; FTZ bit 15; DAZ bit 6 - FZ flushes inputs and outputs).
+  const uint64_t fpcr = __builtin_arm_rsr64("fpcr");
+  static const uint32_t kRModeToMxcsr[4] = {0, 2, 1, 3};
+  const uint32_t rmode = static_cast<uint32_t>((fpcr >> 22) & 3);
+  const uint32_t fz = static_cast<uint32_t>((fpcr >> 24) & 1);
+  const uint32_t mx = (kRModeToMxcsr[rmode] << 13) | (fz << 15) | (fz << 6);
+#else
+  const uint32_t mx = 0;
+#endif
   ++calls;
   if (mx == last) return;
   static const auto t0 = std::chrono::steady_clock::now();
@@ -323,7 +338,11 @@ void ProfThread() {
       // Count only after resuming: the map insert allocates, and the paused
       // thread may hold the heap lock.
       if (got) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+        ++hits[tid][c.Pc];
+#else
         ++hits[tid][c.Rip];
+#endif
         ++samples;
       }
     }

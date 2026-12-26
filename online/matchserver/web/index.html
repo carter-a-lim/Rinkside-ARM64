@@ -341,6 +341,18 @@
      glow is kept faint so the letters stay crisp. */
   .p-head h2.tagged { color: var(--tag); text-shadow: 0 0 4px color-mix(in srgb, var(--glow-c) 55%, transparent), 0 0 14px color-mix(in srgb, var(--glow-c) 40%, transparent); }
   :root[data-theme="dark"] .p-head h2.tagged { color: var(--tag); text-shadow: 0 0 18px var(--glow-c); }
+  /* A leaderboard's first three (/api/leaders): their name glows, gold, silver or bronze. */
+  .name.lead { font-weight: 800; color: color-mix(in srgb, var(--lead) 72%, var(--ink)); text-shadow: 0 0 10px color-mix(in srgb, var(--lead) 55%, transparent); }
+  :root[data-theme="dark"] .name.lead { color: var(--lead); text-shadow: 0 0 6px color-mix(in srgb, var(--lead) 60%, transparent), 0 0 16px color-mix(in srgb, var(--lead) 55%, transparent); }
+  .lead-1 { --lead: #d08a00; } .lead-2 { --lead: #4d86b0; } .lead-3 { --lead: #c4581f; }
+  :root[data-theme="dark"] .lead-1 { --lead: #ffc52e; } :root[data-theme="dark"] .lead-2 { --lead: #a9dcff; } :root[data-theme="dark"] .lead-3 { --lead: #ff9455; }
+  .chip.lead { color: color-mix(in srgb, var(--lead) 72%, var(--ink)); }
+  :root[data-theme="dark"] .chip.lead { color: var(--lead); }
+  .picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .picks + .picks { margin-top: 10px; }
+  .picks button { min-height: 36px; padding: 0 14px; border-radius: 999px; font-size: 14px; font-weight: 700; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rule-2); }
+  .picks button:hover { color: var(--ink); background: var(--hover); }
+  .picks button[aria-pressed="true"] { color: var(--ground); background: var(--ink); box-shadow: none; }
   .chip.role { color: color-mix(in srgb, var(--tag) 75%, var(--ink)); }
   :root[data-theme="dark"] .chip.role { color: var(--tag); }
   .p-elo { text-align: right; }
@@ -570,15 +582,28 @@
       <label class="field"><span class="sr">Find a player</span><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="q" autocomplete="off" spellcheck="false" placeholder="Find a player"></label>
       <button class="pill" type="submit">Open profile</button>
     </form>
+    <h3 class="sub-h reveal">Ranked Versus</h3>
+    <div class="picks reveal" id="boardPeriod" role="group" aria-label="Period"></div>
     <div class="table-box reveal">
       <table class="board">
         <caption class="sr">Ranked leaderboard. Select a player to open their profile.</caption>
-        <thead><tr><th class="pos" scope="col">#</th><th scope="col">Player</th><th class="n" scope="col">Rating</th><th scope="col">Rank</th>
+        <thead><tr><th class="pos" scope="col">#</th><th scope="col">Player</th><th class="n" scope="col" id="boardValue">Rating</th><th scope="col">Rank</th>
           <th class="n" scope="col"><abbr title="Games played">GP</abbr></th><th class="n" scope="col"><abbr title="Wins">W</abbr></th><th class="n" scope="col"><abbr title="Losses">L</abbr></th>
           <th class="n hide-sm" scope="col"><abbr title="Goals for">GF</abbr></th><th class="n hide-sm" scope="col"><abbr title="Goals against">GA</abbr></th><th class="n hide-sm" scope="col">+/-</th></tr></thead>
         <tbody id="board"><tr><td class="msg" colspan="10">Loading the standings.</td></tr></tbody>
       </table>
     </div>
+    <h3 class="sub-h reveal">EASHL players</h3>
+    <div class="picks reveal" id="prosPeriod" role="group" aria-label="Period"></div>
+    <div class="picks reveal" id="prosBoard" role="group" aria-label="Category"></div>
+    <div class="table-box reveal">
+      <table class="board">
+        <caption class="sr">EASHL player leaderboard. Select a player to open their profile.</caption>
+        <thead id="prosHead"></thead>
+        <tbody id="pros"><tr><td class="msg" colspan="9">Loading the leaderboard.</td></tr></tbody>
+      </table>
+    </div>
+    <p class="muted" id="prosNote" style="margin-top:12px;font-size:14px"></p>
   </div>
 </section>
 
@@ -716,7 +741,15 @@
   const fail = (what) => `Couldn't load ${what}. Refresh to try again.`;
   // A profile's address is /player/<name>: the server gives that link its preview picture.
   const purl = (n) => "/player/" + encodeURIComponent(n);
-  const plink = (n) => `<a class="name" href="${purl(n)}">${esc(n)}</a>`;
+  // The leaderboards' first three, by lower-cased name: their place (1 to 3), for the name's glow.
+  const leaders = new Map();
+  const leadClass = (n) => (leaders.has(String(n).toLowerCase()) ? ` lead lead-${leaders.get(String(n).toLowerCase())}` : "");
+  const plink = (n) => `<a class="name${leadClass(n)}" href="${purl(n)}">${esc(n)}</a>`;
+  api("/api/leaders").then((d) => {
+    for (const [n, l] of Object.entries(d.leaders)) leaders.set(n.toLowerCase(), Number(l.place));
+    // Names drawn before this answer.
+    document.querySelectorAll("a.name").forEach((a) => { const c = leadClass(a.textContent).trim(); if (c) a.classList.add(...c.split(" ")); });
+  }).catch(() => {});
   // A player's circle: their Discord picture, or the first letter of their name.
   const av = (name, pic, cls = "") => `<span class="av ${cls}">${typeof pic === "string" && pic.startsWith("https://")
     ? `<img src="${esc(pic)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-i="${esc((name || "?")[0].toUpperCase())}">`
@@ -1259,16 +1292,63 @@
   }).catch(() => { $("#recent").innerHTML = `<tr><td class="msg" colspan="5">${fail("recent games")}</td></tr>`; });
 
   // --- Standings ----------------------------------------------------------------------
-  api("/api/leaderboard?mode=ranked_versus&limit=50").then((d) => {
+  const PERIODS = [["week", "This week"], ["month", "This month"], ["all", "All time"]];
+  // A row of buttons, one pressed; `pick` runs with the value of the one selected.
+  function picks(box, options, value, pick) {
+    box.innerHTML = options.map(([v, text]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${v === value}">${esc(text)}</button>`).join("");
+    box.onclick = (e) => {
+      const b = e.target.closest("button[data-v]");
+      if (!b || b.getAttribute("aria-pressed") === "true") return;
+      box.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      pick(b.dataset.v);
+    };
+  }
+  let boardAsked = 0;
+  function loadBoard(period) {
+    const mine = ++boardAsked;
+    api(`/api/leaderboard?mode=ranked_versus&limit=50&period=${period}`).then((d) => { if (mine === boardAsked) drawBoard(d, period); })
+      .catch(() => { if (mine === boardAsked) $("#board").innerHTML = `<tr><td class="msg" colspan="10">${fail("the standings")}</td></tr>`; });
+  }
+  function drawBoard(d, period) {
+    $("#boardValue").textContent = period === "all" ? "Rating" : "Gained";
     $("#board").innerHTML = d.players.length ? d.players.map((p, i) => {
       const k = RANK_INDEX[p.rank];
       return `<tr data-name="${esc(p.username)}"><td class="pos">${i + 1}</td><td><span class="who-cell">${av(p.username, p.avatar)}${plink(p.username)}</span></td>
-        <td class="n strong">${p.rating}</td><td class="rk" style="color:${k >= 0 ? `var(--rank-${k})` : "var(--ink-3)"}">${esc(p.rank)}</td>
+        <td class="n strong">${period === "all" ? p.rating : signed(p.change)}</td><td class="rk" style="color:${k >= 0 ? `var(--rank-${k})` : "var(--ink-3)"}">${esc(p.rank)}</td>
         <td class="n">${p.games}</td><td class="n">${p.wins}</td><td class="n">${p.losses}</td>
         <td class="n hide-sm">${p.goals_for}</td><td class="n hide-sm">${p.goals_against}</td><td class="n hide-sm">${signed(p.goals_for - p.goals_against)}</td></tr>`;
-    }).join("") : `<tr><td class="msg" colspan="10">No ranked games yet. Play one and you're on the board.</td></tr>`;
-  }).catch(() => { $("#board").innerHTML = `<tr><td class="msg" colspan="10">${fail("the standings")}</td></tr>`; });
-  $("#board").addEventListener("click", (e) => {
+    }).join("") : `<tr><td class="msg" colspan="10">No ranked games ${{ week: "this week", month: "this month" }[period] || "yet"}. Play one and you're on the board.</td></tr>`;
+  }
+  picks($("#boardPeriod"), PERIODS, "all", loadBoard);
+  loadBoard("all");
+
+  // EASHL's player boards: a period and a category.
+  const PRO_COLS = {
+    skaters: [["games", "GP", "Games played"], ["goals", "G", "Goals"], ["assists", "A", "Assists"], ["points", "PTS", "Points"], ["plus_minus", "+/-", "Plus/minus"], ["wins", "W", "Wins"]],
+    goalies: [["games", "GP", "Games played"], ["wins", "W", "Wins"], ["losses", "L", "Losses"], ["otl", "OTL", "Overtime losses"], ["save_pct", "SV%", "Save percentage"], ["gaa", "GAA", "Goals against average"], ["shutouts", "SO", "Shutouts"]],
+  };
+  const PRO_RANKED = { ClubPlayerPointsLB: "points", ClubPlayerGoalsLB: "goals", ClubPlayerAssistsLB: "assists", ClubPlayerWinsLB: "wins",
+                       ClubGoalieWinsLB: "wins", ClubGoalieSavesLB: "save_pct", ClubGoalieShutoutsLB: "shutouts" };
+  const pros = { period: "all", board: "ClubPlayerPointsLB", asked: 0 };
+  function loadPros() {
+    const mine = ++pros.asked;
+    api(`/api/eashl/players?period=${pros.period}&board=${pros.board}`).then((d) => {
+      if (mine !== pros.asked) return;
+      if (!$("#prosBoard").children.length)
+        picks($("#prosBoard"), d.boards.map((b) => [b.board, b.goalies ? `Goalie ${b.name.toLowerCase()}` : b.name]), pros.board, (v) => { pros.board = v; loadPros(); });
+      const cols = PRO_COLS[d.goalies ? "goalies" : "skaters"], main = PRO_RANKED[d.board];
+      $("#prosHead").innerHTML = `<tr><th class="pos" scope="col">#</th><th scope="col">Player</th>${cols.map(([k, t, full]) =>
+        `<th class="n ${k === main || k === "games" ? "" : "hide-sm"}" scope="col"><abbr title="${full}">${t}</abbr></th>`).join("")}</tr>`;
+      $("#pros").innerHTML = d.players.length ? d.players.map((p, i) => `<tr data-name="${esc(p.name)}"><td class="pos">${i + 1}</td><td>${plink(p.name)}${p.club ? ` <span class="muted">${esc(p.club)}</span>` : ""}</td>${cols.map(([k]) =>
+        `<td class="n ${k === main ? "strong" : k === "games" ? "" : "hide-sm"}">${k === "plus_minus" ? signed(p[k]) : esc(p[k])}</td>`).join("")}</tr>`).join("")
+        : `<tr><td class="msg" colspan="9">No EASHL games ${{ week: "this week", month: "this month" }[pros.period] || "yet"}.</td></tr>`;
+      $("#prosNote").textContent = d.min_games > 1 ? `Goalies with fewer than ${d.min_games} games are listed under the others.` : "";
+    }).catch(() => { if (mine === pros.asked) $("#pros").innerHTML = `<tr><td class="msg" colspan="9">${fail("the leaderboard")}</td></tr>`; });
+  }
+  picks($("#prosPeriod"), PERIODS, pros.period, (v) => { pros.period = v; loadPros(); });
+  loadPros();
+
+  for (const id of ["#board", "#pros"]) $(id).addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-name]");
     if (row && !e.target.closest("a")) go(purl(row.dataset.name));
   });
@@ -1351,6 +1431,9 @@
       const tag = p.tag && p.tag.color != null && p.tag.color !== 0xffffff ? p.tag : null;
       const tagStyle = tag ? `--tag:${hex(tag.color)};--glow-c:${tag.glow != null ? hex(tag.glow) : "transparent"}` : "";
       const role = p.role ? `<span class="chip role" style="--tag:${hex((p.tag && p.tag.color) ?? 0x888888)}">${esc(p.role)}</span>` : "";
+      // The boards they are in the first three of, best place first.
+      const when = { all: "all time", month: "this month", week: "this week" };
+      const places = (p.leader || []).slice(0, 4).map((l) => `<span class="chip lead lead-${Number(l.place)}">#${Number(l.place)} ${esc(l.board)}, ${when[l.period] || ""}</span>`).join("");
       const since = new Date(p.joined * 1000).toLocaleDateString("en-US", { month: "long", year: "numeric" });
       const games = p.recent.map((m) => {
         const home = m.host.toLowerCase() === p.username.toLowerCase();
@@ -1365,7 +1448,7 @@
         <header class="p-head" style="--rank-c:${c}">
           <div class="p-badge">${k >= 0 ? `<img class="rank-img" src="ranks/${RANK_IMG[k]}.png" alt="${esc(p.rank)}">${p.avatar ? av(p.username, p.avatar, "corner") : ""}` : av(p.username, p.avatar)}</div>
           <div><h2 tabindex="-1" class="${tag ? "tagged" : ""}" style="${tagStyle}">${esc(p.username)}</h2>
-            <p class="sub">${role}<span class="chip">${placed ? esc(p.rank) : `Placement ${p.placement ? `${p.placement.played}/${p.placement.required}` : ""}`}</span>On RinkSide since ${since}</p>
+            <p class="sub">${role}${places}<span class="chip">${placed ? esc(p.rank) : `Placement ${p.placement ? `${p.placement.played}/${p.placement.required}` : ""}`}</span>On RinkSide since ${since}</p>
             ${isMe(p.username) ? "" : `<div class="p-actions" id="friendBox" data-name="${esc(p.username)}">${friendBox(p.username)}</div>`}</div>
           <div class="p-elo">${placed ? `<b>${p.rating}</b><small>Rating</small>` : `<b>${p.placement ? `${p.placement.played}/${p.placement.required}` : "0/5"}</b><small>Placement games</small>`}</div>
         </header>

@@ -6,6 +6,8 @@
 #include "shared/performance/frame_pacing.h"
 #include <rex/graphics/pipeline/shader/shader.h>
 #include "shared/diagnostics/cp_prof.h"
+#include "shared/diagnostics/cpu_sampler.h"
+#include "shared/diagnostics/visual_integrity_diag.h"
 #include "shared/performance/perf_mode.h"
 
 #include <algorithm>
@@ -21,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,6 +55,132 @@ double ThreadCpuMs() {
     return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
   };
   return double(ticks(kernel) + ticks(user)) / 10000.0;
+}
+
+
+// Slow-frame attribution (NHL_SLOW_FRAME_MS, e.g. 100): on a frame this long,
+// dump the guest GPU wait poll delta and the state of every thread of ours, so
+// a thread blocked inside the driver can be told from one the OS descheduled
+// (the RIP sampler counts a preempted thread as busy and cannot). One
+// SystemProcessInformation snapshot per reported frame, a hard cap on reports.
+constexpr int kMaxSlowReports = 400;
+constexpr int kMaxThreadLines = 14;
+
+const char* WaitReasonName(unsigned reason) {
+  static const char* const kNames[] = {
+      "Executive", "FreePage", "PageIn", "PoolAllocation", "DelayExecution", "Suspended",
+      "UserRequest", "EventPair", "Queue", "LpcReceive", "LpcReply", "VirtualMemory",
+      "PageOut", "Rendezvous", "KeyedEvent", "Terminated", "ProcessInSwap", "CpuRateControl",
+      "CalloutStack", "Kernel", "Resource", "PushLock", "Mutex", "QuantumEnd", "DispatchInt",
+      "Preempted", "YieldExecution", "FastMutex", "GuardedMutex", "Rundown",
+      "AlertByThreadId", "DeferredPreempt", "PhysicalFault", "IoRing", "MdlCache", "Rcu",
+  };
+  constexpr unsigned kCount = sizeof(kNames) / sizeof(kNames[0]);
+  return reason < kCount ? kNames[reason] : "?";
+}
+
+const char* ThreadStateName(unsigned state) {
+  switch (state) {
+    case 1: return "Ready";
+    case 2: return "Running";
+    case 3: return "Standby";
+    case 5: return "Waiting";
+    case 6: return "Transition";
+    case 7: return "Deferred";
+    default: return "Other";
+  }
+}
+
+struct ThreadTimes {
+  uint64_t kernel = 0, user = 0, ctx = 0;
+};
+std::mutex g_slow_mutex;
+std::unordered_map<uint32_t, ThreadTimes> g_thread_prev;
+uint32_t g_slow_reports = 0;
+double g_last_guest_wait_ms = -1.0;  // the poll delta of the previous frame
+
+double SlowFrameThreshold() {
+  static const double value = [] {
+    const char* e = std::getenv("NHL_SLOW_FRAME_MS");
+    return (e && *e) ? std::atof(e) : 0.0;
+  }();
+  return value;
+}
+
+// The frame that just ended was this long: when it is a slow one, log its
+// attribution. Bounded: nothing is logged until the threshold env is set, and
+// at most kMaxSlowReports lines per process.
+void ReportSlowFrame(double frame_ms, uint64_t draws, uint64_t frames_total, bool swapped) {
+  nhl::frame_pacing::GuestWaitStats guest = nhl::frame_pacing::TakeGuestWaitStats();
+  const double previous_guest_ms = g_last_guest_wait_ms;
+  g_last_guest_wait_ms = guest.total_ms;
+  const double threshold = SlowFrameThreshold();
+  if (threshold <= 0.0 || frame_ms < threshold) return;
+  std::lock_guard<std::mutex> lock(g_slow_mutex);
+  if (g_slow_reports >= kMaxSlowReports) return;
+  ++g_slow_reports;
+  REXLOG_INFO(
+      "[nhl-slowframe] n={} frame_ms={:.1f} draws={} frames_total={} swap={} thread_cpu_ms={:.2f} "
+      "guestpoll_calls={} guestpoll_ms={:.2f} guestpoll_max_ms={:.2f} prev_guestpoll_ms={:.2f}",
+      g_slow_reports, frame_ms, draws, frames_total, swapped ? 1 : 0, ThreadCpuMs(),
+      (unsigned long long)guest.calls, guest.total_ms, guest.max_ms, previous_guest_ms);
+
+  // One process snapshot: per-thread state, wait reason and CPU time deltas.
+  using NtQuerySystemInformationFn = long (*)(unsigned, void*, unsigned long, unsigned long*);
+  static const NtQuerySystemInformationFn query = reinterpret_cast<NtQuerySystemInformationFn>(
+      reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"),
+                                              "NtQuerySystemInformation")));
+  if (!query) return;
+  static std::vector<uint8_t> buffer(256 * 1024);
+  unsigned long needed = 0;
+  long status = 0;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    needed = 0;
+    status = query(5 /* SystemProcessInformation */, buffer.data(),
+                   static_cast<unsigned long>(buffer.size()), &needed);
+    if (status != long(0xC0000004) /* STATUS_INFO_LENGTH_MISMATCH */) break;
+    buffer.resize(std::max<size_t>(needed + 64 * 1024, buffer.size() * 2));
+  }
+  if (status != 0) return;
+  const DWORD self = ::GetCurrentProcessId();
+  uint32_t shown = 0;
+  size_t offset = 0;
+  for (;;) {
+    const auto* proc = reinterpret_cast<const uint8_t*>(buffer.data() + offset);
+    // SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION offsets on a 64-bit
+    // process: NumberOfThreads 0x04, UniqueProcessId 0x50, Threads[] 0x100.
+    const auto read32 = [&](size_t at) { return *reinterpret_cast<const uint32_t*>(proc + at); };
+    const auto read64 = [&](size_t at) { return *reinterpret_cast<const uint64_t*>(proc + at); };
+    const uint32_t next = read32(0x00);
+    if (read64(0x50) == uint64_t(self)) {
+      const uint32_t threads = read32(0x04);
+      for (uint32_t i = 0; i < threads && shown < kMaxThreadLines; ++i) {
+        const uint8_t* t = proc + 0x100 + size_t(i) * 0x50;
+        const auto t32 = [&](size_t at) { return *reinterpret_cast<const uint32_t*>(t + at); };
+        const auto t64 = [&](size_t at) { return *reinterpret_cast<const uint64_t*>(t + at); };
+        const uint32_t tid = t32(0x30);  // ClientId.UniqueThread, low half
+        const uint64_t kernel = t64(0x00), user = t64(0x08);
+        const uint64_t ctx = t32(0x40);
+        const unsigned state = t32(0x44), reason = t32(0x48);
+        ThreadTimes& prev = g_thread_prev[tid];
+        const double k_ms = double(kernel - prev.kernel) / 10000.0;
+        const double u_ms = double(user - prev.user) / 10000.0;
+        const uint64_t ctx_delta = ctx - prev.ctx;
+        prev.kernel = kernel;
+        prev.user = user;
+        prev.ctx = ctx;
+        const bool hot = (k_ms + u_ms) >= 0.2 || state == 2 || state == 1 || state == 3;
+        if (!hot) continue;
+        ++shown;
+        REXLOG_INFO("[nhl-thread] tid={} state={} wait={} k_ms={:.2f} u_ms={:.2f} ctx={}", tid,
+                    ThreadStateName(state), WaitReasonName(reason), k_ms, u_ms,
+                    (unsigned long long)ctx_delta);
+      }
+      break;
+    }
+    if (!next) break;
+    offset += next;
+  }
 }
 
 // Menu probe (shared/diagnostics/menu_probe.h): hashes of the frame's draws, command processor thread
@@ -126,17 +255,62 @@ int64_t SteadyNowNs() {
       .count();
 }
 
+std::atomic<int> g_ahead_override{-1};  // -1 = env/default, >=1 = live diag override
+
 uint32_t PresentAhead() {
+  const int o = g_ahead_override.load(std::memory_order_relaxed);
+  if (o >= 1) return uint32_t(o);
   static const uint32_t ahead = [] {
     // There is no "off": without back-pressure the game renders thousands of
-    // frames a second in menus and the screen gets ~8 of them.
+    // frames a second in menus and the screen gets ~8 of them. Default 2
+    // (ARMN-218 within-match A/B: ahead=2 beat ahead=1 on median, p10 and
+    // slow seconds); NHL_PRESENT_AHEAD overrides.
     const char* v = std::getenv("NHL_PRESENT_AHEAD");
     const uint32_t n =
-        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : 1u);
+        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : 2u);
     REXLOG_INFO("[nhl-present] back-pressure: at most {} unshown frames", n);
     return n;
   }();
   return ahead;
+}
+
+// NHL_PERF_TRACE=1: once a second, how long the game waits for the presenter
+// and how often it hits the 50 ms timeout. Off by default.
+struct PresenterWaitTrace {
+  bool init = false;
+  bool enabled = false;
+  uint64_t waits = 0;
+  uint64_t presenting_waits = 0;
+  uint64_t timeouts = 0;
+  double total_ms = 0.0;
+  double max_ms = 0.0;
+  int64_t window_start_ns = 0;
+  void Init() {
+    if (init) return;
+    init = true;
+    const char* v = std::getenv("NHL_PERF_TRACE");
+    enabled = v && *v && *v != '0';
+    window_start_ns = SteadyNowNs();
+  }
+  void Add(double ms, bool presenting, int64_t now_ns) {
+    if (!enabled) return;
+    ++waits;
+    if (presenting) ++presenting_waits;
+    if (ms >= 49.0) ++timeouts;
+    total_ms += ms;
+    if (ms > max_ms) max_ms = ms;
+    if (now_ns - window_start_ns >= 1'000'000'000LL) {
+      REXLOG_INFO("[nhl-wait] n={} presenting={} avg_ms={:.2f} max_ms={:.1f} timeouts={}", waits,
+                  presenting_waits, total_ms / double(waits), max_ms, timeouts);
+      waits = presenting_waits = timeouts = 0;
+      total_ms = max_ms = 0.0;
+      window_start_ns = now_ns;
+    }
+  }
+};
+PresenterWaitTrace& presenter_wait_trace() {
+  static PresenterWaitTrace t;
+  return t;
 }
 }  // namespace
 
@@ -151,13 +325,35 @@ void NotePresentedSwap(uint64_t swap) {
   }
 }
 
+// NHL_FRAME_THREAD_PRIORITY=<Win32 thread priority value>: raise the thread that
+// swaps (the guest GPU Commands thread) above the Above-Normal-priority guest
+// workers that starve it when the scheduler packs the process onto one core
+// (ARMN-241: the frame thread got 0.5 % of the CPU in every 100-180 ms stall).
+// 0 disables. Runs once per thread; the choice is logged once.
+void RaiseFrameThreadPriority() {
+  static const int level = [] {
+    const char* e = std::getenv("NHL_FRAME_THREAD_PRIORITY");
+    return (e && *e) ? int(std::strtol(e, nullptr, 10)) : 0;
+  }();
+  if (level == 0) return;
+  thread_local bool done = false;
+  if (done) return;
+  done = true;
+  const BOOL ok = ::SetThreadPriority(::GetCurrentThread(), level);
+  REXLOG_INFO("[nhl-present] frame thread priority -> {} ({})", level, ok ? "ok" : "failed");
+}
+
 void WaitForPresenter(uint64_t swap) {
+  RaiseFrameThreadPriority();
+  PresenterWaitTrace& trace = presenter_wait_trace();
+  trace.Init();
   const uint32_t ahead = PresentAhead();
   // Not presenting (not yet, minimized, hidden, or presents stalled): wait for
   // a present for at most one 60 Hz frame instead of letting the game run
   // free. Running free floods the GPU, which stalls presents further.
   const int64_t last = g_last_present_ns.load(std::memory_order_relaxed);
   const bool presenting = last && SteadyNowNs() - last <= 250'000'000;
+  const int64_t wait_start_ns = trace.enabled ? SteadyNowNs() : 0;
   std::unique_lock<std::mutex> lock(g_present_mutex);
   g_present_cv.wait_for(lock, std::chrono::milliseconds(presenting ? 50 : 16), [&] {
     // Shown frames jump to the newest swap, so "ahead" counts swaps that were
@@ -166,6 +362,10 @@ void WaitForPresenter(uint64_t swap) {
     // takes GPU time from the frames that are shown.
     return swap < g_presented_swap.load(std::memory_order_relaxed) + ahead;
   });
+  if (trace.enabled) {
+    const int64_t wait_end_ns = SteadyNowNs();
+    trace.Add(double(wait_end_ns - wait_start_ns) / 1e6, presenting, wait_end_ns);
+  }
 }
 
 void PublishVkPerf(const NhlVkPerfSnapshot& snapshot) {
@@ -220,9 +420,141 @@ void BuildArenaView(float (&m)[64], float elapsed, float depth, float bias) {
       for (int k=0; k<4; ++k) m[48+i*4+j] += m[i*4+k]*m[16+k*4+j];
 }
 
+std::atomic<int> g_sp_override{-1};  // -1 = env/default, 0/1 = live diag override
+
+bool SinglePassEnabled() {
+  const int o = g_sp_override.load(std::memory_order_relaxed);
+  if (o >= 0) return o != 0;
+  static const bool v = [] {
+    const char* e = std::getenv("NHL_SINGLE_PASS");
+    if (!e || !*e) return true;
+    return !(e[0] == '0' || e[0] == 'f' || e[0] == 'F' || e[0] == 'n' || e[0] == 'N');
+  }();
+  return v;
+}
+
+bool PassTraceEnabled() {
+  static const bool v = [] {
+    const char* e = std::getenv("NHL_VK_PASS_TRACE");
+    return e && *e && *e != '0';
+  }();
+  return v;
+}
+
 }  // namespace
 
+// Single-pass scene rendering (default on; NHL_SINGLE_PASS=0 disables), ported
+// from puckhead73/nhl-legacy-recomp PR #20.
+//
+// A 1280x720 2xMSAA color+depth surface doesn't fit the 360's 10 MB EDRAM, so
+// the game renders the in-game scene TWICE, as two 640-wide halves: pass A
+// (window offset 0) and pass B (window offset -640) submit the exact same
+// draws - same shaders, textures, vertex buffers and constants - each followed
+// by a depth + color resolve into the left / right half of the same 1280x720
+// textures. That doubles the scene's CPU (command processor) and GPU cost.
+//
+// A host GPU has no such limit, but the emulated EDRAM does, so the full-width
+// surface only fits WITHOUT MSAA: color at tile 0 and depth at tile 720, pitch
+// 1280, 1x - the same layout the game's own composite pass uses. So:
+//   - pass A draws: surface -> pitch 1280 / 1x / depth base 720, scissor 1280;
+//   - the game's 4x-aliased clears of the half surface (pitch 320, 4x, depth
+//     base 736, unclipped) -> pitch 640 / 4x / depth base 720 with a 640x360
+//     scissor (= 1280x720 samples: exactly the new color and depth extents);
+//   - pass A's resolves: same surface override, 1x sample, scissor 1280 so one
+//     resolve fills the whole destination;
+//   - pass B draws and resolves: skipped.
+// Cost: the scene loses its 2x (vertical) MSAA; use supersampling instead.
 bool NhlVkCommandProcessor::IssueDraw(
+    rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
+    rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
+    bool major_mode_explicit) {
+  const bool single_pass = SinglePassEnabled();
+  const bool pass_trace = PassTraceEnabled();
+  if ((!single_pass && !pass_trace) || !register_file_) {
+    return IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  }
+  constexpr uint32_t kSurfaceInfo = 0x2000, kDepthInfo = 0x2002, kWindowOffset = 0x2080,
+                     kScissorBr = 0x2082, kModeControl = 0x2208, kCopyCtl = 0x2318,
+                     kCopyDestBaseReg = 0x2319;
+  auto& rf = *register_file_;
+  const uint32_t si = rf[kSurfaceInfo], di = rf[kDepthInfo];
+  const uint32_t pitch = si & 0x3FFFu, msaa = (si >> 16) & 3u, dbase = di & 0xFFFu;
+  const bool scene = pitch == 640 && msaa == 1 && dbase == 736;
+  const bool clear4x = pitch == 320 && msaa == 2 && dbase == 736;
+  if (pass_trace && (pitch == 640 || pitch == 320 || dbase == 736)) {
+    // Log the first distinct half-surface configurations seen, to prove the
+    // register pattern matches before enabling single-pass.
+    struct TraceKey {
+      uint32_t si, di, woff, sc, mode;
+      bool operator==(const TraceKey&) const = default;
+    };
+    static TraceKey seen[16];
+    static int seen_n = 0;
+    const TraceKey key{si, di, rf[kWindowOffset], rf[kScissorBr], rf[kModeControl]};
+    bool known = false;
+    for (int i = 0; i < seen_n; ++i) known = known || seen[i] == key;
+    if (!known && seen_n < 16) {
+      seen[seen_n++] = key;
+      REXLOG_INFO(
+          "[nhl-sp-trace] si=0x{:08X} pitch={} msaa={} dbase={} woff=0x{:08X} sc=0x{:08X} "
+          "mode={} copy={} scene={} clear4x={}",
+          si, pitch, msaa, dbase, key.woff, key.sc, key.mode & 7u, (key.mode & 7u) == 6,
+          scene, clear4x);
+    }
+  }
+  if (!single_pass || (!scene && !clear4x)) {
+    return IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  }
+  const bool is_copy = (rf[kModeControl] & 7u) == 6;
+  const bool pass_b = scene && rf[kWindowOffset] != 0;
+  if (scene) {
+    if (pass_b) ++sp_scene_b_;
+    else ++sp_scene_a_;
+  } else {
+    ++sp_clear4x_;
+  }
+  if (pass_b && !is_copy) {
+    ++draws_this_frame_;
+    ++single_pass_skipped_;
+    ++single_pass_skipped_window_;
+    nhl::visual_integrity_diag::OnDraw(rf, memory_, active_vertex_shader(), active_pixel_shader(),
+                                       index_count, uint32_t(primitive_type), true);
+    return true;  // pass B draws: already rendered by pass A
+  }
+  const uint32_t saved_si = si, saved_di = di, saved_sc = rf[kScissorBr], saved_cc = rf[kCopyCtl];
+  const uint32_t saved_wo = rf[kWindowOffset], saved_db = rf[kCopyDestBaseReg];
+  if (pass_b) {
+    // Pass B's resolves: their rectangle is the right half in screen space,
+    // shifted onto EDRAM x 0..640 by the -640 window offset, and their dest
+    // base is pre-offset to the right half of the texture. With the full-width
+    // surface the right half lives at EDRAM x 640..1280, so drop the window
+    // offset - the resolve then adds the x=640 dest offset itself, so take the
+    // game's pre-applied offset back out of the dest base.
+    rf[kWindowOffset] = 0;
+    rf[kCopyDestBaseReg] = saved_db - uint32_t(rex::graphics::texture_util::GetTiledOffset2D(
+                                          640, 0, 1280, 2));
+  }
+  if (scene) {
+    rf[kSurfaceInfo] = (si & ~0x33FFFu) | 1280u;  // pitch 1280, 1x
+    if ((saved_sc & 0x7FFFu) == 640) rf[kScissorBr] = (saved_sc & ~0x7FFFu) | 1280u;
+    if ((rf[kModeControl] & 7u) == 6) rf[kCopyCtl] = saved_cc & ~(7u << 4);  // 1x: sample 0
+  } else {
+    rf[kSurfaceInfo] = (si & ~0x3FFFu) | 640u;  // pitch 640, still 4x
+    rf[kScissorBr] = (360u << 16) | 640u;
+  }
+  rf[kDepthInfo] = (di & ~0xFFFu) | 720u;
+  const bool rv =
+      IssueDrawImpl(primitive_type, index_count, index_buffer_info, major_mode_explicit);
+  rf[kSurfaceInfo] = saved_si;
+  rf[kDepthInfo] = saved_di;
+  rf[kScissorBr] = saved_sc;
+  rf[kCopyCtl] = saved_cc;
+  rf[kWindowOffset] = saved_wo;
+  rf[kCopyDestBaseReg] = saved_db;
+  return rv;
+}
+
+bool NhlVkCommandProcessor::IssueDrawImpl(
     rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
     rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
     bool major_mode_explicit) {
@@ -242,6 +574,9 @@ bool NhlVkCommandProcessor::IssueDraw(
     return rex::graphics::vulkan::VulkanCommandProcessor::IssueDraw(
         primitive_type, index_count, index_buffer_info, major_mode_explicit);
   }
+  nhl::visual_integrity_diag::OnDraw(*register_file_, memory_, active_vertex_shader(),
+                                     active_pixel_shader(), index_count,
+                                     uint32_t(primitive_type), false);
   if (nhl::menu_kbm::ArenaRequested() && active_pixel_shader() && index_count > 1 &&
       register_file_->Get<reg::RB_MODECONTROL>().edram_mode != xe::EdramMode::kCopy) {
     // The matchup movie covers an already rendered arena. Only replace its
@@ -546,6 +881,24 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   // F9 streaming capture toggle (gameplay-trace benchmark source).
   PollHotkeyCapture();
+  if (auto trace_path = nhl::visual_integrity_diag::TakeTraceRequest(); !trace_path.empty()) {
+    if (!hotkey_capturing_ && !visual_trace_pending_) {
+      std::error_code ec;
+      std::filesystem::create_directories(trace_path, ec);
+      // Single-frame trace: the SDK opens it after this swap's kSwap event and
+      // closes it after the next frame's kSwap event, so the .xtr holds one full
+      // frame (streaming Begin/EndTracing closed before the kSwap event and
+      // replayed as 0 frames).
+      RequestFrameTrace(trace_path);
+      visual_trace_pending_ = true;
+      visual_trace_frame_ = frames_total_;
+      REXLOG_INFO("[visual-diag] trace requested (next full frame) -> {}", trace_path);
+    }
+  } else if (visual_trace_pending_ && frames_total_ >= visual_trace_frame_ + 2) {
+    visual_trace_pending_ = false;
+    REXLOG_INFO("[visual-diag] trace END");
+  }
+  nhl::visual_integrity_diag::OnSwap(frames_total_, draws_this_frame_);
 
   const auto now = std::chrono::steady_clock::now();
   last_frame_draws_ = draws_this_frame_;
@@ -589,6 +942,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // Single long frames (stutter) vanish in the 1 s average; log each one.
   const double swap_ms = std::chrono::duration<double, std::milli>(now - last_swap_).count();
   last_swap_ = now;
+  nhl::dev::CpuSamplerNoteFrame(swap_ms);
   window_max_ms_ = std::max(window_max_ms_, swap_ms);
   window_frame_ms_.push_back(float(swap_ms));
   FrameCsv& csv = frame_csv();
@@ -597,10 +951,12 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     REXLOG_INFO("[nhl-vk-hitch] frame_ms={:.1f} draws={} frames_total={}", swap_ms,
                 last_frame_draws_, frames_total_);
   }
+  ReportSlowFrame(swap_ms, last_frame_draws_, frames_total_, swap);
 
   const double elapsed = std::chrono::duration<double>(now - window_start_).count();
   if (elapsed >= 1.0 && window_frames_ > 0) {
     const double fps = window_frames_ / elapsed;
+    nhl::dev::CpuSamplerNoteFps(fps);
     const double frame_ms = 1000.0 * elapsed / double(window_frames_);
     const double avg_draws = double(window_draws_) / double(window_frames_);
     // Frame-time spread for pacing work: median, 99th percentile, and "jank"
@@ -624,9 +980,16 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     REXLOG_INFO(
         "[nhl-vk-fps] fps={:.1f} frame_ms={:.2f} max_ms={:.1f} draws/frame={:.0f} "
         "(last_frame_draws={}) frames_total={} p50_ms={:.2f} p99_ms={:.2f} jank={} "
-        "cp_cpu_ms={:.3f}",
+        "cp_cpu_ms={:.3f} sp_skip={}",
         fps, frame_ms, window_max_ms_, avg_draws, last_frame_draws_, frames_total_, p50, p99,
-        jank, cp_cpu_ms);
+        jank, cp_cpu_ms, single_pass_skipped_window_);
+    if (SinglePassEnabled() || PassTraceEnabled()) {
+      REXLOG_INFO("[nhl-sp] scene_a={} scene_b={} clear4x={} skipped={} total_skipped={}",
+                  sp_scene_a_, sp_scene_b_, sp_clear4x_, single_pass_skipped_window_,
+                  single_pass_skipped_);
+    }
+    sp_scene_a_ = sp_scene_b_ = sp_clear4x_ = 0;
+    single_pass_skipped_window_ = 0;
     window_max_ms_ = 0.0;
     window_frame_ms_.clear();
     csv.flush();
@@ -655,6 +1018,8 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           // Performance mode, changed live as the F1 menu does (rigs check which items apply live).
           if (t.rfind("perf=", 0) == 0) nhl::perf::SetHidden(uint32_t(std::strtoul(t.c_str() + 5, nullptr, 0)));
           if (t.rfind("crowd=", 0) == 0) nhl::perf::SetCrowdMode(std::atoi(t.c_str() + 6));
+          if (t.rfind("sp=", 0) == 0) g_sp_override.store(std::atoi(t.c_str() + 3), std::memory_order_relaxed);
+          if (t.rfind("ahead=", 0) == 0) g_ahead_override.store(std::max(1, std::atoi(t.c_str() + 6)), std::memory_order_relaxed);
         }
         exp_skip_blend_ = has("blend");
         exp_skip_alphatest_ = has("alphatest");

@@ -11,7 +11,9 @@
 // (RelWithDebInfo, rexruntimerd.dll + .pdb) so names resolve.
 #include "shared/diagnostics/cp_prof.h"
 
-#ifdef _WIN32
+// The stack walk below is x64-only (RtlVirtualUnwind over CONTEXT.Rip/Rsp/Rbp);
+// on ARM64 (and non-Windows) the profiler is a no-op.
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

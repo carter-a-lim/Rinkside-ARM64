@@ -50,6 +50,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.waiver_mail", run: waiver_mail, covers: t!("test_waiver_reaches_a_mailbox") },
         Check { name: "gmc.build_your_ai", run: build_your_ai, covers: t!("test_build_your_ai_strategy") },
         Check { name: "gmc.many_leagues", run: many_leagues, covers: t!("test_only_a_few_leagues_stay_parsed") },
+        Check { name: "gmc.idle_leagues_leave_memory", run: idle_leagues, covers: &[] },
         Check { name: "gmc.box_scores", run: box_scores,
                 covers: t!("test_box_scores_feed_the_stats", "test_a_played_game_counts_once", "test_traded_player_has_one_single_stats_line") },
         Check { name: "gmc.members_and_roles", run: members, covers: t!("test_join_and_roles") },
@@ -59,6 +60,8 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.thirty_two_teams", run: thirty_two,
                 covers: &["test_gmconnected.ThirtyTwoTeamTest.test_old_games_are_kept_out_of_32_team_leagues",
                           "test_gmconnected.ThirtyTwoTeamTest.test_leagues_of_30_teams_start_again_with_32"] },
+        Check { name: "gmc.draft_priority", run: draft_priority, covers: &[] },
+        Check { name: "gmc.draft_32", run: draft_32, covers: &[] },
         Check { name: "gmc.entry_draft", run: entry_draft,
                 covers: &["test_gmconnected.EntryDraftTest.test_draft",
                           "test_gmconnected.DraftOrderTest.test_standings_order_without_the_games_order",
@@ -1329,6 +1332,53 @@ fn many_leagues(c: &Ctx) -> R {
     Ok(())
 }
 
+/// Leagues nobody asks for are forgotten (LEAGUE_IDLE, here 3 s) and read again as they were stored. What can go
+/// wrong: they stay in memory (production kept 100 MB of six, 2026-12-26), one comes back without its last
+/// changes, or a request fails as its league goes. Every other gmc check with RINKSIDE_TEST_LEAGUE_IDLE_MS=5 in
+/// the environment covers the last two for each kind of request.
+fn idle_leagues(c: &Ctx) -> R {
+    // As many players as a real league, each record about as long.
+    let mut t = template();
+    let players = t["players"].as_array_mut().expect("the template's players");
+    for pid in 1000..5400 {
+        let mut p = player(pid, -1, -1, 0, 200, 0);
+        for k in 0..150 {
+            p["attributesSkater"][format!("p_attribute_{k}")] = json!(k % 90);
+        }
+        players.push(p);
+    }
+    let mut imp = c.imp.clone();
+    imp.env.push(("RINKSIDE_TEST_LEAGUE_IDLE_MS".into(), "3000".into()));
+    let g = Gm::start(&Ctx { imp, other: None }, &t)?;
+    let u = g.user("user_7")?;
+    let leagues = (0..4).map(|n| g.create(&u, &format!("L{n}"), 0)).collect::<R<Vec<_>>>()?;
+    let ask = |l: i64| -> R<Value> { g.lg(&u, l, "player/1000/info", None) };
+    for &l in &leagues {
+        g.lg(&u, l, "player/update/skaters", Some(json!({"players": [{"bio": {"playerId": 1000, "jersey": l}}]})))?;
+    }
+    let before = leagues.iter().map(|&l| ask(l)).collect::<R<Vec<_>>>()?;
+    let anon = |g: &Gm| -> f64 {
+        let status = g.s.pid().and_then(|p| std::fs::read_to_string(format!("/proc/{p}/status")).ok()).unwrap_or_default();
+        status.lines().find_map(|l| l.strip_prefix("RssAnon:")?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
+    };
+    let held = anon(&g);
+    std::thread::sleep(Duration::from_secs(8));
+    let left = anon(&g);
+    let at = Instant::now();
+    let again = ask(leagues[0])?;
+    let (first, one) = (at.elapsed(), anon(&g));
+    println!("     idle leagues: {held:.0} MB with 4 leagues, {left:.0} MB with none, {one:.0} MB with one read again in {} ms", first.as_millis());
+    eq!(again, before[0]);
+    for (l, b) in leagues.iter().zip(&before) {
+        eq!(&ask(*l)?, b);
+        eq!(b["bio"]["jersey"], json!(l));
+    }
+    // Read from /proc: Linux only. The parsed template goes later (TEMPLATE_IDLE).
+    ensure!(held == 0.0 || held - left > 0.5 * (held - left + 3.0 * (one - left)), "{held:.0} MB, {left:.0} MB after the leagues went idle");
+    ensure!(first < Duration::from_secs(3), "the first request after took {first:?}");
+    Ok(())
+}
+
 fn box_scores(c: &Ctx) -> R {
     let g = Gm::start(c, &template())?;
     let u = g.user("user_7")?;
@@ -1738,6 +1788,115 @@ fn draft_template() -> Value {
     tpl["draftpicks"] = json!((0..3).map(|n| json!({"competitionId": 0, "consoleKey": 448 + n, "playerIndex": -1, "origTeamId": n,
         "year": 116, "round": 1, "pickOverAll": n, "owner": n})).collect::<Vec<_>>());
     tpl
+}
+
+/// The old 32-team template moved traded picks owned by Seattle and Vegas to their
+/// former AHL key positions. Exercise the list, a stale order post and the actual draft.
+fn draft_32(c: &Ctx) -> R {
+    let mut tpl = template();
+    tpl["nhlTeams"] = json!(32);
+    let mut picks = Vec::new();
+    for n in 0..224 {
+        let mut p = player(900 + n, -1, -1, 0, 0, -1);
+        p["bio"]["draftTeam"] = json!(-1);
+        p["bio"]["draftYear"] = json!(116);
+        p["bio"]["isDraftable"] = json!(1);
+        tpl["players"].as_array_mut().unwrap().push(p);
+        let owner = match n { 26 => 32, 27 => 33, 11 | 12 => 6, 45 => 41, _ => n % 32 };
+        picks.push(json!({"competitionId": 0, "consoleKey": 448 + n, "playerIndex": -1, "origTeamId": n % 32,
+            "year": 116, "round": 1 + n / 32, "pickOverAll": n, "owner": owner}));
+    }
+    tpl["draftpicks"] = json!(picks);
+    let mut g = Gm::start(c, &tpl)?;
+    g.gmc32.set(true);
+    let u = g.user("user_7")?;
+    let l = g.create(&u, "Draft", 1)?;
+    let check = |g: &Gm| -> R {
+        let list = arr(&g.lg(&u, l, "draftpick/list", None)?["draftPick"]);
+        eq!(list.len(), 224);
+        for (n, d) in list.iter().enumerate() {
+            eq!(d["origTeamId"].as_u64().unwrap_or(0), (n % 32) as u64);
+            eq!(int(&d["round"]), 1 + n as i64 / 32);
+            let owner = match n { 26 => 30, 27 => 31, 11 | 12 => 6, _ => n % 32 };
+            eq!(d["owner"].as_u64().unwrap_or(0), owner as u64);
+        }
+        Ok(())
+    };
+    check(&g)?;
+    // Reopen an existing league with the bad owner and a pick already traded to another NHL club.
+    g.s.stop();
+    let db = g.db()?;
+    db.execute("UPDATE gmc_docs SET doc = json_set(doc, '$.owner', 32)
+                WHERE league = ? AND coll = 'draftPick' AND json_extract(doc, '$.pickOverAll') = 26", [l])?;
+    db.execute("DELETE FROM gmc_fixes WHERE league = ? AND name = 'pickowners'", [l])?;
+    drop(db);
+    g.s.restart()?;
+    check(&g)?;
+    // The game can still have an old farm key for a pick traded since the order was opened.
+    picks[11]["owner"] = json!(32);
+    g.lg(&u, l, "team/-1/draftpick/update", Some(json!({"draftPick": picks})))?;
+    check(&g)?;
+    g.lg(&u, l, "player/rookies/2015/promoterookies", None)?;
+    let players = g.docs(l, "players")?;
+    let made = g.docs(l, "draftPick")?;
+    eq!(made.len(), 224);
+    for d in made.values() {
+        let pid = int(&d["playerIndex"]);
+        ensure!(pid >= 900, "unmade pick {d}");
+        let bio = &players[&pid.to_string()]["bio"];
+        eq!(&bio["draftTeam"], &d["owner"]);
+        eq!(&bio["proTeamID"], &d["owner"]);
+        eq!(int(&bio["draftPosition"]), int(&d["pickOverAll"]) + 1);
+    }
+    Ok(())
+}
+
+/// The game posts the projected board before the last preparation period. Rookie
+/// promotion happens on the way into that period, while picks are still editable.
+fn draft_priority(c: &Ctx) -> R {
+    let mut tpl = draft_template();
+    // Missing boards use the rookie evaluation. Do not reorder the separate scouting class.
+    tpl["rookies"] = json!([{"playerId": 900, "adjTradEval": 610}, {"playerId": 905, "adjTradEval": 25}]);
+    let g = Gm::start(c, &tpl)?;
+    let u = g.user("user_7")?;
+    let l = g.create(&u, "Priority", 1)?;
+    let date = |day| json!({"tickStartDay": day, "tickStartMonth": 5, "tickStartYear": 2016});
+    g.lg(&u, l, "update", Some(date(10)))?;
+    let board = json!({"draftList": [{"consoleKey": 900, "rank": 2, "teamId": 1}, {"consoleKey": 902, "rank": 1, "teamId": 1}]});
+    g.lg(&u, l, "draftlist/add", Some(board))?;
+    g.lg(&u, l, "tickprocessing/start", None)?;
+    g.lg(&u, l, "player/rookies/2015/promoterookies?endoftick=true", None)?;
+    g.lg(&u, l, "update", Some(date(22)))?;
+    g.lg(&u, l, "tickprocessing/end", None)?;
+    let check = || -> R {
+        eq!(g.lg(&u, l, "draftlist/list?teamId=0", None)?["draftList"][0]["consoleKey"], json!(900));
+        eq!(col(&g.lg(&u, l, "draftlist/list?teamId=1", None)?["draftList"], "consoleKey"), vec![902, 900]);
+        eq!(col(&g.lg(&u, l, "draftpick/list?year=116", None)?["draftPick"], "playerIndex"), vec![-1; 3]);
+        eq!(g.lg(&u, l, "player/draftable/116", None)?["players"], json!([905, 904, 903, 902, 901, 900]));
+        Ok(())
+    };
+    check()?;
+    for retry in [false, true] {
+        g.lg(&u, l, "tickprocessing/start", None)?;
+        check()?;
+        // The commissioner posts the actual selections, one per pick.
+        for (n, pid) in [905, 902, 904].into_iter().enumerate() {
+            g.lg(&u, l, &format!("player/{pid}/update"), Some(json!({"bio": {"playerId": pid, "draftTeam": n,
+                "proTeamID": n, "draftYear": 116, "isDraftable": 0}})))?;
+            g.lg(&u, l, "team/-1/draftpick/update", Some(json!({"draftPick": [{"year": 116, "round": 1,
+                "origTeamId": n, "playerIndex": pid, "owner": n, "pickOverAll": n}]})))?;
+        }
+        g.lg(&u, l, "update", Some(date(23)))?;
+        if !retry {
+            g.lg(&u, l, "tickprocessing/restore", None)?;
+            check()?;
+        }
+    }
+    g.lg(&u, l, "tickprocessing/end", None)?;
+    eq!(col(&g.lg(&u, l, "draftpick/list?year=116", None)?["draftPick"], "playerIndex"), vec![905, 902, 904]);
+    eq!(g.lg(&u, l, "player/draftable/116", None)?["players"], json!([903, 901, 900]));
+    ensure!(g.docs(l, "draftList")?.is_empty());
+    Ok(())
 }
 
 fn entry_draft(c: &Ctx) -> R {

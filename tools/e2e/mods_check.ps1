@@ -19,6 +19,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string]$GameRoot,
     [switch]$NoMods,
+    [switch]$MusicOverlay,       # launcher bank alone with -NoMods, or alongside the test mod
     [switch]$Offline,             # no NHL_ONLINE: without mods and without a server, online's "servers not available"
                                   # popup would take a press of the menu walk (the control's online check is a run without)
     [int]$SeattleSteps = 0,       # DOWN presses from the first home team that land on Seattle (0: shots only)
@@ -41,12 +42,22 @@ function Say([string]$s) { Write-Host "[mods] $s"; Add-Content -Path $report -Va
 $game = Join-Path $out "game"
 New-Item -ItemType Directory -Force $game | Out-Null
 foreach ($e in Get-ChildItem -Force $GameRoot) {
-    if ($e.Name -eq "mods") { continue }
+    if ($e.Name -eq "mods" -or ($MusicOverlay -and $e.Name -eq "_mods")) { continue }
     $to = Join-Path $game $e.Name
     if ($e.PSIsContainer) { New-Item -ItemType Junction -Path $to -Target $e.FullName | Out-Null }
     else { New-Item -ItemType HardLink -Path $to -Target $e.FullName | Out-Null }
 }
 $compiled = Join-Path $GameRoot "_compiled"
+if ($MusicOverlay) {
+    # Private _mods, never write the manifest through a junction to the source install.
+    $overlay = Join-Path $game "_mods"
+    New-Item -ItemType Directory -Path (Join-Path $overlay "audio\music") -Force | Out-Null
+    $music = @("audio/music/music_samples.sbs", "audio/music/music_samples.sbr", "audio/music/music_musicboxdata.bin")
+    foreach ($rel in $music) {
+        New-Item -ItemType HardLink -Path (Join-Path $overlay $rel) -Target (Join-Path $compiled $rel) | Out-Null
+    }
+    Set-Content -Encoding ascii -Path (Join-Path $overlay "modfiles.txt") -Value $music
+}
 function ModFile([string]$mod, [string]$rel, [string]$from) {
     $to = Join-Path $game "mods\$mod\files\$rel"
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
@@ -249,10 +260,14 @@ Get-ChildItem $run -Filter "*.png" | Move-Item -Destination $out
 $fail = @()
 function Check([bool]$ok, [string]$what) { Say ("{0}: {1}" -f $(if ($ok) { "PASS" } else { "FAIL" }), $what); if (-not $ok) { $script:fail += $what } }
 function Has([string]$text) { [bool](Select-String -Path $log -SimpleMatch $text -Quiet) }
+if ($MusicOverlay) {
+    Check (Has "3 file(s) the launcher's mods laid in _mods") "launcher music manifest read"
+    Check ((Has "local music only") -eq [bool]$NoMods) "only music alone is allowed online"
+}
 if ($NoMods) {
     Check (-not (Has "[mods] mod '")) "no mod read"
     Check (-not (Has "left to a mod")) "RinkSide's branding drawn"
-    if (-not $Offline) { Check (Has "[online] enabled") "online on (no mods)" }
+    if (-not $Offline) { Check (Has "[online] enabled") "online on without gameplay mods" }
     Check (-not (Has "[online] off: mods are on")) "no mods notice"
     if ($SeattleSteps -gt 0) { Check (Has "[mods] crowd for team 30: the generic crowd (998)") "Seattle without textures: the generic crowd" }
 } else {

@@ -24,6 +24,10 @@ inline const bool kFastAdvance = [] {
 // Limit the writer and transfer changes to the synchronous commissioner advance.
 inline thread_local bool advancing = false;
 
+inline thread_local bool draftAlreadyMade = false;
+bool DraftComplete(uint8_t* base, uint32_t picks, uint32_t count);
+void LoadDraftProspects(PPCContext& ctx, uint8_t* base);
+
 // One append-only JSON output buffer, owned by the current serializer call.
 // The game's append returns the full length even when it truncated the text.
 struct Writer {

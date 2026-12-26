@@ -276,15 +276,23 @@ impl Hut {
         Ok(c)
     }
 
-    /// A card whoever owns it: only to show it (a listing, an offer), never to change it.
-    pub async fn any_card(&self, card_id: i64) -> R<CardData> {
+    /// A card whoever owns it, as `viewer`'s club would have it: only to show it (a listing), never to change it.
+    pub async fn any_card(&self, card_id: i64, viewer: i64) -> R<CardData> {
         let rows = self.db.rows("SELECT * FROM hut_cards WHERE card_id = $1::bigint", args![card_id]).await?;
-        Ok(rows.first().map(|r| self.card(r)).unwrap_or_default())
+        Ok(rows.first().map(|r| self.card_for(r, viewer)).unwrap_or_default())
     }
 
-    /// Cards by id in one query, in the order asked (an empty card for one that is missing);
-    /// `owner` None for any owner (viewCards, offers).
-    pub async fn cards(&self, ids: &[i64], owner: Option<i64>, deck_type: Option<DeckType>) -> R<Vec<CardData>> {
+    /// `club`'s cards by id in one query, in the order asked (an empty card for one that is missing).
+    pub async fn cards(&self, ids: &[i64], club: i64, deck_type: Option<DeckType>) -> R<Vec<CardData>> {
+        self.cards_by_id(ids, Some(club), deck_type, club).await
+    }
+
+    /// Cards by id whoever owns them (viewCards, offers), as `viewer`'s club would have them: only to show them.
+    pub async fn any_cards(&self, ids: &[i64], viewer: i64) -> R<Vec<CardData>> {
+        self.cards_by_id(ids, None, None, viewer).await
+    }
+
+    async fn cards_by_id(&self, ids: &[i64], owner: Option<i64>, deck_type: Option<DeckType>, coach_of: i64) -> R<Vec<CardData>> {
         let mut sql = String::from("SELECT * FROM hut_cards WHERE card_id = ANY($1::bigint[])");
         let mut a = vec![arr(ids)];
         if let Some(o) = owner {
@@ -297,7 +305,7 @@ impl Hut {
         }
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let found: HashMap<i64, CardData> = self.db.rows(&sql, &a).await?.iter().map(|r| {
-            let c = self.card(r);
+            let c = self.card_for(r, coach_of);
             (c.card_id, c)
         }).collect();
         Ok(ids.iter().map(|id| found.get(id).cloned().unwrap_or_default()).collect())
@@ -746,7 +754,7 @@ impl Hut {
         // At once, each on the next shared connection: one at a time, they queued behind every other
         // club's queries six times (C# runs the four lists at once too).
         let (players, logo, home, away, stadium, (manager, _)) = tokio::try_join!(
-            self.cards(&players, Some(user), Some(DECK_STICKERBOOK)),
+            self.cards(&players, user, Some(DECK_STICKERBOOK)),
             list(CardState::CARDHOUSE_CARDSTATE_ACTIVE_BADGE),
             list(CardState::CARDHOUSE_CARDSTATE_ACTIVE_HOME_KIT),
             list(CardState::CARDHOUSE_CARDSTATE_ACTIVE_AWAY_KIT),

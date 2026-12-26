@@ -24,6 +24,8 @@
 //   mark <text>         log "[dev-pad] mark <text>" (for timing a run)
 //   say <text>          post a text-chat line as if typed (online/client/social/chat.h)
 //   accept | decline    answer the waiting game invite (the overlay's buttons)
+//   stick chase | off   in live play, play by itself as a clumsy player
+//                       (shared/diagnostics/test_events.h)
 //   real on | off       merge the real controller in from now on (or stop), as
 //                       NHL_DEV_PAD_REAL=1 does from the start: a rig hands a person the
 //                       copy in front (NHL_INPUT_FOCUS=1) for what a script cannot play,
@@ -35,6 +37,7 @@
 #include "shared/diagnostics/dev_pad.h"
 #include "online/client/social/chat.h"
 #include "shared/diagnostics/menu_probe.h"
+#include "shared/diagnostics/test_events.h"
 #include "online/client/network/online.h"
 #include "online/client/diagnostics/probe.h"
 
@@ -180,6 +183,11 @@ void Run(const std::string& line) {
     std::string rest;
     std::getline(in, rest);
     nhl::chat::Post(rest);
+  } else if (cmd == "stick") {
+    std::string mode;
+    in >> mode;
+    nhl::test_events::SetStick(mode);
+    REXLOG_INFO("[dev-pad] stick {}", mode);
   } else if (cmd == "real") {
     std::string state;
     in >> state;
@@ -218,8 +226,15 @@ void Run(const std::string& line) {
     a = 0;
     Bump();
   } else if (uint16_t bit = ButtonBit(cmd)) {
-    uint32_t ms = 120;
-    in >> ms;
+    std::string arg;
+    in >> arg;
+    if (arg == "on" || arg == "off") {  // held across the next lines (a menu's dropdown)
+      if (arg == "on") g_pads[t_user].buttons |= bit;
+      else g_pads[t_user].buttons &= uint16_t(~bit);
+      Bump();
+      return;
+    }
+    const uint32_t ms = arg.empty() ? 120 : uint32_t(std::strtoul(arg.c_str(), nullptr, 10));
     nhl::probe::OnPress(bit);
     nhl::menu_probe::Log("press {:04x}", bit);
     g_pads[t_user].buttons |= bit;
@@ -324,6 +339,15 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
   auto axis = [](int16_t r, int16_t s) { return s ? s : r; };
   out->gamepad.thumb_lx = axis(real.gamepad.thumb_lx, pad.lx.load());
   out->gamepad.thumb_ly = axis(real.gamepad.thumb_ly, pad.ly.load());
+  int16_t sx, sy;
+  bool pass = false;
+  if (user_index == 0 && nhl::test_events::Stick(&sx, &sy, &pass)) {  // "stick"
+    out->gamepad.thumb_lx = sx;
+    out->gamepad.thumb_ly = sy;
+    if (pass) out->gamepad.right_trigger = 255;
+    static std::atomic<uint32_t> packet{0};
+    out->packet_number += ++packet;
+  }
   out->gamepad.thumb_rx = axis(real.gamepad.thumb_rx, pad.rx.load());
   out->gamepad.thumb_ry = axis(real.gamepad.thumb_ry, pad.ry.load());
   *result = kXErrorSuccess;

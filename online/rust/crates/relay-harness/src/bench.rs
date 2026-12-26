@@ -66,7 +66,7 @@ const RECENT_ROUNDS: usize = 16;
 /// tick (a real game's clock has no relation to the relay's). With one exact clock for all
 /// (`same_phase`, the old bench), input-to-round is mostly how far after the relay's tick that
 /// clock happens to run, which is set by how long the relay took to start.
-fn play(port: u16, players: usize, matchn: u32, epoch: Instant, same_phase: bool, go: Arc<AtomicBool>, stop: Arc<AtomicBool>, stats: Arc<Mutex<MatchStats>>) {
+fn play(port: u16, players: usize, matchn: u32, epoch: Instant, same_phase: bool, pump: Duration, go: Arc<AtomicBool>, stop: Arc<AtomicBool>, stats: Arc<Mutex<MatchStats>>) {
     let server = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut games: Vec<Game> = (0..players).map(|i| Game::new(addr(2 + i as u8), server, i as u32 + 1)).collect();
     let mut sent = vec![0u32; players];
@@ -167,7 +167,7 @@ fn play(port: u16, players: usize, matchn: u32, epoch: Instant, same_phase: bool
         }
         // Pump about every millisecond until the next send: arrivals are stamped when pumped.
         if let Some(d) = due.iter().min().unwrap().checked_duration_since(Instant::now()) {
-            thread::sleep(d.min(Duration::from_millis(1)));
+            thread::sleep(d.min(pump));
         }
     }
     for g in &games {
@@ -181,12 +181,28 @@ fn play(port: u16, players: usize, matchn: u32, epoch: Instant, same_phase: bool
     s.missed = missed;
 }
 
-fn one_run(exe: &Exe, players: usize, matches: usize, seconds: u64, same_phase: bool, out: &Path, tag: &str) -> Value {
+fn one_run(exe: &Exe, players: usize, matches: usize, seconds: u64, same_phase: bool, hosts: usize, pump: Duration, out: &Path, tag: &str) -> Value {
     let epoch = Instant::now();
     // Startup: spawn to the ready line.
-    let mut relays = vec![];
     let mut startup = vec![];
-    for m in 0..matches {
+    let mut relays = vec![];
+    // Hosts: match m is in relays[m % hosts].
+    let mut ports = vec![];
+    if hosts > 0 {
+        relays = (0..hosts).map(|_| Relay::spawn(exe, &["--host".to_string()], &[], 0)).collect::<Vec<Relay>>();
+        for m in 0..matches {
+            let (r, port, t) = (&mut relays[m % hosts], free_port(), Instant::now());
+            r.cmd(&format!(r#"{{"m":{port},"cmd":"open","max_players":12,"game_id":{}}}"#, 100 + m));
+            assert!(r.out.next(Duration::from_secs(15)).is_some_and(|l| l.contains("\"ready\"")), "match {m} not ready");
+            startup.push(t.elapsed().as_secs_f64() * 1000.0);
+            for i in 0..players {
+                r.cmd(&format!(r#"{{"m":{port},"cmd":"join","id":{i},"slot":{i},"ip":"127.0.0.{}"}}"#, 2 + i));
+                r.out.next(Duration::from_secs(5));
+            }
+            ports.push(port);
+        }
+    }
+    for m in 0..if hosts > 0 { 0 } else { matches } {
         let port = free_port();
         let mut r = Relay::managed(exe, port, 12, 100 + m as u64, &[], &[]);
         let ok = r.out.next(Duration::from_secs(15)).is_some_and(|l| l.contains("\"ready\""));
@@ -195,9 +211,10 @@ fn one_run(exe: &Exe, players: usize, matches: usize, seconds: u64, same_phase: 
         for i in 0..players {
             r.cmd(&format!(r#"{{"cmd":"join","id":{i},"slot":{i},"ip":"127.0.0.{}"}}"#, 2 + i));
         }
+        ports.push(port);
         relays.push(r);
     }
-    for r in &relays {
+    for r in relays.iter().filter(|_| hosts == 0) {
         for _ in 0..players {
             r.out.next(Duration::from_secs(5));
         }
@@ -206,9 +223,9 @@ fn one_run(exe: &Exe, players: usize, matches: usize, seconds: u64, same_phase: 
     let go = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let stats: Vec<Arc<Mutex<MatchStats>>> = (0..matches).map(|_| Arc::default()).collect();
-    let threads: Vec<_> = relays.iter().enumerate().map(|(m, r)| {
-        let (port, go, stop, s) = (r.port, go.clone(), stop.clone(), stats[m].clone());
-        thread::spawn(move || play(port, players, m as u32, epoch, same_phase, go, stop, s))
+    let threads: Vec<_> = ports.iter().enumerate().map(|(m, port)| {
+        let (port, go, stop, s) = (*port, go.clone(), stop.clone(), stats[m].clone());
+        thread::Builder::new().stack_size(512 << 10).spawn(move || play(port, players, m as u32, epoch, same_phase, pump, go, stop, s)).unwrap()
     }).collect();
     let wait = Instant::now();
     while !stats.iter().all(|s| s.lock().unwrap().started) && wait.elapsed() < Duration::from_secs(30) {
@@ -248,7 +265,12 @@ fn one_run(exe: &Exe, players: usize, matches: usize, seconds: u64, same_phase: 
         let _ = th.join();
     }
     for mut r in relays {
-        r.stop();
+        if hosts > 0 {
+            r.close_stdin();
+            r.wait_exit(Duration::from_secs(5));
+        } else {
+            r.stop();
+        }
     }
     let _ = std::fs::write(out.join(format!("{tag}-samples.csv")), csv);
     let mut lat: Vec<f64> = vec![];
@@ -296,14 +318,16 @@ pub fn run(args: &[String], exe: &Exe, label: &str, out: &Path) -> i32 {
     let seconds: u64 = arg(args, "--seconds", 20);
     let matches: usize = arg(args, "--matches", 4);
     let same_phase = args.iter().any(|a| a == "--same-phase");
-    let sizes = [2usize, 3, 6];
+    let hosts = if crate::relay::HOSTED.load(Ordering::Relaxed) { arg(args, "--hosts", 1) } else { 0 };
+    let pump = Duration::from_millis(arg(args, "--pump-ms", 1));
+    let sizes: Vec<usize> = arg(args, "--players", "2,3,6".to_string()).split(',').filter_map(|n| n.parse().ok()).collect();
     let mut workloads = serde_json::Map::new();
     for &players in &sizes {
         let mut per_run = vec![];
         for run in 0..runs {
             let tag = format!("{players}p-run{}", run + 1);
             println!("== {label}: {matches} matches of {players} players, run {} of {runs} ({seconds} s)", run + 1);
-            let r = one_run(exe, players, matches, seconds, same_phase, out, &tag);
+            let r = one_run(exe, players, matches, seconds, same_phase, hosts, pump, out, &tag);
             println!("   {r}");
             let _ = std::fs::write(out.join(format!("{tag}.json")), serde_json::to_string_pretty(&r).unwrap());
             per_run.push(r);

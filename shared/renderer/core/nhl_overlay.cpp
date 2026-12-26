@@ -42,6 +42,7 @@
 #include "online/client/ui/nhl_level_badge.h"
 #include "online/client/ui/nhl_scorer_banner.h"
 #include "shared/renderer/core/nhl_settings.h"
+#include "shared/renderer/core/nhl_keyboard.h"
 #include "shared/renderer/core/rinkside_style.h"
 #include "online/client/profile/account.h"
 #include "shared/input/menu_kbm.h"
@@ -505,10 +506,6 @@ void NhlEnhancementsDialog::FeedGamepadNav(ImGuiIO& io, const PadState& pad) {
   analog(ImGuiKey_GamepadLStickDown, -pad.ly);
 }
 
-// Keyboard and mouse in the game's menus (shared/input/menu_kbm.h): the keys and buttons held now, as pad
-// buttons. Nothing while this menu or a prompt is open, while the chat box types, or while the
-// mouse is over one of RinkSide's own windows (ImGui only sees the keyboard and mouse while the game
-// window has focus).
 #include "shared/renderer/core/nhl_frontend.inc"
 
 static int ScorebugClub(std::string_view abbreviation) {
@@ -527,23 +524,31 @@ std::string TeamNickname(std::string_view abbreviation) {
   return club < 0 ? std::string() : std::string(kClubNames[club]);
 }
 
-// Set each frame before FeedMenuKeys: a controller button or stick is in use.
+// Set each frame before FeedKeys: a controller button or stick is in use.
 static bool g_pad_touched = false;
 
-void NhlEnhancementsDialog::FeedMenuKeys(ImGuiIO& io, bool ours) {
+void NhlEnhancementsDialog::FeedKeys(ImGuiIO& io, bool ours) {
   using namespace rex::input;
-  uint16_t b = 0;
+  menu_kbm::Keys keys;
+  keys.gameplay = menu_kbm::MatchKeysActive();
+  auto& b = keys.buttons;
+  auto& triggers = keys.triggers;
   float wheel = 0.0f;
   // Keys still held from the chat box, the lobby name/password form or this menu (Esc that
   // closed it) wait for a release.
   static bool wait_release = false;
-  const bool busy = ours || !GameHasFocus() || nhl::g_chat_typing.load(std::memory_order_relaxed) || io.WantTextInput ||
+  const bool busy = ours || !GameHasFocus() || (keys.gameplay && observer::Active()) ||
+                    nhl::g_chat_typing.load(std::memory_order_relaxed) || io.WantTextInput ||
                     nhl::online::CurrentRoomForm() != nhl::online::RoomForm::None;
   static int click = 0;
   static double until = 0;
-  int triggers = 0;
   g_mouse_tile = -1;
-  if (busy) { wait_release = true; until = 0; }
+  if (busy || keys.gameplay) until = 0;
+  auto publish = [&] {
+    if (busy) wait_release = true;
+    else if (!keys.Held()) wait_release = false;
+    menu_kbm::Feed(keys, wheel, wait_release);
+  };
   if (!busy) {
     // ImGui's key state alone can stay down: the SDK window passes WM_KEYUP but not WM_SYSKEYUP,
     // so a key let go while Alt is held (or while another window has focus) never comes up, and
@@ -556,6 +561,13 @@ void NhlEnhancementsDialog::FeedMenuKeys(ImGuiIO& io, bool ours) {
       io.AddKeyEvent(k, false);
       return false;
     };
+    if (keys.gameplay) {
+      match_keys::Read(keys, [&](ImGuiKey k, int vk) {
+        return !(k == ImGuiKey_Tab && io.KeyAlt) && key(k, vk);
+      });
+      publish();
+      return;
+    }
     if (key(ImGuiKey_UpArrow, VK_UP) || key(ImGuiKey_W, 'W')) b |= X_INPUT_GAMEPAD_DPAD_UP;
     if (key(ImGuiKey_DownArrow, VK_DOWN) || key(ImGuiKey_S, 'S')) b |= X_INPUT_GAMEPAD_DPAD_DOWN;
     if (key(ImGuiKey_LeftArrow, VK_LEFT) || key(ImGuiKey_A, 'A')) b |= X_INPUT_GAMEPAD_DPAD_LEFT;
@@ -643,11 +655,7 @@ void NhlEnhancementsDialog::FeedMenuKeys(ImGuiIO& io, bool ours) {
       }
     }
   }
-  if (wait_release) {
-    if (b || triggers) b = triggers = 0, wheel = 0.0f;
-    else wait_release = busy;
-  }
-  nhl::menu_kbm::Feed(b, wheel, triggers);
+  publish();
 }
 
 void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
@@ -831,20 +839,24 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     const float remaining = std::clamp(1.f-float(ImGui::GetTime()-slide_at_)/.16f,0.f,1.f);
     c.setup(setup_choice_, nhl::online::FormatPlayers(),slide_dir_*remaining*remaining);
   }
+  // Consume editor input before FeedKeys can forward a click to the native preset.
+  const bool editing_keys = match_keys::DrawControllerSettings(
+      menu_kbm::ControllerSettings() && !visible_ &&
+      !was_visible_ && !prompt && !setup_open_ && !io.WantTextInput && !nhl::g_chat_typing.load());
   if (visible_ && !was_visible_) {
     full_settings_ = front;
     if (front) tab_ = kPageGeneral;
   }
-  if (visible_ || was_visible_ || editing) wait_for_release_ = true;
+  if (editing_keys || visible_ || was_visible_ || editing) wait_for_release_ = true;
   if (!pad.buttons && std::abs(pad.lx) < 0.35f && std::abs(pad.ly) < 0.35f) wait_for_release_ = false;
-  const bool capture = visible_ || setup_open_ || prompt || wait_for_release_;
+  const bool capture = editing_keys || visible_ || setup_open_ || prompt || wait_for_release_;
   nhl::g_block_guest_input.store(capture, std::memory_order_relaxed);
   menu_kbm::SetTileNavigation(tile_navigation_ && !capture);
   menu_kbm::SetLobbyTile(front && !visible_ && !capture && tile_navigation_ && front_.picked >= 0 &&
                          FrontArt::lobbyBranch(front_.section, front_.items) >= 0 ? front_.picked : -1,
                          int(front_.items.size()));
   g_pad_touched = pad.buttons || std::abs(pad.lx) > 0.35f || std::abs(pad.ly) > 0.35f;
-  FeedMenuKeys(io, capture);
+  FeedKeys(io, capture);
   // Engine tunables only play in games against a friend: write the overrides
   // live while in one and the stock values otherwise (ranked, public, offline).
   const bool friend_game = nhl::online::InFriendGame();
@@ -1073,7 +1085,8 @@ void NhlEnhancementsDialog::DrawHeader(const std::vector<int>& pages, bool invit
     const float y = top + U(3);
     dl->AddRectFilled({x0,y},{x0+U(6),y+U(38)}, FrontCanvas::red);
     dl->AddText(g_front_display,U(45),{x0+U(20),y-U(6)},rinkside::U32(p.ink),"SETTINGS");
-    const char* hint = ps_buttons::PlayStationPad() ? "L1   /   R1      Change page" : "LB   /   RB      Change page";
+    const char* hint = ps_buttons::PlayStationPad() ? "L1   /   R1      Change page"
+                      : ps_buttons::SwitchPad() ? "L   /   R      Change page" : "LB   /   RB      Change page";
     const float hintW = ImGui::CalcTextSize(hint).x;
     dl->AddText({x0+avail-hintW,y+U(9)},rinkside::U32(p.ink2),hint);
     const float ty = y+U(53), width = avail/count;
@@ -2783,7 +2796,8 @@ void NhlEnhancementsDialog::DrawFooter() {
     if (rinkside::Button("Cancel", rinkside::Kind::Ghost)) confirm_exit_ = false;
   }
   // How to close it, at the right.
-  const char* hint = full_settings_ ? (ps_buttons::PlayStationPad() ? "Circle    Back" : "B    Back") : "F1 or Guide closes the menu";
+  const char* hint = full_settings_ ? (ps_buttons::PlayStationPad() ? "Circle    Back"
+                                      : ps_buttons::SwitchPad() ? "A    Back" : "B    Back") : "F1 or Guide closes the menu";
   ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.82f);
   const float hw = ImGui::CalcTextSize(hint).x;
   ImGui::SameLine(x0 + avail - hw);

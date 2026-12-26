@@ -214,7 +214,8 @@ while the director updates its cut-in camera (slot `+588`) it sets `+461` and th
 instead, which `sub_83468D50` sets at cut-in creation to `+458` or its inverse; `sub_834665C0` copies the getter into
 camera state `+833` (`[0x83C9152C]`, constant `kCameraState`) every frame, and follow cameras mirror their target when
 it is 1. The probe logs the setter, cut-in creations, `+833` changes and the `+833` readers that ran since the last
-change. Game state byte `+424` of `AD` (`0x83C87508`) is the "ends swapped" state.
+change. Once a second in play it logs the main camera's angle off the puck (`aim: ... off N deg`): about 60 for a
+mirrored one. Game state byte `+424` of `AD` (`0x83C87508`) is the "ends swapped" state.
 
 Hooked guest functions (this file owns these hooks; logging needs `g_on` = `NHL_CAM_PROBE`, but the `NHL_CAM_FORCE`
 override on `sub_83463040` applies whether or not `NHL_CAM_PROBE` is set):
@@ -532,7 +533,7 @@ UI/front end timing only.
   it to `<file>.taken`, opens that without sharing (so it waits for a writer that still has it open), deletes it on close and runs the
   commands in order. Appends after the rename land in a new `<file>`; drivers append and create the file as before. Commands (one per line): button names `A B X Y START BACK GUIDE UP DOWN LEFT RIGHT LB RB LS RS [ms]` (tap,
   120 ms default), `LT|RT [ms]`, `LX|LY|RX|RY <v> [ms]` (-32768..32767, 500 ms default), `wait <ms>`, `tick <n> [button [ticks]]` (waits for the match's A tick
-  n; needs `NHL_DEV_BENCHSEED`), `shot <name>` (PNG beside the command file), `mark <text>`, `say <text>` (chat line), `accept|decline` (game invite), `real on|off` (merge the real controller in from then on, as `NHL_DEV_PAD_REAL=1` from the start; only the copy in front with `NHL_INPUT_FOCUS=1`: hand a person a shootout the script cannot finish). With it set the real pad is
+  n; needs `NHL_DEV_BENCHSEED`), `shot <name>` (PNG beside the command file), `mark <text>`, `say <text>` (chat line), `accept|decline` (game invite), `stick chase|off` (in live play, play by itself as a clumsy player), `real on|off` (merge the real controller in from then on, as `NHL_DEV_PAD_REAL=1` from the start; only the copy in front with `NHL_INPUT_FOCUS=1`: hand a person a shootout the script cannot finish). With it set the real pad is
   ignored unless `NHL_DEV_PAD_REAL=1`; `NHL_INPUT_FOCUS=1` limits the real pad to the focused window's copy. Unset = pass through.
 - `shared/diagnostics/dev_bench_seed.cpp`, `NHL_DEV_BENCHSEED=<u32>`: re-seeds the main RNG at every A tick (called from the probe hook in `online/client/diagnostics/probe.cpp`) and sets the gameplay seed at the first so CPU
   benchmarks replay the same match. `NHL_DET_RNGSEED` pins the boot seed (`online/client/netplay/netplay_hooks.cpp`, hook of `sub_82775F68`).

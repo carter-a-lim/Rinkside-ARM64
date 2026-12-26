@@ -7,6 +7,66 @@ among them. It is GM Connected's 32-team code (documentation/online/gmc-32-teams
 leagues by the roster, plus the offline-only parts of the Puck Peak Legacy Updater's PS3 game patch
 (github.com/MatusRiedl, MIT, `legacy_roster/gamepatch.py`).
 
+## Live Start (new Be a GM careers)
+
+Open **Career → Be a GM → New → Quick Settings**. Use left or right to switch **Live Start**
+from **Off** to **On**, then advance to team selection. It starts off for every new career.
+The game compares the active roster version with the one it read from the installed 32-team
+`db/nhlng.db` at boot, before profile roster saves load. A mod replacing that file or a different
+active roster disables the option. Keep Starting Rosters on Current, Season Starting Date on
+Regular Season and Fantasy Draft off. Live Start locks these three settings while enabled.
+No separate roster download or account is required.
+
+The first download takes several minutes. B cancels the download. Wait for **Live Start On**,
+choose the team, then answer the normal salary cap prompt and save. If a feed is unavailable,
+go back to Quick Settings and enable Live Start again to retry. The importer works only on a new regular
+season with the installed calendar (84 NHL and 72 AHL games per team). It rejects stale, missing or inconsistent
+schedules. Use the player's local date shifted back 11 years, so December 23, 2026 becomes
+December 23, 2015. A game in progress remains unplayed until the feed marks it final.
+
+- `offline/franchise/live_settings.inc` adds the row to the Quick Settings list in `gamesettings.big`
+  for the new dynasty flow. The generated cache holds two equal-size variants because the Mac
+  loader checks replacement lengths. The mounted default disables the toggle. With the online
+  roster active, the loader serves the enabled version. APT traces carry the selection to the
+  host, which checks the roster again before the download. The profile never stores the flag.
+- `offline/franchise/live_start.cpp` owns the setup screen, input and download job. Both native overlays
+  use the same status. Only new league setup arms the import. The shared league reader does nothing
+  to an existing save. Download threads never access the guest.
+- `live_data.cpp` reads NHL club schedules, rosters, stats and Gamecenter reports, AHL HockeyTech
+  season, team and game feeds, and CapWages contracts. The user directory's `live-start-games.json`
+  caches completed box scores by game ID and result. Every new start refreshes the schedules, rosters,
+  season totals and contracts online. Delete that cache to refresh historical game details.
+- `live_league.cpp` updates the new dynasty in a private export before the league reader runs.
+  `shared/rosters/tdb.h` provides the same bit-field and CRC routines used by roster migration.
+  The import checks the edited records on readback and restores the original export on mismatch.
+  The game's league state cache also needs the date and regular-season flags before the first save.
+- The save also contains a 950-record GM event queue outside the compressed tables. Run
+  the guest end-of-day handler (`sub_82BBA5E8`) through yesterday with its listeners suspended
+  during setup. Otherwise months of queued events replay on day one and overwrite a menu
+  listener. Keep the new-career flag 96 set for the first advance to initialize
+  GM Tracker and CPU management. The save checker inspects the first pending daily event independently of state 0.
+- Players keep their existing IDs and ratings. Names, birth dates and position distinguish players.
+  Missing names use spare contracted players of the same role, preferring the same organization.
+  A player who moved keeps one season line per league. A historical player with no matching
+  player or available substitute can be absent from the leaders. Unreported stats such as AHL
+  skater ice time can be zero. The import does not recreate individual trade or injury events.
+- Contracts use the current club's share of the cap hit, in the roster's $5,000 units relative
+  to the game's $71.4 million cap. The import applies available remaining term, two-way status
+  and extensions. Keep 20 dressed players per club. Injured reserve counts toward the game's
+  active roster, so excess scratches stay in the organization on the affiliate.
+
+### Verifying a Live Start
+
+On a disposable profile, check that a new career with the option off starts in September.
+Repeat with a custom roster and check that Live Start stays off when pressing right. With the installed roster, start
+a live career, save, reload and check the date, team record and ability to advance. Check
+the initial save from the repo root (supply the actual date of creation if checking later).
+Add `--advanced "/path/to/later save"` to verify the new games and GM state after an advance.
+
+```sh
+python3 tools/e2e/verify_gm_live_start.py "/path/to/DYNASTY file" --date 2026-12-23 --report out/live-start.json
+```
+
 ## The roster (`tools/content/bagm32_roster.py`)
 
 Run on the roster pack's `_mods/db` after `tools/content/gmc32_db.py`:

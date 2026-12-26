@@ -233,6 +233,11 @@ async fn serve(srv: Arc<Server>, mut s: TcpStream) -> std::io::Result<()> {
                 (200, Json::Object(list).to_string())
             }
         }
+        ("GET", p) if observers && p == format!("/{id}/boards") => {
+            // The Player Stats boards, all-time, this month and this week (the match server's
+            // website boards and the leaders' name colours).
+            if !key_ok() { (403, String::new()) } else { (200, crate::components::stats::boards_json(&srv, 50).await.to_string()) }
+        }
         ("GET", p) if observers && p.starts_with(&format!("/{id}/players/")) && p.ends_with("/otp") => {
             // The lobby player card's Team Play line (eashl_stats::team_play_line), asked for
             // by the match server's /api/players/<name>/otp: 404 for a name the server never saw.

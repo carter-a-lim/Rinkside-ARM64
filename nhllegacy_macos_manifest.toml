@@ -21,3 +21,17 @@ includes = ["nhllegacy_functions.toml", "tools/build/macos/overrides.toml"]
 # longjmp 0x8307E1B0: matching restore (lfd f14,0(r7)..., ld r13,0x98...).
 setjmp_address = 0x830801C0
 longjmp_address = 0x8307E1B0
+
+# Per-instruction vector math emission (upstream 9740cacf): "fast" is the old pin SSE
+# emission, "exact" is the ARMN-291 helper. vlogefp is always exact. Defaults keep the
+# instructions that fixed the glitches exact and use fast for multiply-add.
+[entrypoint.vector_math]
+vmaddfp = "fast"
+vnmsubfp = "fast"
+vmsum3fp128 = "exact"
+vmsum4fp128 = "exact"
+vrefp = "exact"
+vrsqrtefp = "exact"
+vexptefp = "exact"
+fres = "exact"
+frsqrte = "exact"

@@ -23,6 +23,7 @@
 // Who joins where reaches every copy ahead of time. Today only the rig's way exists:
 //   NHL_TEST_JOIN=<team>:<lineup entry>:<gamertag>   on every copy; the copy whose
 //   NHL_PROFILE_NAME is the gamertag is the joiner
+#include "online/client/match/live_score.h"
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/social/chat.h"
 #include "online/client/spectating/midjoin.h"
@@ -930,6 +931,7 @@ void JoinerStart(PPCContext& ctx, uint8_t* base, int32_t reuse) {
   else AddSlot(ctx, base, qm);
   REX_STORE_U8(local + 0x1C4 + 8 * slot, 1);
   g_own_team = int(g_join.team);
+  nhl::live_score::SetSide(int(g_join.team));  // the match setup gives a spectator's copy none
   g_playing = true;
   REXLOG_INFO("[midjoin] this copy plays slot {} from here: its inputs go out", slot);
 }

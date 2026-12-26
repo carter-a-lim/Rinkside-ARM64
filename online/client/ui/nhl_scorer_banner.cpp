@@ -1,6 +1,7 @@
 #include "online/client/ui/nhl_scorer_banner.h"
 
 #include <algorithm>
+#include "offline/franchise/live_start.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +175,27 @@ NhlScorerBanner::NhlScorerBanner(rex::ui::ImGuiDrawer* drawer) : rex::ui::ImGuiD
 }
 
 void NhlScorerBanner::OnDraw(ImGuiIO& io) {
+  const auto live = nhl::live::Current();
+  if (!live.title.empty()) {
+    auto* dl = ImGui::GetForegroundDrawList();
+    const bool busy = live.progress >= 0;
+    const float s = std::min(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);
+    const float w = (busy ? 600.f : 490.f) * s;
+    const float x = busy ? (io.DisplaySize.x - w) * .5f : io.DisplaySize.x - w - 16*s;
+    const float y = busy ? io.DisplaySize.y * .5f - 72*s : 8*s;
+    constexpr auto ice = IM_COL32(99,214,255,255);
+    if (busy) dl->AddRectFilled({0,0},io.DisplaySize,IM_COL32(6,16,31,240));
+    dl->AddRectFilled({x,y},{x+w,y+(busy ? 144 : 76)*s},IM_COL32(9,24,42,248),8*s);
+    dl->AddRectFilled({x,y},{x+w,y+3*s},ice);
+    dl->AddText(ImGui::GetFont(),21*s,{x+18*s,y+13*s},IM_COL32_WHITE,live.title.c_str());
+    dl->AddText(ImGui::GetFont(),16*s,{x+18*s,y+43*s},ice,live.detail.c_str());
+    if (busy) {
+      dl->AddRectFilled({x+18*s,y+86*s},{x+w-18*s,y+92*s},IM_COL32(33,59,85,255));
+      dl->AddRectFilled({x+18*s,y+86*s},{x+18*s+(w-36*s)*live.progress/100,y+92*s},ice);
+      dl->AddText(ImGui::GetFont(),13*s,{x+18*s,y+108*s},IM_COL32_WHITE,
+                  "Official AHL statistics provided by the American Hockey League / HockeyTech");
+    }
+  }
   DrawLevelCard(io);  // the post-match level card (online/client/profile/level_card.h), over the game's own progress screen
   DrawSecretReveal(io);
   if (BackgroundSheetEnabled()) DrawBackgroundSheet(ImGui::GetForegroundDrawList(), ImGui::GetBackgroundDrawList(), drawer_, io.DisplaySize, ImGui::GetTime());

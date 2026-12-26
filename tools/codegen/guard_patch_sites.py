@@ -163,5 +163,184 @@ SITE_ALLOC_WALK = [
 ]
 
 
+# Site 9. sub_82569590 (the crash-report writer's method, ARMN-219: the match-load OOM crash). The OOM handler
+# sub_82713A70 calls the report callback sub_82E571F0 -> sub_82E56838; sub_82569590 allocates the report buffer
+# (0x10060, SYSTEM category) through [this+24] vtable+8. When the guest physical heap is full that allocation returns
+# 0 (r26 = 0), and the original still calls the report writer sub_82566298 (whose own allocator sub_8262A588 then
+# calls its fatal error handler sub_8289DA88 -> KeBugCheck) and then calls [r26] vtable+0 at 0x825697F4 (address 0:
+# InvalidFunctionTrap). With no report buffer the report writer and the buffer's vtable call are skipped; the free
+# at 0x82569814 already accepts a null buffer and the state resets as before.
+SITE_REPORT_OOM = [
+    replace(0x8256977C, "bl 0x82566298",
+            "if (ctx.r26.u32) {\n"
+            "\tctx.lr = 0x82569780;\n"
+            "\tsub_82566298(ctx, base);\n"
+            "} else {\n"
+            "\tnhl_guard_hit(9, 0, 0x8256977C);\n"
+            "}",
+            "no report buffer: skip the report writer"),
+    replace(0x825697F4, "bctrl",
+            "if (ctx.r26.u32) {\n"
+            "\tctx.lr = 0x825697F8;\n"
+            "\tREX_CALL_INDIRECT_FUNC(ctx.ctr.u32);\n"
+            "} else {\n"
+            "\tnhl_guard_hit(9, 0, 0x825697F4);\n"
+            "}",
+            "no report buffer: skip the null vtable call"),
+]
+
+
+# Site 11. The crowd-placement state machine's seat states (ARMN-219: the match-load OOM crash after the report
+# guards). Case 1 (sub_83692FE8) allocates the CrowdPlacement::Seats array (0x6BBD0, RENDER category) and stores 0
+# in [this+216] when that allocation fails (and 0 in [this+224]/[this+232] when their arrays fail); the later seat
+# states then write through those pointers with no null check (sub_83695378+0xD30 wrote guest 0x10000 = 0x800*32,
+# the first chunk's seat index). Marking the machine done early (state 11 at state 2) freed the crowd placement
+# object while the render context still held the job, so the render thread read a reused block 5 s later
+# (sub_836749F8+0x5A8, guest 0x10320). Instead each seat state now skips its own work when its array is null and
+# returns the "advance" answer, so the machine keeps its one-state-per-frame pace and completes at the normal time:
+#   state 2 sub_83690240 [224] null -> return; state 3 sub_83695378 [216] null -> return 1;
+#   state 4 sub_836903B8 [232] null -> return; state 5 sub_836917E0 this null -> return;
+#   state 6 sub_83690418 [216] null -> return; state 7 sub_83693EF8 [216] null -> return 1;
+#   state 8 sub_8368EA20: a failed 64-byte block skips its zeroing store, and [216] null skips the seat loop
+#   (the [244] array and its blocks are still allocated so state 10's cleanup loop is safe);
+#   state 10 sub_83695808: [244] null skips the cleanup loop and its free.
+SITE_CROWD_SEATS_OOM = [
+    before(0x83690240, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 224)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x83690240);\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no [224] array, state 2 skipped"),
+    before(0x83695378, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x83695378);\n"
+           "\tctx.r3.u64 = 1;\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, state 3 skipped"),
+    before(0x836903B8, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 232)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x836903B8);\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no [232] array, state 4 skipped"),
+    before(0x836917E0, "mflr r12",
+           "if (!ctx.r3.u32) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x836917E0);\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no [208] object, state 5 skipped"),
+    before(0x83690418, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x83690418);\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, state 6 skipped"),
+    before(0x83693EF8, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x83693EF8);\n"
+           "\tctx.r3.u64 = 1;\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, state 7 skipped"),
+    replace(0x8368EAA0, "stwx r9,r10,r11",
+            "if (ctx.r10.u32) REX_STORE_U32(ctx.r10.u32 + ctx.r11.u32, ctx.r9.u32);",
+            "crowd seats OOM: a failed 64-byte block is not zeroed"),
+    before(0x8368EAB8, "lwz r11,220(r29)",
+           "if (!REX_LOAD_U32(ctx.r29.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r29.u32, 0x8368EAB8);\n"
+           "\tgoto loc_8368EC60;\n"
+           "}",
+           "crowd seats OOM: no seats array, state 8 seat loop skipped"),
+    before(0x8369596C, "lwz r11,244(r31)",
+           "if (!REX_LOAD_U32(ctx.r31.u32 + 244)) {\n"
+           "\tnhl_guard_hit(11, ctx.r31.u32, 0x8369596C);\n"
+           "\tgoto loc_83695998;\n"
+           "}",
+           "crowd seats OOM: no [244] array, state 10 cleanup skipped"),
+    before(0x8368E970, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x8368E970);\n"
+           "\tctx.r3.u64 = 0;\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, seat count 0 (state 9 chunk query)"),
+    before(0x8368E7D8, "mflr r12",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x8368E7D8);\n"
+           "\tctx.r3.u64 = 0;\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, seat count 0 (chair spotlights)"),
+    before(0x8368E918, "lwz r9,240(r3)",
+           "if (!REX_LOAD_U32(ctx.r3.u32 + 216)) {\n"
+           "\tnhl_guard_hit(11, ctx.r3.u32, 0x8368E918);\n"
+           "\tctx.r3.u64 = 0;\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array, seat count 0 (special fan)"),
+]
+
+
+# Site 12. The render thread's seat path (ARMN-219: the crowd-placement OOM). sub_83655138 reads the crowd
+# placement object's seats array ([+216]) and count ([+220]) and calls sub_83676AC0, which allocates its vertex
+# buffer ([this+20], 768*32 bytes, RENDER category) and calls sub_836749F8 with the seats array. With the seats
+# array null (the state 1 allocation failed) sub_836749F8 reads guest 0 (lhz r3,0(r30) with r30 = 4); with the
+# vertex buffer null sub_83676AC0's init loop writes through 0. Both now return/skip when their pointer is null.
+SITE_CROWD_SEATS_RENDER = [
+    before(0x836749F8, "mflr r12",
+           "if (!ctx.r4.u32 || !REX_LOAD_U32(ctx.r3.u32 + 20)) {\n"
+           "\tnhl_guard_hit(12, ctx.r4.u32, 0x836749F8);\n"
+           "\treturn;\n"
+           "}",
+           "crowd seats OOM: no seats array or vertex buffer, seat render skipped"),
+    before(0x83676C74, "lwz r9,20(r31)",
+           "if (!REX_LOAD_U32(ctx.r31.u32 + 20)) {\n"
+           "\tnhl_guard_hit(12, ctx.r31.u32, 0x83676C74);\n"
+           "\tgoto loc_83676CE4;\n"
+           "}",
+           "crowd seats OOM: no vertex buffer, vertex init loop skipped"),
+]
+
+
+# Site 13. sub_83614310 (the render thread's stamping copy loop, ARMN-219: the match-load OOM crash after the
+# report and crowd-seat guards). The render thread's NameIndicatorsDataProcessor job (sub_8366C9F8 ->
+# sub_8361CF70 -> sub_8361C490) builds a "Render::Indicators::NameTexture" stamping context and calls
+# sub_83614310 to copy each item's elements from the stamping buffer ([this+12] base, [this+24] stride) into the
+# render context's array ([r1+84] base, [r1+88] stride, both from the item's vtable+28 method). When the OOM hits
+# the render thread's stamping allocations the strides come back invalid (p79/p80: [this+24] = 0x06A88094,
+# [r1+88] = 0xF7920600, [r1+84] = 0) and the type 20 byte loop read guest 0x04E30728 ([this+12] + [this+24]*2,
+# wrapped) and would write guest 0xEF240C00. Both copy paths now skip the copy when the computed source or
+# destination range is outside the guest's mapped memory or a stride is larger than the 222 MB pool.
+SITE_STAMP_COPY_OOM = [
+    replace(0x83614440, "bl 0x8289ea40",
+            "{\n"
+            "\tconst uint32_t src = ctx.r4.u32, dst = ctx.r3.u32, len = ctx.r5.u32;\n"
+            "\tconst uint32_t sstride = REX_LOAD_U32(ctx.r31.u32 + 24), dstride = REX_LOAD_U32(ctx.r1.u32 + 88);\n"
+            "\tif (src < 0x82000000u || dst < 0x82000000u || len > 0x0DE00000u || sstride > 0x0DE00000u ||\n"
+            "\t    dstride > 0x0DE00000u || src + len < src || dst + len < dst || src + len > 0xFF000000u ||\n"
+            "\t    dst + len > 0xFF000000u) {\n"
+            "\t\tnhl_guard_hit(13, src, 0x83614440);\n"
+            "\t} else {\n"
+            "\t\tctx.lr = 0x83614444;\n"
+            "\t\tsub_8289EA40(ctx, base);\n"
+            "\t}\n"
+            "}",
+            "stamp copy OOM: invalid buffer, memcpy skipped"),
+    before(0x83614480, "mtctr r28",
+           "{\n"
+           "\tconst uint32_t src = ctx.r10.u32 + 4, dst = ctx.r9.u32 + ctx.r11.u32, n = ctx.r28.u32;\n"
+           "\tconst uint32_t sstride = REX_LOAD_U32(ctx.r31.u32 + 24), dstride = REX_LOAD_U32(ctx.r1.u32 + 88);\n"
+           "\tconst uint32_t src_end = src + 4 * n, dst_end = dst + n;\n"
+           "\tif (src < 0x82000000u || dst < 0x82000000u || src_end < src || dst_end < dst ||\n"
+           "\t    src_end > 0xFF000000u || dst_end > 0xFF000000u || sstride > 0x0DE00000u || dstride > 0x0DE00000u) {\n"
+           "\t\tnhl_guard_hit(13, src, 0x83614480);\n"
+           "\t\tgoto loc_83614494;\n"
+           "\t}\n"
+           "}",
+           "stamp copy OOM: invalid stamping buffer, byte copy skipped"),
+]
+
+
 def changes():
-    return SITE_TEAM_SOURCE_UPDATE + SITE_CAMERA_COLLECTION + SITE_PLAYER_TYPE_NAME + SITE_LOBBY_NOTIFY + SITE_TEAM_SOURCE_COUNT + SITE_VERSUS_SERVICE + SITE_ALLOC_WALK
+    return SITE_TEAM_SOURCE_UPDATE + SITE_CAMERA_COLLECTION + SITE_PLAYER_TYPE_NAME + SITE_LOBBY_NOTIFY + SITE_TEAM_SOURCE_COUNT + SITE_VERSUS_SERVICE + SITE_ALLOC_WALK + SITE_REPORT_OOM + SITE_CROWD_SEATS_OOM + SITE_CROWD_SEATS_RENDER + SITE_STAMP_COPY_OOM

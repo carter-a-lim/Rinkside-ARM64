@@ -104,7 +104,13 @@ struct OnlinePicture {
   std::string name, avatar;
   bool verified = false;
 };
-std::optional<std::vector<OnlinePicture>> FetchOnlinePictures();
+struct OnlinePlayers {
+  std::vector<OnlinePicture> players;
+  // The leaderboards' leaders (the first three of each board), online or not: name -> the
+  // colour of their name on the menus (0xRRGGBB). Empty from a server that does not send them.
+  std::vector<std::pair<std::string, uint32_t>> leaders;
+};
+std::optional<OnlinePlayers> FetchOnlinePictures();
 
 // The Discord application id for Rich Presence (GET /api/discord/app; online/client/social/discord_presence.h):
 // works with only NHL_MATCH_SERVER set. Nothing when the server can't be reached or has no

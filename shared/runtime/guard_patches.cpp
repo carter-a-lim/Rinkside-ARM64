@@ -9,13 +9,14 @@
 // through that site takes the guard's path as if the object were missing. Sites: 1 league draft team source
 // (sub_82AC16E8), 2 camera replay collection (sub_834665C0), 3 player type name (sub_82A8F938), 4 lobby
 // notification (sub_82E98720), 6 league draft team count (sub_82BD23F0), 7
-// Versus team select service (sub_82A2F470), 8 allocation walk (sub_827136F8).
+// Versus team select service (sub_82A2F470), 8 allocation walk (sub_827136F8), 9 OOM report buffer
+// (sub_82569590), 10 OOM report writer (sub_82566298), 11 crowd seats (sub_83695808), 12 crowd seat render
+// (sub_836749F8), 13 stamp copy (sub_83614310).
 
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
-
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/types.h>
@@ -32,6 +33,11 @@ const char* SiteName(int site) {
     case 5: return "series query: no series";
     case 6: return "league draft: no team source, count 2";
     case 8: return "allocation walk: corrupt allocator skipped";
+    case 9: return "OOM report: no report buffer, report writer and vtable call skipped";
+    case 10: return "OOM report: heap low, report writer skipped";
+    case 11: return "crowd seats OOM: seat state skipped (array null)";
+    case 12: return "crowd seats OOM: render seat path skipped (seats or vertex buffer null)";
+    case 13: return "stamp copy OOM: invalid stamping buffer, copy skipped";
     case 7: return "Versus team select: front-end service with no +32 (live one used, or answered false)";
     default: return "?";
   }
@@ -69,8 +75,8 @@ extern "C" bool nhl_guard_test(int site) {
 }
 
 extern "C" bool nhl_guard_hit(int site, uint32_t value, uint32_t at) {
-  static std::atomic<int> logged[8];
-  const int i = site >= 0 && site < 8 ? site : 0;
+  static std::atomic<int> logged[16];
+  const int i = site >= 0 && site < 16 ? site : 0;
   if (logged[i].fetch_add(1) < 8)
     REXLOG_WARN("[null-guard] site {} at {:08X}: {} (value {:08X}{})", site, at, SiteName(site), value,
                 TestSpec().site == site ? ", test armed" : "");
@@ -104,6 +110,20 @@ void AllocationWalkBody(PPCContext& ctx, uint8_t* base) {
   if (GuardPatchesOn()) return guarded_sub_827136F8(ctx, base);
   __imp__sub_827136F8(ctx, base);
 }
+GUARD_PATCH(83695808)
+GUARD_PATCH(83690240)
+GUARD_PATCH(83695378)
+GUARD_PATCH(836903B8)
+GUARD_PATCH(836917E0)
+GUARD_PATCH(83690418)
+GUARD_PATCH(83693EF8)
+GUARD_PATCH(8368EA20)
+GUARD_PATCH(836749F8)
+GUARD_PATCH(83676AC0)
+GUARD_PATCH(8368E970)
+GUARD_PATCH(8368E7D8)
+GUARD_PATCH(8368E918)
+GUARD_PATCH(83614310)
 // sub_834665C0 is owned by shared/gameplay/camera_director_lock.cpp; its body runs through ObserverCameraRefresh
 // (online/client/spectating/observer_camera.cpp), which calls CameraRefreshBody below.
 REX_EXTERN(__imp__sub_834665C0);
@@ -159,4 +179,58 @@ extern "C" REX_FUNC(sub_82AB4950) {
     REX_CALL_INDIRECT_FUNC(all_set);
   }
   ctx.r3.u64 = c.r3.u64;
+}
+
+// --- ARMN-219 site 10: the OOM report writer's own allocations (sub_82566298) ---
+// The OOM handler sub_82713A70 calls the report callback sub_82E571F0 -> sub_82E56838 -> sub_82569590; with the
+// report buffer allocated (r26 != 0) the report method calls the report writer sub_82566298. The writer's tracked
+// allocator sub_8262A588 calls the global allocator at [0x83D53AE0] (the GlobalPP wrapper, vtable 0x820E0E98); when
+// the guest physical heap is full that allocation returns 0 and sub_8262A588 calls its fatal error handler
+// sub_8289DA88 -> KeBugCheck. When the GlobalPP heap's top chunk has less than 1 MB left the report writer is
+// skipped: the report method's cleanup (the buffer's vtable+0 call and its free) still runs and the failed asset
+// allocation returns 0 to its caller.
+namespace {
+bool ReportWriterHeapLow(uint8_t* base) {
+  uint32_t obj = REX_LOAD_U32(0x83D53AE0);
+  if (obj < 0x40000000u || (obj & 3) || REX_LOAD_U32(obj) != 0x820E0E98u) {
+    obj = 0;
+    const uint32_t g = REX_LOAD_U32(0x83D945EC);
+    if (g) {
+      const uint32_t count = REX_LOAD_U32(g + 0x23C9C);
+      const int n = count > 64 ? 64 : int32_t(count);
+      uint32_t best_size = 0;
+      for (int i = 0; i < n; ++i) {
+        const uint32_t o = REX_LOAD_U32(g + 0x211C8 + 4 * i);
+        if (o < 0x40000000u || (o & 3) || REX_LOAD_U32(o) != 0x820E0E98u) continue;
+        const uint32_t sz = REX_LOAD_U32(o + 44) - REX_LOAD_U32(o + 52);
+        if (sz > best_size) {
+          best_size = sz;
+          obj = o;
+        }
+      }
+    }
+  }
+  if (!obj) return false;
+  const uint32_t inner = REX_LOAD_U32(obj + 56);
+  if (!inner) return false;
+  const uint32_t top = REX_LOAD_U32(inner + 2124);
+  const uint32_t end = REX_LOAD_U32(inner + 2168);
+  if (!top || !end) return false;
+  if (end <= top) return true;
+  return (end - top) < 0x100000u;
+}
+}  // namespace
+
+extern "C" REX_FUNC(sub_82566298) {
+  if (GuardPatchesOn() && ReportWriterHeapLow(base)) {
+    nhl_guard_hit(10, 0, 0x82566298);
+    return;
+  }
+  __imp__sub_82566298(ctx, base);
+}
+
+REX_EXTERN(guarded_sub_82569590);
+extern "C" REX_FUNC(sub_82569590) {
+  if (GuardPatchesOn()) guarded_sub_82569590(ctx, base);
+  else __imp__sub_82569590(ctx, base);
 }

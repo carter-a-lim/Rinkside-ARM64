@@ -62,6 +62,7 @@ set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/co
     shared/app/ios/install_shell.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
+    shared/input/menu_kbm.cpp
     shared/app/macos/frame_pacing.cpp
     shared/app/ios/social_ios.mm
     shared/app/ios/touch_overlay.mm

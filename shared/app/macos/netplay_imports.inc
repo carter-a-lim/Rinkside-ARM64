@@ -8,6 +8,9 @@
 // kernel module, never through the executable's own interposed symbol.
 #include "shared/app/macos/netplay.h"
 #include "shared/app/macos/social.h"
+#include "offline/franchise/live_start.h"
+#include "shared/input/pad_activity.h"
+#include "shared/input/menu_kbm.h"
 #include "shared/input/pad_tuning.h"
 #include "online/client/diagnostics/probe.h"
 #include "online/client/netplay/sim_pass.h"
@@ -39,16 +42,23 @@ REX_HOOK_RAW(__imp__XamInputGetState) {
     }
     const auto ptr = ctx.r5.u32;
     original(ctx, base);
-    if (!ctx.r3.u32 && ptr) {
+    if (ptr && (!(flags & 255) || (flags & 1))) {
       auto* state = reinterpret_cast<rex::input::X_INPUT_STATE*>(REX_RAW_ADDR(ptr));
-      nhl::pad_tuning::Apply(user, state);
-      if (nhl::social::Capturing() || nhl::level_card::HoldsInput()) state->gamepad = {};
+      uint32_t result = ctx.r3.u32;
+      if (!result) nhl::pad_tuning::Apply(user, state);
+      nhl::menu_kbm::Apply(user, &result, state);
+      ctx.r3.u64 = result;
+      if (result) return;
+      if (nhl::live::FilterPad(user, state->gamepad.buttons)) state->gamepad = {};
+      if (nhl::social::Capturing() || nhl::level_card::HoldsInput() || nhl::menu_kbm::editing_keys)
+        state->gamepad = {};
       if (user == 0) TapSpectatorConfirm(*state);
       // SDL opens the native invite picker. Keep the same click out of the stock friends screen.
       const auto buttons = uint16_t(state->gamepad.buttons);
       if ((buttons & rex::input::X_INPUT_GAMEPAD_LEFT_THUMB) && nhl::online::LeftStickInvites())
         state->gamepad.buttons = buttons & ~rex::input::X_INPUT_GAMEPAD_LEFT_THUMB;
       nhl::konami::Sample(user, 0, state);
+      nhl::pad_activity::Sample(user, *state);  // HUT's coins for an AFK match (online/client/hut/hut_coins.cpp)
     }
     return;
   }
@@ -84,9 +94,14 @@ REX_HOOK_RAW(__imp__XamInputGetCapabilities) {
   uint32_t flags = ctx.r4.u32, user = ctx.r3.u32;
   if ((user & 255) == 255 || (flags & (1u << 30))) user = 0;
   if (!nhl::netplay::Active()) {
-    if (!user || !nhl::pad_tuning::IgnoreExtraPads()) return original(ctx, base);
-    ctx.r3.u64 = 0x48F;
-    return;
+    if (user && nhl::pad_tuning::IgnoreExtraPads()) {
+      ctx.r3.u64 = 0x48F;
+      return;
+    }
+    const auto ptr = ctx.r5.u32;
+    original(ctx, base);
+    if (!ctx.r3.u32 || !ptr || !nhl::menu_kbm::StandsIn(user) || ((flags & 255) && !(flags & 1))) return;
+    ctx.r5.u64 = ptr;
   }
   ctx.r3.u64 = 0x48F;
   if (user > 1 || ((flags & 255) && !(flags & 1)) || !ctx.r5.u32) return;
@@ -103,7 +118,7 @@ REX_HOOK_RAW(__imp__XamInputGetCapabilities) {
 
 REX_HOOK_RAW(__imp__XamInputGetKeystrokeEx) {
   static auto original = KernelImport("__imp__XamInputGetKeystrokeEx");
-  if (!nhl::netplay::Active() && !nhl::social::Capturing()) return original(ctx, base);
+  if (!nhl::netplay::Active() && !nhl::social::Capturing() && !nhl::menu_kbm::editing_keys) return original(ctx, base);
   ctx.r3.u64 = 0x10D2;  // ERROR_EMPTY
 }
 namespace {

@@ -390,8 +390,9 @@ impl GmConnected {
         fix_released_free_agents(db, league)?;
         fix_draftable(db, league)?;
         fix_junior_teams(db, league)?;
-        super::repair::league(db, league)?;
         let mut info = Inner::parse(&info_s)?;
+        let expanded = eq_i(info.g("teams"), 32);
+        super::repair::league(db, league, expanded)?;
         let mut settings = Inner::parse(&settings_s)?;
         if let Some(day) = today(db, league, &info)?.int_like() {
             super::repair::injuries(db, league, day)?;
@@ -707,7 +708,7 @@ impl GmConnected {
             info!("gmc: league {league} deleted: {me} was its last member");
             return empty();
         }
-        collection_route(db, league, rest, q, b, me, commish)
+        collection_route(db, league, rest, q, b, me, commish, expanded)
     }
 
     /// `fix_ahl_rights`: lost NHL rights restored where it is provably safe, once
@@ -2262,7 +2263,11 @@ fn player_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J) -> A 
         return ok(Out::one("players", J::arr(rules::contract_remaining(&players, &J::Int(pint(&m[1])?))?)));
     }
     if let Some(m) = re!(r"^player/rookies/(\d+)/promoterookies$").captures(rest) {
-        run_draft(db, league, &J::Int(pint(&m[1])? + 1 - 1900))?;
+        // On a live advance this precedes the final priority period. The game posts
+        // its own selections on the following tick. Keep the standalone draft route.
+        if !db.advancing(league)? {
+            run_draft(db, league, &J::Int(pint(&m[1])? + 1 - 1900))?;
+        }
         return empty();
     }
     if let Some(m) = re!(r"^player/draftable/(\d+)$").captures(rest) {
@@ -2324,6 +2329,37 @@ fn standings_order(db: &mut Inner, league: i64, picks: Vec<Arc<J>>) -> R<Vec<Arc
     }
     db.put(league, "draftPick", out.clone())?;
     Ok(shared(out))
+}
+
+/// Only retire the board on a committed advance that assigned picks. The order
+/// and the owners can change independently in the preceding preparation period.
+pub(super) fn finish_draft(db: &mut Inner, league: i64) -> R<()> {
+    if let Some(doc) = db.one_text(
+        "SELECT p.doc FROM gmc_tick_docs t JOIN gmc_docs p USING (league, coll, key)
+         WHERE t.league = ? AND t.coll = 'draftPick' AND p.doc != t.doc
+         AND json_extract(t.doc, '$.year') = json_extract(p.doc, '$.year')
+         AND json_extract(t.doc, '$.playerIndex') = -1
+         AND json_extract(p.doc, '$.playerIndex') >= 0 LIMIT 1",
+        [league],
+    )? {
+        clear_draft_class(db, league, Inner::parse(&doc)?.at("year")?)?;
+    }
+    Ok(())
+}
+
+fn clear_draft_class(db: &mut Inner, league: i64, year: &J) -> R<()> {
+    let next_year = addi(year, 1)?;
+    let mut aged_out = Vec::new();
+    for p in db.docs(league, "players")? {
+        let b = bio(&p)?;
+        if rules::not_draftable(b, &next_year)? {
+            aged_out.push(p.with("bio", b.with("isDraftable", J::Int(0))));
+        }
+    }
+    db.put(league, "players", aged_out)?;
+    db.exec("DELETE FROM gmc_docs WHERE league = ? AND coll = 'draftList'", [league])?;
+    db.forget(league, "draftList");
+    Ok(())
 }
 
 /// `run_draft`: the Entry Draft of `year` (years since 1900), made once
@@ -2426,14 +2462,6 @@ fn run_draft(db: &mut Inner, league: i64, year: &J) -> R<()> {
     let n = made.len();
     db.put(league, "draftPick", made)?;
     let drafted = rules::hks(changed.iter().map(|p| p.g("bio").g("playerId")))?;
-    let next_year = addi(year, 1)?;
-    let mut aged_out = Vec::new();
-    for p in players.values() {
-        let b = bio(p)?;
-        if !drafted.contains(&hk(b.at("playerId")?)?) && rules::not_draftable(b, &next_year)? {
-            aged_out.push(p.with("bio", b.with("isDraftable", J::Int(0))));
-        }
-    }
     let mut rookies = Vec::new();
     for r in db.docs(league, "rookies")? {
         if drafted.contains(&hk(r.g("playerId"))?) {
@@ -2445,12 +2473,9 @@ fn run_draft(db: &mut Inner, league: i64, year: &J) -> R<()> {
             rookies.push(with(&r, "draftTeam", team)?);
         }
     }
-    let mut all = changed;
-    all.extend(aged_out);
-    db.put(league, "players", all)?;
+    db.put(league, "players", changed)?;
     db.put(league, "rookies", rookies)?;
-    db.exec("DELETE FROM gmc_docs WHERE league = ? AND coll = 'draftList'", [league])?;
-    db.forget(league, "draftList");
+    clear_draft_class(db, league, year)?;
     info!("gmc: league {league} Entry Draft {}: {n} picks made", json::repr(&addi(year, 1900)?));
     Ok(())
 }
@@ -2458,8 +2483,15 @@ fn run_draft(db: &mut Inner, league: i64, year: &J) -> R<()> {
 fn default_draft_list(db: &mut Inner, league: i64, team: i64) -> R<Vec<J>> {
     let Some(year) = coming_draft(db, league)? else { return Ok(Vec::new()) };
     let players = db.docs(league, "players")?;
-    rules::draft_class(&players, &year)?
-        .iter()
+    // Project the missing board from the rookie evaluations, retaining overall
+    // order for ties without changing the separate scouting class.
+    let values: HashMap<_, _> = db.docs(league, "rookies")?.iter().filter_map(|r| {
+        Some((r.g("playerId").int_like()?, r.g("adjTradEval").int_like()?))
+    }).collect();
+    let mut board = rules::draft_class(&players, &year)?;
+    board.sort_by_key(|p| std::cmp::Reverse(p.g("bio").g("playerId").int_like()
+        .and_then(|id| values.get(&id).copied()).unwrap_or(0)));
+    board.iter()
         .enumerate()
         .map(|(n, p)| Ok(jobj! {"consoleKey" => bio(p)?.at("playerId")?.clone(), "rank" => n + 1, "teamId" => team}))
         .collect()
@@ -2509,7 +2541,7 @@ fn newest_that_fit(root: &str, records: &[Arc<J>]) -> usize {
 
 // --- every other collection --------------------------------------------------------------------------
 
-fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, me: i64, commish: bool) -> A {
+fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, me: i64, commish: bool, expanded: bool) -> A {
     let mut parts: Vec<&str> = rest.split('/').collect();
     if parts.len() == 4 && parts[0] == "team" && parts[2].to_lowercase() == "draftpick" {
         parts = parts[2..].to_vec();
@@ -2591,6 +2623,9 @@ fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, m
                 records = shared(default_draft_list(db, league, qint_str(t)?)?);
             }
         }
+        if root == "draftList" {
+            records.sort_by_key(|d| d.g("rank").int_like().unwrap_or(0));
+        }
         if root == "playerworth" && records.is_empty() {
             records = shared(rules::PLAYER_WORTH.iter().enumerate().map(|(k, v)| jobj! {"consoleKey" => k, "keyValue" => *v}).collect());
         }
@@ -2662,15 +2697,18 @@ fn collection_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J, m
             for d in db.docs(league, root)? {
                 stored.insert(vec![hk(d.g("year"))?, hk(d.g("round"))?, hk(d.g("origTeamId"))?], d);
             }
-            let mut out = Vec::new();
-            for x in items {
+            for x in &mut items {
                 let k = vec![hk(x.g("year"))?, hk(x.g("round"))?, hk(x.g("origTeamId"))?];
-                out.push(match stored.get(&k) {
-                    Some(s) => x.with("consoleKey", s.at("consoleKey")?.clone()),
-                    None => x,
-                });
+                let old = stored.get(&k).map(Arc::as_ref);
+                if let Some(s) = old {
+                    x.set("consoleKey", s.at("consoleKey")?.clone());
+                }
+                if expanded {
+                    if let Some(owner) = super::repair::pick_owner(x, old) {
+                        x.set("owner", J::Int(owner));
+                    }
+                }
             }
-            items = out;
         }
         if rest == "scoutstaff/update/target" {
             items = items

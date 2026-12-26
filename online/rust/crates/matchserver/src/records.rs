@@ -319,6 +319,49 @@ impl Records {
         Ok(out)
     }
 
+    /// The ranked games of this "week" (from Monday) or "month", UTC: leaderboard's rows with the
+    /// period's games, and `change`, the rating gained in them, most first. No placement games asked.
+    pub fn ranked_period(&self, period: &str, limit: i128) -> Result<Vec<Map<String, Value>>> {
+        let from = if period == "week" { "'now', 'start of day', 'weekday 0', '-6 days'" } else { "'now', 'start of month'" };
+        let side = |id: &str, mine: &str, theirs: &str, change: &str| {
+            format!("SELECT {id} AS uid, {mine} AS gf, {theirs} AS ga, {change} AS change FROM matches WHERE status = 'confirmed' \
+                     AND mode IN ({}) AND resolved_at >= CAST(strftime('%s', {from}) AS INTEGER)", ranked_marks())
+        };
+        let sql = format!(
+            "SELECT u.username, s.rating, COUNT(*), SUM(t.gf > t.ga), SUM(t.gf < t.ga), SUM(t.gf = t.ga), SUM(t.gf), SUM(t.ga), \
+             COALESCE(u.discord_avatar, ''), COALESCE(SUM(t.change), 0) AS gained, s.ranked_games \
+             FROM ({} UNION ALL {}) t JOIN users u ON u.id = t.uid JOIN stats s ON s.user_id = t.uid \
+             GROUP BY t.uid ORDER BY gained DESC, SUM(t.gf > t.ga) DESC, COUNT(*), u.username COLLATE NOCASE LIMIT ?",
+            side("host_id", "host_score", "guest_score", "host_elo_change"),
+            side("guest_id", "guest_score", "host_score", "guest_elo_change")
+        );
+        let keys = ["username", "rating", "games", "wins", "losses", "draws", "goals_for", "goals_against", "avatar", "change", "ranked_games"];
+        let limit = limit.clamp(1, 200) as i64;
+        let mut args: Vec<&dyn ToSql> = Vec::new();
+        for _ in 0..2 {
+            args.extend(RANKED_MODES.iter().map(|m| m as &dyn ToSql));
+        }
+        args.push(&limit);
+        let g = self.accounts.db.lock();
+        let mut out = rows(&g, &sql, &args, &keys)?;
+        for m in &mut out {
+            let rating = m["rating"].as_f64().unwrap_or(0.0);
+            let ranked = m.remove("ranked_games").and_then(|v| v.as_i64()).unwrap_or(0);
+            m.insert("rating".into(), json!(py::round(rating)));
+            m.insert("rank".into(), json!(rank_for(rating, ranked)));
+            let change = m["change"].as_f64().unwrap_or(0.0);
+            m.insert("change".into(), json!(py::round(change)));
+        }
+        Ok(out)
+    }
+
+    /// The first three of the ranked board of `period` ("" all-time); a period's need a rating gained.
+    pub fn ranked_leaders(&self, period: &str) -> Result<Vec<String>> {
+        let rows = if period.is_empty() { self.leaderboard(RANKED_MODES[0], 3)? } else { self.ranked_period(period, 3)? };
+        Ok(rows.iter().take_while(|r| r.get("change").is_none_or(|c| c.as_i64().unwrap_or(0) > 0))
+            .filter_map(|r| r["username"].as_str().map(String::from)).collect())
+    }
+
     /// Every account with its rating and record, best rating first.
     pub fn players(&self) -> Result<Vec<Map<String, Value>>> {
         let g = self.accounts.db.lock();

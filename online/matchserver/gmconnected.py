@@ -1300,8 +1300,9 @@ class GmConnected:
         self.fix_released_free_agents(db, league)
         self.fix_draftable(db, league)
         self.fix_junior_teams(db, league)
-        gmc_repair.league(self, db, league)
         info, settings = json.loads(row[0]), json.loads(row[1])
+        expanded = info.get("teams") == 32
+        gmc_repair.league(self, db, league, expanded)
         day = self.today(db, league, info)
         if isinstance(day, int):
             gmc_repair.fix_injuries(self, db, league, day)
@@ -1458,7 +1459,7 @@ class GmConnected:
             self.store.drop_league(db, league)
             log.info("gmc: league %d deleted: %d was its last member", league, me)
             return 200, {}
-        return self.collection_route(db, league, rest, q, b, me, role == "commish")
+        return self.collection_route(db, league, rest, q, b, me, role == "commish", expanded)
 
     def roster_update(self, db, league, b):
         """The GM's (or the advance's) rosters: {"teamIds": [...], "rosters": [...]} or one roster."""
@@ -2268,8 +2269,11 @@ class GmConnected:
         if m:
             return 200, {"players": contract_remaining(self.docs(db, league, "players"), int(m.group(1)))}
         m = re.fullmatch(r"player/rookies/(\d+)/promoterookies", rest)
-        if m:  # the season's end (its first year): the Entry Draft of the year after is made now
-            self.run_draft(db, league, int(m.group(1)) + 1 - 1900)
+        if m:
+            # During an advance this is *before* the last Set Draft Priority period.
+            # The commissioner's game posts the picks itself on the following tick.
+            if not self.store.advancing(db, league):
+                self.run_draft(db, league, int(m.group(1)) + 1 - 1900)
             return 200, {}
         m = re.fullmatch(r"player/draftable/(\d+)", rest)
         if m:  # the Entry Draft's class (the year as the game keeps it, years since 1900): player ids
@@ -2280,6 +2284,23 @@ class GmConnected:
                                      if x["bio"].get("injuryDaysLeft", 0) > 0 or x["bio"].get("imsInjuryStatus", 0)]}
         log.info("gmc: unhandled %s %s", rest, q)
         return 200, {}
+
+    def finish_draft(self, db, league):
+        """Expire the board only when the game actually assigned picks in this advance."""
+        row = db.execute("""SELECT p.doc FROM gmc_tick_docs t JOIN gmc_docs p USING (league, coll, key)
+                            WHERE t.league = ? AND t.coll = 'draftPick' AND p.doc != t.doc
+                            AND json_extract(t.doc, '$.year') = json_extract(p.doc, '$.year')
+                            AND json_extract(t.doc, '$.playerIndex') = -1
+                            AND json_extract(p.doc, '$.playerIndex') >= 0 LIMIT 1""", (league,)).fetchone()
+        if row:
+            self.clear_draft_class(db, league, json.loads(row[0])["year"])
+
+    def clear_draft_class(self, db, league, year):
+        aged_out = [dict(p, bio=dict(p["bio"], isDraftable=0)) for p in self.docs(db, league, "players")
+                    if not_draftable(p["bio"], year + 1)]
+        self.put(db, league, "players", aged_out)
+        db.execute("DELETE FROM gmc_docs WHERE league = ? AND coll = 'draftList'", (league,))
+        self.store.cache.pop((league, "draftList"), None)
 
     def run_draft(self, db, league, year):
         """The Entry Draft of `year` (years since 1900), made by the service as EA's was: each pick in order
@@ -2337,14 +2358,11 @@ class GmConnected:
                 changed.append(dict(rec, bio=bio))
         self.put(db, league, "draftPick", made)
         drafted = {p["bio"]["playerId"] for p in changed}
-        aged_out = [dict(p, bio=dict(p["bio"], isDraftable=0)) for p in players.values()
-                    if p["bio"]["playerId"] not in drafted and not_draftable(p["bio"], year + 1)]
-        self.put(db, league, "players", changed + aged_out)
+        self.put(db, league, "players", changed)
         rookies = [dict(r, draftTeam=next(p["bio"]["draftTeam"] for p in changed if p["bio"]["playerId"] == r["playerId"]))
                    for r in self.docs(db, league, "rookies") if r.get("playerId") in drafted]
         self.put(db, league, "rookies", rookies)
-        db.execute("DELETE FROM gmc_docs WHERE league = ? AND coll = 'draftList'", (league,))
-        self.store.cache.pop((league, "draftList"), None)
+        self.clear_draft_class(db, league, year)
         log.info("gmc: league %d Entry Draft %d: %d picks made", league, 1900 + year, len(made))
         return made
 
@@ -2375,16 +2393,19 @@ class GmConnected:
     def default_draft_list(self, db, league, team):
         """A team's draft priorities when it has none (the game makes every team's once a season, at the
         draft lists' period; a league whose lists were lost before teamId was part of a list's identity
-        kept the last team's only): the coming draft's class (its earliest year with picks to make), best
-        first (draft_class)."""
+        kept the last team's only). Use rookie evaluations for projection, then overall for ties.
+        Keep the separate scouting class in its original order."""
         year = self.coming_draft(db, league)
         if year is None:
             return []
+        board = draft_class(self.docs(db, league, "players"), year)
+        values = {r.get("playerId"): r.get("adjTradEval", 0) for r in self.docs(db, league, "rookies")}
+        board.sort(key=lambda p: values.get(p["bio"]["playerId"], 0), reverse=True)
         return [{"consoleKey": p["bio"]["playerId"], "rank": n + 1, "teamId": team}
-                for n, p in enumerate(draft_class(self.docs(db, league, "players"), year))]
+                for n, p in enumerate(board)]
 
     # --- every other collection ------------------------------------------------------------------
-    def collection_route(self, db, league, rest, q, b, me=None, commish=False):
+    def collection_route(self, db, league, rest, q, b, me=None, commish=False, expanded=False):
         parts = rest.split("/")
         # team/<n>/draftpick/<verb> (the draft's order, its picks): the draft picks themselves
         if len(parts) == 4 and parts[0] == "team" and parts[2].lower() == "draftpick":
@@ -2437,6 +2458,8 @@ class GmConnected:
                 records = gmc_mailbox.own_mail(self, db, league, records, me, commish)
             if root == "draftList" and not records and team is None and q.get("teamId", "").lstrip("-").isdigit():
                 records = self.default_draft_list(db, league, int(q["teamId"]))
+            if root == "draftList":
+                records.sort(key=lambda d: d.get("rank", 0))
             if root == "playerworth" and not records:  # before the league's first draft
                 records = [{"consoleKey": k, "keyValue": v} for k, v in enumerate(PLAYER_WORTH)]
             if root == "draftPick":
@@ -2461,9 +2484,12 @@ class GmConnected:
             items = [dict(x, competitionId=league) if "competitionId" in x else x for x in items if isinstance(x, dict)]
             if root == "draftPick":  # the game keys picks its own way: a pick is its year, round and team
                 stored = {(d.get("year"), d.get("round"), d.get("origTeamId")): d for d in self.docs(db, league, root)}
-                items = [dict(x, consoleKey=stored[k]["consoleKey"]) if (k := (x.get("year"), x.get("round"),
-                                                                                x.get("origTeamId"))) in stored else x
-                         for x in items]
+                for x in items:
+                    old = stored.get((x.get("year"), x.get("round"), x.get("origTeamId")))
+                    if old:
+                        x["consoleKey"] = old["consoleKey"]
+                    if expanded and (owner := gmc_repair.pick_owner(x, old)) is not None:
+                        x["owner"] = owner
             if rest == "scoutstaff/update/target":
                 # its assignment fields are placeholders (league 0, defence, no end): it undid a saved assignment
                 items = [{k: v for k, v in x.items() if k == "teamId" or k.startswith("scoutTarget")} for x in items]

@@ -47,6 +47,18 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #define NHL_CPU_PAUSE() _mm_pause()
+#elif defined(_M_ARM64) || defined(__aarch64__)
+#include <intrin.h>
+// The ARM64 pause hint (yield) in the spin loops. NHL_CPU_PAUSE_HINT=0 turns it
+// back into the old no-op, so one build can A/B the hint against itself.
+bool CpuPauseHintOn() {
+  static const bool on = [] {
+    const char* e = std::getenv("NHL_CPU_PAUSE_HINT");
+    return !(e && *e == '0');
+  }();
+  return on;
+}
+#define NHL_CPU_PAUSE() do { if (CpuPauseHintOn()) __yield(); } while (0)
 #else
 #define NHL_CPU_PAUSE() ((void)0)
 #endif
@@ -144,6 +156,9 @@ void LimitFrame(uint32_t asked) {
 namespace nhl::frame_pacing {
 
 void Configure(int32_t fps_cap) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+  REXLOG_INFO("[frame-pacing] arm64 cpu pause hint: {}", CpuPauseHintOn() ? "on (yield)" : "off");
+#endif
   if (const char* e = std::getenv("NHL_FPS_CAP"); e && *e) {
     fps_cap = int32_t(std::strtol(e, nullptr, 10));
   }
@@ -245,8 +260,47 @@ bool PollSleep() {
 }
 }  // namespace
 
+namespace {
+
+// Guest GPU read-pointer poll statistics for the slow-frame probe: entered
+// count, time inside, and the longest single entry, since the last reset.
+std::atomic<uint64_t> g_guest_wait_calls{0};
+std::atomic<uint64_t> g_guest_wait_us{0};
+std::atomic<uint64_t> g_guest_wait_max_us{0};
+
+struct GuestWaitTick {
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  ~GuestWaitTick() {
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    g_guest_wait_calls.fetch_add(1, std::memory_order_relaxed);
+    g_guest_wait_us.fetch_add(uint64_t(us), std::memory_order_relaxed);
+    uint64_t prev = g_guest_wait_max_us.load(std::memory_order_relaxed);
+    while (uint64_t(us) > prev &&
+           !g_guest_wait_max_us.compare_exchange_weak(prev, uint64_t(us),
+                                                      std::memory_order_relaxed)) {
+    }
+  }
+};
+
+}  // namespace
+
+namespace nhl::frame_pacing {
+
+GuestWaitStats TakeGuestWaitStats() {
+  GuestWaitStats s;
+  s.calls = g_guest_wait_calls.exchange(0, std::memory_order_relaxed);
+  s.total_ms = double(g_guest_wait_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
+  s.max_ms = double(g_guest_wait_max_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
+  return s;
+}
+
+}  // namespace nhl::frame_pacing
+
 REX_HOOK_RAW(sub_827E2BC8) {
   __imp__sub_827E2BC8(ctx, base);
+  GuestWaitTick tick;  // two clock reads per poll: measured as noise-free in the poll loop
   thread_local bool waiting = false;
   thread_local std::chrono::steady_clock::time_point wait_start;
   if (ctx.r3.u32 == 0) {

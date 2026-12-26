@@ -10,6 +10,10 @@
 // A slow PC waits longer for its jobs; nothing is abandoned and nothing crashes.
 
 #include <atomic>
+#ifdef __APPLE__
+#include <chrono>
+#include <rex/kernel/object/kernel_thread.h>
+#endif
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -20,9 +24,22 @@
 REX_EXTERN(__imp__sub_82E56CB8);
 
 extern "C" REX_FUNC(sub_82E56CB8) {
+#ifdef __APPLE__
+  // WaitOn polls this callback on every iteration after the deadline.
+  // Keep checking completion without spinning or flooding the session log.
+  using Clock = std::chrono::steady_clock;
+  static thread_local Clock::time_point next_report{};
+  const auto now = Clock::now();
+  if (now >= next_report) {
+    REXLOG_WARN("[jobs] a job wait passed the scheduler's time limit, still waiting");
+    next_report = now + std::chrono::seconds(5);
+  }
+  rex::kernel::KernelThread::SleepFor(std::chrono::milliseconds(1));
+#else
   static std::atomic<uint32_t> count{0};
   const uint32_t n = count.fetch_add(1) + 1;
   if (n <= 5 || n % 100 == 0)
     REXLOG_WARN("[jobs] a job wait passed the scheduler's time limit ({} so far): waiting on, no report", n);
+#endif
   ctx.r3.u64 = 1;
 }

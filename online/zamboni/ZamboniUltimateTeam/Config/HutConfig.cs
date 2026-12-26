@@ -10,6 +10,9 @@ namespace ZamboniUltimateTeam.Config
         // works them out itself from its config list and sends the total as playGame CRED.
         public GameAwards Awards { get; set; } = new();
 
+        // The most coins offline games pay a club a UTC day (HutOfflineCoins); 0: no limit.
+        public int OfflineCoinsPerDay { get; set; } = 15000;
+
         // The slots of Values the client reads. The auction house's (52-59 listing prices, 63-74
         // search ranges and steps, 75-76 bids, 77-79 trade offer coins) are named by the client
         // itself: guest sub_82F8C9D8 copies them into its data under keys such as
@@ -24,7 +27,8 @@ namespace ZamboniUltimateTeam.Config
         // slots (guest sub_82FEB640: the rate at an odd index, the most counts paid at the next
         // one; the Fan Appreciation base at 138, sub_82FE9808) and ClientValueSlots from Values (a
         // slot past its end stays 0). Every other slot stays 0.
-        public List<long> ClientConfig()
+        // offlineLeft: what offline games can still pay the club today (HutOfflineCoins), null without a limit.
+        public List<long> ClientConfig(long? offlineLeft)
         {
             var list = new long[144];
             foreach (var slot in ClientValueSlots)
@@ -32,6 +36,9 @@ namespace ZamboniUltimateTeam.Config
             // Slot 1: the online percent, which the client scales an online game's award rates by
             // (online/client/hut/hut_coins.cpp; an older client does not read it).
             list[1] = OnlinePercent();
+            // Slot 2: one more than it, so that 0 says nothing: the client then tells the player his game
+            // was over the limit.
+            list[2] = offlineLeft + 1 ?? 0;
             void Pair(int index, Award award)
             {
                 list[index] = award.Rate;

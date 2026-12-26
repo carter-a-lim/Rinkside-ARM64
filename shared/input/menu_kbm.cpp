@@ -1,7 +1,5 @@
-// Keyboard and mouse in the game's menus. The overlay feeds the held keys and mouse buttons once
-// a frame (Feed); the guest's pad read (shared/input/input_block.cpp) adds them to controller 1 (Apply)
-// while the game is in its menus (frame_pacing::InGameplay() is false: a match presents every
-// vblank, the menus every other one). A match is left to the controller.
+// The overlay publishes one keyboard sample per frame. The guest and lockstep's local
+// input sampler merge it into controller 1. Menu and match samples are kept distinct.
 //
 // Mouse wheel notches become d-pad up/down presses, one press (kPressMs down, kGapMs up) a notch,
 // queued so a fast spin isn't lost.
@@ -31,7 +29,6 @@ namespace {
 constexpr uint32_t kErrorSuccess = 0;
 constexpr int kPressMs = 70, kGapMs = 50, kMaxQueued = 8;
 
-std::atomic<int> g_triggers{0};
 std::atomic<uint16_t> g_reserved{0};
 std::atomic<bool> g_tiles{false};
 // The LOBBY tile the overlay draws beside a mode strip (shared/renderer/core/nhl_frontend.inc): the
@@ -52,8 +49,10 @@ long long NowMs() {
 }
 std::atomic<int> g_menu_direction{0}, g_menu_steps{0};
 std::atomic<int> g_enabled{-1};         // -1: not read from the settings yet
-std::atomic<uint16_t> g_buttons{0};     // what the keys, mouse and wheel hold now
-std::atomic<uint32_t> g_changes{0};     // times g_buttons changed (the packet number moves with it)
+// A single load keeps both sticks, actions and the menu/match flag on the same frame.
+static_assert(std::atomic<Keys>::is_always_lock_free);
+std::atomic<Keys> g_keys{};
+std::atomic<uint32_t> g_changes{0};  // advance the packet on presses, movement and release
 
 // Wheel pulses, UI thread only.
 int g_queued = 0;      // notches waiting: + up, - down
@@ -62,6 +61,10 @@ bool g_pulse_down = false;
 std::chrono::steady_clock::time_point g_pulse_at{};
 float g_wheel_rest = 0.0f;  // fractional notches (touchpads)
 }  // namespace
+
+#ifndef __APPLE__
+bool MatchKeysActive() { return nhl::frame_pacing::InGameplay() && !ControllerSettings(); }
+#endif
 
 bool Enabled() {
   int v = g_enabled.load(std::memory_order_relaxed);
@@ -77,7 +80,7 @@ void SetEnabled(bool on) {
   nhl::SaveSetting("menu_kbm", on ? "1" : "0");
 }
 
-void Feed(uint16_t buttons, float wheel, int triggers) {
+static uint16_t WheelButtons(float wheel) {
   using clock = std::chrono::steady_clock;
   const auto now = clock::now();
   g_wheel_rest += wheel;
@@ -98,15 +101,28 @@ void Feed(uint16_t buttons, float wheel, int triggers) {
     g_pulse_dir = 0;
   }
   g_pulsing.store(g_pulse_dir != 0, std::memory_order_relaxed);
-  if (g_pulse_dir != 0 && g_pulse_down)
-    buttons |= g_pulse_dir > 0 ? rex::input::X_INPUT_GAMEPAD_DPAD_UP : rex::input::X_INPUT_GAMEPAD_DPAD_DOWN;
-  if (!Enabled()) buttons = triggers = 0;
-  if (g_triggers.exchange(triggers) != triggers) g_changes.fetch_add(1);
-  if (g_buttons.exchange(buttons, std::memory_order_relaxed) != buttons) {
-    g_changes.fetch_add(1, std::memory_order_relaxed);
-    static const bool log = [] { const char* v = std::getenv("NHL_MENU_KBM_LOG"); return v && *v == '1'; }();
-    if (log) REXLOG_INFO("[menu-kbm] keys/mouse now {:04X} (wheel {:.2f})", buttons, wheel);
+  if (!g_pulse_down) return 0;
+  return g_pulse_dir > 0 ? rex::input::X_INPUT_GAMEPAD_DPAD_UP : rex::input::X_INPUT_GAMEPAD_DPAD_DOWN;
+}
+
+void Feed(Keys keys, float wheel, bool blocked) {
+  blocked = blocked || !Enabled();
+  if (blocked) keys = Keys{.gameplay = keys.gameplay};
+  if (keys.gameplay || blocked) {
+    // Nothing queued by a menu should fire on the ice or when the menu returns.
+    g_queued = g_pulse_dir = 0;
+    g_pulse_down = false;
+    g_wheel_rest = 0;
+    g_pulsing.store(false, std::memory_order_relaxed);
+    g_step_request.store(0, std::memory_order_relaxed);
+  } else {
+    keys.buttons |= WheelButtons(wheel);
   }
+  if (g_keys.load(std::memory_order_relaxed) == keys) return;
+  g_keys.store(keys, std::memory_order_relaxed);
+  g_changes.fetch_add(1, std::memory_order_release);
+  static const bool log = [] { const char* v = std::getenv("NHL_MENU_KBM_LOG"); return v && *v == '1'; }();
+  if (log) REXLOG_INFO("[menu-kbm] keys/mouse now {:04X} (wheel {:.2f})", keys.buttons, wheel);
 }
 
 int TakeMenuSteps() { return g_menu_steps.exchange(0); }
@@ -157,13 +173,6 @@ void SetTileNavigation(bool active) {
 
 void Apply(uint32_t user, uint32_t* result, rex::input::X_INPUT_STATE* state) {
   if (user != 0 || !state || !result) return;
-  // NHL_MENU_KBM_LOG=1 (tools/e2e/menu_kbm_test.ps1): each new set of buttons the game is handed.
-  static const bool log = [] { const char* v = std::getenv("NHL_MENU_KBM_LOG"); return v && *v == '1'; }();
-  static std::atomic<uint16_t> logged{0};
-  uint16_t buttons = g_buttons.load(std::memory_order_relaxed);
-  if (nhl::frame_pacing::InGameplay()) buttons = 0;
-  if (log && logged.exchange(buttons, std::memory_order_relaxed) != buttons && buttons)
-    REXLOG_INFO("[menu-kbm] controller 1 gets buttons={:04X} from the keyboard/mouse", buttons);
   // No controller: the keyboard is controller 1, connected from the start (the game only listens
   // to pads it was told are there; see StandsIn and the capabilities hook in online/client/netplay/netplay_hooks.cpp).
   if (*result != kErrorSuccess) {
@@ -171,12 +180,35 @@ void Apply(uint32_t user, uint32_t* result, rex::input::X_INPUT_STATE* state) {
     std::memset(state, 0, sizeof(*state));
     *result = kErrorSuccess;
   }
-  if (const int triggers = g_triggers.load(); triggers && !nhl::frame_pacing::InGameplay()) {
-    if (triggers & 1) state->gamepad.left_trigger = 255;
-    if (triggers & 2) state->gamepad.right_trigger = 255;
+  state->packet_number = uint32_t(state->packet_number) + g_changes.load(std::memory_order_acquire);
+  const Keys keys = g_keys.load(std::memory_order_relaxed);
+  // The guest can switch presentation interval before the overlay's next frame.
+  if (keys.gameplay != MatchKeysActive()) return;
+  auto& pad = state->gamepad;
+  if (keys.triggers & 1) pad.left_trigger = 255;
+  if (keys.triggers & 2) pad.right_trigger = 255;
+  if (keys.buttons) pad.buttons = uint16_t(uint16_t(pad.buttons) | keys.buttons);
+  auto stick = [](int x, int y, auto& axis_x, auto& axis_y) {
+    if (!x && !y) return;
+    const int magnitude = x && y ? 23170 : 32767;  // same radius on diagonals
+    axis_x = int16_t(x * magnitude);
+    axis_y = int16_t(y * magnitude);
+  };
+  stick(keys.lx, keys.ly, pad.thumb_lx, pad.thumb_ly);
+  stick(keys.rx, keys.ry, pad.thumb_rx, pad.thumb_ry);
+
+  // NHL_MENU_KBM_LOG=1 (tools/e2e/menu_kbm_test.ps1).
+  static const bool log = [] { const char* v = std::getenv("NHL_MENU_KBM_LOG"); return v && *v == '1'; }();
+  static std::atomic<Keys> logged{};
+  if (log && logged.exchange(keys, std::memory_order_relaxed) != keys) {
+    if (keys.gameplay) {
+      REXLOG_INFO("[menu-kbm] player 1 in play buttons={:04X} lt={} rt={} ls=({},{}) rs=({},{})",
+                  uint16_t(pad.buttons), uint8_t(pad.left_trigger), uint8_t(pad.right_trigger),
+                  int16_t(pad.thumb_lx), int16_t(pad.thumb_ly), int16_t(pad.thumb_rx), int16_t(pad.thumb_ry));
+    } else if (keys.buttons) {
+      REXLOG_INFO("[menu-kbm] controller 1 gets buttons={:04X} from the keyboard/mouse", keys.buttons);
+    }
   }
-  if (buttons) state->gamepad.buttons = uint16_t(uint16_t(state->gamepad.buttons) | buttons);
-  state->packet_number = uint32_t(state->packet_number) + g_changes.load(std::memory_order_relaxed);
 }
 
 // --- PRESS START takes any button ---
@@ -231,6 +263,7 @@ std::string Jersey(int team) {
 }
 
 namespace {
+std::atomic<bool> g_controller_settings{false};
 std::atomic<bool> g_hub_ready{false};
 std::atomic<int64_t> g_hub_ready_ms{0};
 std::atomic<bool> g_hub_left{false};
@@ -238,7 +271,22 @@ std::atomic<bool> g_hub_left{false};
 bool LoadingHubReady() { return g_hub_ready.load(std::memory_order_relaxed); }
 bool LoadingHubLeft() { return g_hub_left.load(std::memory_order_relaxed); }
 
-void OnJerseyTrace(std::string_view text) {
+bool ControllerSettings() { return g_controller_settings.load(std::memory_order_relaxed); }
+
+void OnMenuTrace(std::string_view text) {
+  // Customize uses ControllerSettingsScreen. Pause uses the older ControllerSettings
+  // movie, which registers the same list but has no trace in its own exit callback.
+  if (text == "ControllerSettingsScreen::_AnimateInComplete" ||
+      (text.starts_with("[ScreenTransitionManager] addItem()") &&
+       text.find(".mcControllerSettings,") != text.npos)) {
+    g_controller_settings = true;
+  } else if (text == "ControllerSettingsScreen::_OnExitScreen" ||
+             text.starts_with("[ScreenTransitionManager] animateGoBackScreen()") ||
+             text.find("changeMainScreen() [sScreenId, objContextData]") != text.npos ||
+             text.find("Notification.eSubState.INGAME") != text.npos) {
+    g_controller_settings = false;
+  }
+
   if (text.find("loadingScreenHub::showToggles") != text.npos && !g_hub_ready.exchange(true)) {
     g_hub_ready_ms = NowMs();
     REXLOG_INFO("[menu-kbm] loading hub waits for START: pressing it for controller 1");
@@ -263,6 +311,8 @@ void OnJerseyTrace(std::string_view text) {
   g_jerseys[team] = "artassets/jerseys/jersey_" + std::string(part) + ".big";
 }
 
+// The replacement front end and its clock overrides are Vulkan only.
+#ifndef __APPLE__
 void OnAssetOpen(const char* path, size_t size) {
   const std::string_view p(path, size);
   constexpr std::string_view prefix = "fe\\ion\\artassets\\jerseys\\jersey_";
@@ -488,4 +538,5 @@ void TitleAnyButton(uint32_t user, uint32_t result, rex::input::X_INPUT_STATE* s
   }
 }
 
+#endif
 }  // namespace nhl::menu_kbm

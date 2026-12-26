@@ -1,0 +1,160 @@
+diff --git a/include/rex/ppc/fpu.h b/include/rex/ppc/fpu.h
+index a7872e8..12fda29 100644
+--- a/include/rex/ppc/fpu.h
++++ b/include/rex/ppc/fpu.h
+@@ -16,6 +16,9 @@
+ #include <cmath>
+ #include <simde/x86/sse4.1.h>
+ #include <simde/x86/fma.h>
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE)
++#include <arm_neon.h>
++#endif
+ #if defined(__AVX2__)
+ #include <simde/x86/avx2.h>
+ #endif
+@@ -1291,11 +1294,17 @@ inline simde__m128 MultiplyAddWide(simde__m128 a, simde__m128 b, simde__m128 c,
+   return simde_mm_castsi128_ps(result);
+ }
+ 
+-#if defined(__FMA__)
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE) || defined(__FMA__)
+ /**
+  * Computes the fused multiply add of 4 lanes, or its negated subtract form, with the host fused
+- * instruction. A NaN result lane and a result of exactly the smallest normal take MultiplyAddFull,
+- * since the host detects a tiny result after rounding and the guest before it.
++ * instruction. The operands are flushed first, so the host denormals are zero mode does not
++ * matter, and a tiny result is flushed afterwards, so the host flush to zero mode does not matter
++ * either. A NaN result lane, which covers a NaN operand and an invalid product or sum, and a result
++ * of exactly the smallest normal go to MultiplyAddFull. The host detects a tiny result after
++ * rounding and the guest before it, so only that magnitude can differ between the two.
++ *
++ * On ARM64 the fused instruction is NEON vfmaq_f32/vfmsq_f32; the x86 __FMA__ path uses
++ * simde_mm_fmadd_ps/simde_mm_fmsub_ps.
+  *
+  * @tparam Negate True for -(a * b - c).
+  */
+@@ -1304,8 +1313,17 @@ inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c)
+   const auto flushed_a = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(a)));
+   const auto flushed_b = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(b)));
+   const auto flushed_c = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(c)));
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE)
++  // vfmaq_f32(c, a, b) = a * b + c. The negated subtract form computes a * b - c as
++  // vfmaq_f32(-c, a, b) and flips the sign afterwards, so the zero signs match the x86 path.
++  const auto raw = Negate ? vfmaq_f32(vnegq_f32(flushed_c), flushed_a, flushed_b)
++                          : vfmaq_f32(flushed_c, flushed_a, flushed_b);
++  constexpr bool kNegateAfter = Negate;
++#else
+   const auto raw = Negate ? simde_mm_fmsub_ps(flushed_a, flushed_b, flushed_c)
+                           : simde_mm_fmadd_ps(flushed_a, flushed_b, flushed_c);
++  constexpr bool kNegateAfter = Negate;
++#endif
+   const auto bits = simde_mm_castps_si128(raw);
+   const auto magnitude = simde_mm_andnot_si128(Set(kSign32), bits);
+   const auto unordered = simde_mm_castps_si128(simde_mm_cmpunord_ps(raw, raw));
+@@ -1315,7 +1333,7 @@ inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c)
+   }
+   const auto tiny = simde_mm_cmpgt_epi32(Set(0x00800000u), magnitude);
+   auto result = Select(tiny, simde_mm_and_si128(bits, Set(kSign32)), bits);
+-  if constexpr (Negate) {
++  if constexpr (kNegateAfter) {
+     result = simde_mm_xor_si128(result, Set(kSign32));
+   }
+   return simde_mm_castsi128_ps(result);
+@@ -1330,7 +1348,7 @@ inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c)
+  */
+ template <bool Negate>
+ inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) {
+-#if defined(__FMA__)
++#if defined(SIMDE_ARM_NEON_A32V7_NATIVE) || defined(__FMA__)
+   if (flush) [[likely]] {
+     return MultiplyAddFused<Negate>(a, b, c);
+   }
+diff --git a/src/codegen/builder.h b/src/codegen/builder.h
+index d1f3e9c..4d0bbdd 100644
+--- a/src/codegen/builder.h
++++ b/src/codegen/builder.h
+@@ -544,6 +544,8 @@ bool Build<PPC_INST_LWSYNC>(BuilderContext& ctx);
+ template <>
+ bool Build<PPC_INST_EIEIO>(BuilderContext& ctx);
+ template <>
++bool Build<PPC_INST_ISYNC>(BuilderContext& ctx);
++template <>
+ bool Build<PPC_INST_DB16CYC>(BuilderContext& ctx);
+ template <>
+ bool Build<PPC_INST_CCTPL>(BuilderContext& ctx);
+diff --git a/src/codegen/builder/system.cpp b/src/codegen/builder/system.cpp
+index 898cc4d..94c2d54 100644
+--- a/src/codegen/builder/system.cpp
++++ b/src/codegen/builder/system.cpp
+@@ -87,6 +87,20 @@ bool Build<PPC_INST_EIEIO>(BuilderContext& ctx) {
+   return true;
+ }
+ 
++template <>
++bool Build<PPC_INST_ISYNC>(BuilderContext& ctx) {
++  // isync: waits for all previously issued instructions to complete before
++  // executing the next one, and provides acquire ordering - the acquire half of
++  // the "stwcx.; isync" pair that guards every lock acquisition on the console.
++  // Without it the code after a successful stwcx. may run before the store
++  // that released the lock is visible.
++  //
++  // x86_64: TSO already orders LoadLoad and LoadStore.
++  // ARM64:  emits dmb ishld.
++  ctx.Println("\tstd::atomic_thread_fence(std::memory_order_acquire);");
++  return true;
++}
++
+ template <>
+ bool Build<PPC_INST_DB16CYC>(BuilderContext& ctx) {
+   // Xenon 16 cycle delay hint, no effect in recompiled code
+diff --git a/src/codegen/config.h b/src/codegen/config.h
+index b388a9a..6342037 100644
+--- a/src/codegen/config.h
++++ b/src/codegen/config.h
+@@ -94,20 +94,22 @@ enum class VectorMath : u8 {
+ };
+ 
+ /**
+- * TOML table `[vector_math]`, each key `"fast"` or `"exact"`, default fast. A key covers the
+- * 128 forms of its instruction. vlogefp is always exact. The fres and frsqrte keys cover the
+- * scalar estimates.
++ * TOML table `[vector_math]`, each key `"fast"` or `"exact"`. A key covers the 128 forms of its
++ * instruction. vlogefp is always exact. The fres and frsqrte keys cover the scalar estimates.
++ *
++ * Unlike upstream, the defaults here keep the instructions that fixed the NHL Legacy glitches
++ * exact (estimates and dot products) and use the old fast emission for multiply-add.
+  */
+ struct VectorMathConfig {
+-  VectorMath vmaddfp = VectorMath::kFast; /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
+-  VectorMath vnmsubfp = VectorMath::kFast;
+-  VectorMath vmsum3fp128 = VectorMath::kFast;
+-  VectorMath vmsum4fp128 = VectorMath::kFast;
+-  VectorMath vrefp = VectorMath::kFast;
+-  VectorMath vrsqrtefp = VectorMath::kFast;
+-  VectorMath vexptefp = VectorMath::kFast;
+-  VectorMath fres = VectorMath::kFast;
+-  VectorMath frsqrte = VectorMath::kFast;
++  VectorMath vmaddfp = VectorMath::kFast;     /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
++  VectorMath vnmsubfp = VectorMath::kFast;    /**< vnmsubfp and vnmsubfp128. */
++  VectorMath vmsum3fp128 = VectorMath::kExact; /**< vmsum3fp128. */
++  VectorMath vmsum4fp128 = VectorMath::kExact; /**< vmsum4fp128. */
++  VectorMath vrefp = VectorMath::kExact;       /**< vrefp and vrefp128. */
++  VectorMath vrsqrtefp = VectorMath::kExact;   /**< vrsqrtefp and vrsqrtefp128. */
++  VectorMath vexptefp = VectorMath::kExact;    /**< vexptefp and vexptefp128. */
++  VectorMath fres = VectorMath::kExact;        /**< fres. */
++  VectorMath frsqrte = VectorMath::kExact;     /**< frsqrte. */
+ };
+ 
+ /** Settings that control how a binary is analyzed and emitted, loaded from TOML. */
+diff --git a/src/codegen/instruction_dispatch.cpp b/src/codegen/instruction_dispatch.cpp
+index 561e3fd..b1a44b7 100644
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -281,6 +281,7 @@ static const std::unordered_map<int, Builder>& GetDispatchTable() {
+       {PPC_INST_SYNC, Build<PPC_INST_SYNC>},
+       {PPC_INST_LWSYNC, Build<PPC_INST_LWSYNC>},
+       {PPC_INST_EIEIO, Build<PPC_INST_EIEIO>},
++      {PPC_INST_ISYNC, Build<PPC_INST_ISYNC>},
+       {PPC_INST_DB16CYC, Build<PPC_INST_DB16CYC>},
+       {PPC_INST_CCTPL, Build<PPC_INST_CCTPL>},
+       {PPC_INST_CCTPM, Build<PPC_INST_CCTPM>},

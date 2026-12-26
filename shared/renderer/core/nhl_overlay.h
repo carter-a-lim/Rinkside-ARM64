@@ -137,7 +137,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   // Prompts shown while the menu is closed; true while they hold the controller.
   bool DrawInvitePrompt(ImGuiIO& io, const PadState& pad);
   static bool InMatch();
-  void FeedMenuKeys(ImGuiIO& io, bool ours);
+  void FeedKeys(ImGuiIO& io, bool ours);
   void DrawInviteCard(ImGuiIO& io, const std::string& from, const std::string& what, bool league);
   bool DrawInvitePicker(ImGuiIO& io, const PadState& pad);
   void DrawGamePopupList(ImGuiIO& io, const std::vector<nhl::online::InviteFriend>& friends,

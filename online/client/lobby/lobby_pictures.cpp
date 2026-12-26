@@ -96,6 +96,7 @@ std::mutex g_mutex;
 std::unordered_map<uint32_t, LayoutInfo> g_layouts;                      // layout object -> its field
 std::unordered_map<std::string, std::string> g_players;                  // username -> picture url ("" none)
 std::unordered_set<std::string> g_verified;                              // usernames with the verified badge
+std::unordered_map<std::string, uint32_t> g_leaders;                     // leaders' names -> colour (LeaderColor)
 struct Cached {
   std::shared_ptr<const Picture> picture;
   Clock::time_point used;  // last asked for or drawn: the least recently used goes when full
@@ -205,15 +206,19 @@ bool Heard(const std::string& name) {
   return it != g_heard.end() && Clock::now() - it->second < kSeenFor;
 }
 
-// The player a label shows: exactly their name, or "name [...]" (team select's rating).
+// The entry of `names` a label shows: exactly the name, or "name [...]" (team select's rating).
+template <typename Map>
+typename Map::const_iterator NameIn(const Map& names, const std::string& text) {
+  auto it = names.find(text);
+  if (it == names.end())
+    if (const size_t cut = text.find(" ["); cut != std::string::npos && cut >= 3) it = names.find(text.substr(0, cut));
+  return it != names.end() && Heard(it->first) ? it : names.end();
+}
+
+// The player a label shows.
 const std::string* PlayerOf(const std::string& text) {
-  const std::string* name = nullptr;
-  if (auto it = g_players.find(text); it != g_players.end()) {
-    name = &it->first;
-  } else if (const size_t cut = text.find(" ["); cut != std::string::npos && cut >= 3) {
-    if (auto it = g_players.find(text.substr(0, cut)); it != g_players.end()) name = &it->first;
-  }
-  return name && Heard(*name) ? name : nullptr;
+  const auto it = NameIn(g_players, text);
+  return it != g_players.end() ? &it->first : nullptr;
 }
 
 // A lobby room row that shows its game, or showed it a moment ago: no picture. The game writes the row
@@ -316,9 +321,9 @@ std::vector<uint8_t> Decode(const std::vector<uint8_t>& file) {
   return rgba;
 }
 #endif
-// Who is a player, from NHL_LOBBY_PICTURES_TEST ("[*]label[=url],...", * = verified).
-std::vector<account::OnlinePicture> TestPlayers() {
-  std::vector<account::OnlinePicture> out;
+// Who is a player, from NHL_LOBBY_PICTURES_TEST ("[*][#rrggbb ]label[=url],...", * = verified).
+account::OnlinePlayers TestPlayers() {
+  account::OnlinePlayers out;
   const char* v = std::getenv("NHL_LOBBY_PICTURES_TEST");
   if (!v) return out;
   std::string list = v;
@@ -329,9 +334,15 @@ std::vector<account::OnlinePicture> TestPlayers() {
     at = comma + 1;
     const bool verified = !item.empty() && item[0] == '*';
     if (verified) item.erase(0, 1);
+    std::optional<uint32_t> leader;
+    if (item.size() > 8 && item[0] == '#' && item[7] == ' ') {
+      leader = uint32_t(std::strtoul(item.substr(1, 6).c_str(), nullptr, 16));
+      item.erase(0, 8);
+    }
     const size_t eq = item.find('=');
-    if (!item.empty())
-      out.push_back({item.substr(0, eq), eq == std::string::npos ? "" : item.substr(eq + 1), verified});
+    if (item.empty()) continue;
+    if (leader) out.leaders.emplace_back(item.substr(0, eq), *leader);
+    out.players.push_back({item.substr(0, eq), eq == std::string::npos ? "" : item.substr(eq + 1), verified});
   }
   return out;
 }
@@ -376,7 +387,7 @@ void Worker() {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 #endif
   const auto test = TestPlayers();
-  g_test = !test.empty();
+  g_test = !test.players.empty();
   auto wanted = [](const std::string& url) {
     std::lock_guard lock(g_mutex);
     return Wanted(url);
@@ -391,13 +402,13 @@ void Worker() {
   for (;;) {
     if (Clock::now() >= next_poll) {
       next_poll = Clock::now() + kPollEvery;
-      std::optional<std::vector<account::OnlinePicture>> players;
-      if (!test.empty()) players = test;
-      else if (account::Available()) players = account::FetchOnlinePictures();
-      if (players) {
+      std::optional<account::OnlinePlayers> online;
+      if (g_test) online = test;
+      else if (account::Available()) online = account::FetchOnlinePictures();
+      if (online) {
         std::unordered_map<std::string, std::string> next;
         std::unordered_set<std::string> verified;
-        for (const auto& p : *players) {
+        for (const auto& p : online->players) {
           next.emplace(p.name, p.avatar);
           if (p.verified) verified.insert(p.name);
         }
@@ -407,13 +418,16 @@ void Worker() {
           std::lock_guard net(g_net_mutex);
           g_listen.clear();
           for (const auto& [name, url] : next) g_listen.push_back(name);
+          for (const auto& [name, color] : online->leaders)
+            if (!next.count(name)) g_listen.push_back(name);
         }
         {
           // Published before the downloads, so names and initials show while they run.
           std::lock_guard lock(g_mutex);
           g_players = std::move(next);
           g_verified = std::move(verified);
-          g_have_players = !g_players.empty();
+          g_leaders = {online->leaders.begin(), online->leaders.end()};
+          g_have_players = !g_players.empty() || !g_leaders.empty();
         }
         for (const std::string& url : urls)
           if (wanted(url)) {
@@ -488,6 +502,12 @@ std::shared_ptr<const Picture> PictureForName(const std::string& name) {
     if (auto it = g_players.find(name); it != g_players.end()) url = it->second;
   }
   return PictureFor(url);
+}
+
+std::optional<uint32_t> LeaderColor(const std::string& name) {
+  std::lock_guard lock(g_mutex);
+  const auto it = g_leaders.find(name);
+  return it != g_leaders.end() ? std::optional(it->second) : std::nullopt;
 }
 
 std::vector<Card> Cards() {
@@ -779,6 +799,51 @@ void SawMenuLayout(uint32_t layout_addr, uint32_t state, uint8_t* base) {
   g_last_card_layout = layout_addr;
   g_last_card_key = key;
 }
+
+void StoreFloat(uint8_t* base, uint32_t at, float f) {
+  uint32_t bits;
+  std::memcpy(&bits, &f, 4);
+  REX_STORE_U32(at, bits);
+}
+
+// A leader's name: the layout drawn in their colour over two rings of faint copies of it (the halo;
+// as name_tag_hooks.cpp does on the ice). The draw state's colour transform is alpha, red, green
+// and blue multipliers in percent from +68, so white text takes the colour and black text (a
+// highlighted row's) stays black in its halo. The state is as it was afterwards.
+constexpr uint32_t kColorAt = 68;
+void DrawLeader(PPCContext& ctx, uint8_t* base, uint32_t rgb, float font) {
+  struct Ring {
+    float radius, alpha;  // per font size; of the text's own
+  };
+  constexpr Ring kRings[] = {{0.13f, 0.07f}, {0.06f, 0.16f}};
+  constexpr float kDiagonal = 0.7071f;
+  constexpr float kTaps[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                                 {kDiagonal, kDiagonal}, {-kDiagonal, kDiagonal}, {kDiagonal, -kDiagonal}, {-kDiagonal, -kDiagonal}};
+  const uint32_t state = ctx.r4.u32;
+  uint32_t saved[4];
+  for (int i = 0; i < 4; ++i) saved[i] = REX_LOAD_U32(state + kColorAt + 4 * i);
+  const uint32_t saved_x = REX_LOAD_U32(state + 48), saved_y = REX_LOAD_U32(state + 52);
+  const float alpha = Float(base, state + kColorAt), x = Float(base, state + 48), y = Float(base, state + 52);
+  const float sx = Float(base, state + 0), sy = Float(base, state + 20);
+  for (int i = 0; i < 3; ++i)
+    StoreFloat(base, state + kColorAt + 4 + 4 * i,
+               Float(base, state + kColorAt + 4 + 4 * i) * float((rgb >> (16 - 8 * i)) & 0xFF) / 255.0f);
+  const PPCContext call = ctx;
+  for (const Ring& ring : kRings) {
+    StoreFloat(base, state + kColorAt, alpha * ring.alpha);
+    for (const auto& tap : kTaps) {
+      StoreFloat(base, state + 48, x + tap[0] * ring.radius * font * sx);
+      StoreFloat(base, state + 52, y + tap[1] * ring.radius * font * sy);
+      PPCContext copy = call;
+      __imp__sub_825AF628(copy, base);
+    }
+  }
+  REX_STORE_U32(state + kColorAt, saved[0]);
+  REX_STORE_U32(state + 48, saved_x);
+  REX_STORE_U32(state + 52, saved_y);
+  __imp__sub_825AF628(ctx, base);
+  for (int i = 1; i < 4; ++i) REX_STORE_U32(state + kColorAt + 4 * i, saved[i]);
+}
 }  // namespace
 
 extern "C" REX_FUNC(sub_825AF628) {
@@ -790,6 +855,8 @@ extern "C" REX_FUNC(sub_825AF628) {
   }
   const uint32_t state = ctx.r4.u32;
   float shift = 0;
+  std::optional<uint32_t> leader;  // a leader's name: its colour
+  float font = 0;
   {
     std::lock_guard lock(g_mutex);
     const auto layout = g_layouts.find(ctx.r3.u32);
@@ -804,6 +871,19 @@ extern "C" REX_FUNC(sub_825AF628) {
     const bool sane = info.font > 1 && info.font < 200 && sx > 0.05f && sy > 0.05f && std::isfinite(tx) &&
                       std::isfinite(ty) && std::isfinite(alpha);
     const std::string* name = sane && !IsLobbyRow(info.text, tx, ty) ? PlayerOf(info.text) : nullptr;
+    if (sane && alpha > 0.05f) {
+      if (const auto it = NameIn(g_leaders, info.text); it != g_leaders.end()) {
+        leader = it->second;
+        font = info.font;
+        static const bool log = std::getenv("NHL_LOBBY_PICTURES_LOG") != nullptr;
+        static std::unordered_set<std::string> logged;  // under g_mutex
+        if (log && logged.insert(it->first).second) {
+          std::string state_floats;
+          for (uint32_t i = 64; i < 104; i += 4) state_floats += fmt::format(" {:.2f}", Float(base, state + i));
+          REXLOG_INFO("[lobby-pictures] leader: {} in {:06X}, state from +64:{}", it->first, it->second, state_floats);
+        }
+      }
+    }
     // Where the text itself is (the box can be much wider): its width is estimated
     // from the font, as the layout doesn't keep it.
     const int align = int(info.field_flags & 3);  // 0 left, 1 right, 2 centre
@@ -879,8 +959,12 @@ extern "C" REX_FUNC(sub_825AF628) {
       g_drawn_next = (g_drawn_next + 1) % g_drawn.size();
     }
   }
+  const auto draw = [&] {
+    if (leader) DrawLeader(ctx, base, *leader, font);
+    else __imp__sub_825AF628(ctx, base);
+  };
   if (shift == 0) {
-    __imp__sub_825AF628(ctx, base);
+    draw();
     return;
   }
   {  // A card's gamertag moved for its picture: the card's copy of it moves too.
@@ -903,6 +987,6 @@ extern "C" REX_FUNC(sub_825AF628) {
   uint32_t bits;
   std::memcpy(&bits, &moved, 4);
   REX_STORE_U32(at, bits);
-  __imp__sub_825AF628(ctx, base);
+  draw();
   REX_STORE_U32(at, original);
 }

@@ -17,8 +17,9 @@ pub use conn::{Conn, Role};
 /// 500 ms. SOMAXCONN_HINT(n), a backlog of -n, asks for n (Windows clamps it to 200..65535).
 #[cfg(windows)]
 const BACKLOG: i32 = -4096;
+/// Linux cuts it to net.core.somaxconn (setup.sh raises that from 4096).
 #[cfg(not(windows))]
-const BACKLOG: i32 = 4096;
+const BACKLOG: i32 = 16384;
 
 pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     use socket2::{Domain, Socket, Type};

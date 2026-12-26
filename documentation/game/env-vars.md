@@ -49,7 +49,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_KONAMI_LOG` | `1` logs each D-pad / B / A press the Konami code watcher takes in (`[konami] pad <n> pressed <U/D/L/R/B/A>`) | `online/client/profile/konami.cpp` |
 | `NHL_SCORER_BG_SHEET` | `1` draws every player card background at once (scorer card + lobby card) and logs their vertex counts | `online/client/ui/nhl_scorer_banner.cpp` |
 | `NHL_CARD_BACKGROUNDS` | `0` turns the player card backgrounds on the online player cards off | `online/client/lobby/lobby_pictures.cpp` |
-| `NHL_LOBBY_PICTURES_TEST` | `[*]<label>[=<picture url>][,...]`: offline test, treat these menu labels as players (`*` = verified) | `online/client/lobby/lobby_pictures.cpp` |
+| `NHL_LOBBY_PICTURES_TEST` | `[*][#rrggbb ]<label>[=<picture url>][,...]`: offline test, treat these menu labels as players (`*` = verified, `#rrggbb` = a leaderboard leader's name in that colour) | `online/client/lobby/lobby_pictures.cpp` |
 | `NHL_NAME_TAG_TEST` | `<rrggbb>[,<rrggbb>]`: style every indicator label with this colour and optional glow (offline rendering check) | `online/client/profile/name_tags.cpp` |
 | `NHL_NAME_TAG_GLOW` | `0` turns the name-tag halo off | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_NAME_TAG_HOLD_MS` | Milliseconds name tags stay before fading (default 3000; 0 = the game's own fade) | `online/client/profile/name_tag_hooks.cpp` |
@@ -93,13 +93,16 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_FRAME_LIMITER` | `0` caps by the vblank again (a frame that misses its vblank waits a whole extra one; Console = the game's own 60 Hz pacing) instead of the frame limiter (default on) | `shared/performance/frame_pacing.cpp` |
 | `NHL_MENU_UNCAPPED` | `1`: uncapped menus run at full uncapped rate (old behaviour) instead of waiting 7 of the 1000 Hz vblanks per frame (~143 fps) | `shared/performance/frame_pacing.cpp` |
 | `NHL_GPU_POLL_SLEEP` | `0` keeps the pause-only spin in the D3D GPU wait poll (`sub_827E2BC8`); default spins 50 us then sleeps 100 us between polls | `shared/performance/frame_pacing.cpp` |
-| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default and minimum 1) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
+| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default 2, minimum 1; the live `ahead=N` token in `NHL_VK_DIAG_FILE` overrides it) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
+| `NHL_SINGLE_PASS` | Single-pass scene rendering: the game draws the 720p scene twice as 640-wide 2xMSAA halves; default on skips pass B and widens pass A to the full 1280x720 1x surface. `0`/`false`/`no`/`off` disables; the live `sp=0/1` token in `NHL_VK_DIAG_FILE` overrides it | `shared/renderer/core/nhl_vk_backend.cpp`, `nhl_vk_backend.h` |
+| `NHL_VK_PASS_TRACE` | `1`: log `[nhl-sp-trace]` (first distinct half-surface register configs) and the 1 Hz `[nhl-sp]` counters | `shared/renderer/core/nhl_vk_backend.cpp` |
+| `NHL_PERF_TRACE` | `1`: once a second `[nhl-wait]` (game `WaitForPresenter`), `[vk-paint]` (SDK presenter paint) and `[vk-cp]` (SDK command-processor fence waits). Off by default | `shared/renderer/core/nhl_vk_backend.cpp`, `tools/sdk/rexglue-arm64.patch` |
 | `NHL_FRAME_CSV` | `<file>`: one line per frame (`frame,t_ms,frame_ms,draws`), buffered, written once a second | `vk_backend.cpp` |
 | `NHL_PIN_PCORES` | `0`/`off`/`false`/`no` disables pinning the process to P-cores on Intel hybrid CPUs (default on) | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_TIMER_RESOLUTION` | `0` skips the Windows timer-resolution request | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_FAST_BOOT` | Native default accelerates unattended startup at 4x. Set 1 to disable or >1 for continuous speed until the main menu background opens | `shared/app/fast_boot.cpp` |
 | `NHL_NO_TASKBAR_FLASH` | Any non-empty value other than `0` disables online match/loading taskbar flashes | `online/client/match/attention.cpp` |
-| `NHL_FREELIST_LOCK` | `global` restores the old global-lock path for the allocator atomics (default lock-free hooks) | `shared/runtime/freelist_lock.cpp` |
+| `NHL_FREELIST_LOCK` | `global` restores the original allocator atomics. Windows uses the global lock. Mac keeps list operations locked by head. | `shared/runtime/freelist_lock.cpp` |
 | `NHL_INPUT_POLL_MS` | Milliseconds a pad poll answer is reused (default 4; 0 = every call) | `shared/input/input_block.cpp` |
 | `NHL_PAD_TUNING_LOG` | `1`: log each changed pad 0 sample, raw -> tuned by the advanced controller settings | `shared/input/pad_tuning.cpp` |
 | `NHL_INPUT_FOCUS` | `1`: only the copy whose window is in front reads the real controller (two local copies) | `shared/input/input_block.cpp`, `shared/diagnostics/dev_pad.cpp` |
@@ -112,9 +115,22 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_DISCORD_APP_ID` | Discord application id for Rich Presence (else asked from the match server, `/api/discord/app`) | `online/client/social/discord_presence.cpp` |
 | `NHL_DISCORD_LOG` | `1`: log each Rich Presence activity and Discord's replies (`[discord]`) | `online/client/social/discord_presence.cpp` |
 | `NHL_DEV_OVERLAYS` | `1` keeps the SDK developer overlays (F3 debug, F4 settings, backtick console) and shows the overlay's Developer page | `app.h`, `shared/renderer/core/nhl_overlay.cpp` |
-| `NHL_CPU_SAMPLE` / `NHL_CPU_SAMPLE_SECONDS` / `NHL_CPU_SAMPLE_STACKS` | Built-in CPU sampler (delay s / window s, default 20 / stack thread names, default `GPU Commands`) | `shared/diagnostics/cpu_sampler.cpp` |
+| `NHL_CPU_SAMPLE` / `NHL_CPU_SAMPLE_SECONDS` / `NHL_CPU_SAMPLE_STACKS` / `NHL_CPU_SAMPLE_TRIGGER` | Built-in CPU sampler (delay s / window s, default 20 / stack thread names, default `GPU Commands` / start when the reported fps stays below `<fps>` for two consecutive seconds in gameplay instead of the delay, and stop early once fps recovers above 1.5x the trigger) | `shared/diagnostics/cpu_sampler.cpp` |
 | `NHL_PGO_DUMP_AFTER` | PGO builds only (`NHL_PGO_INSTRUMENT`): seconds, then write the profile and hard exit | `app.h` |
 | `NHL_PGO_DUMP_FILE` | PGO builds only: write the profile and hard exit once this file exists (`tools/e2e/pgo_capture.ps1`) | `app.h` |
+
+### SDK thread affinity (no variable needed)
+
+`REX_IGNORE_THREAD_AFFINITIES` is the SDK's env mapping of the
+`ignore_thread_affinities` cvar (`third_party/rexglue-sdk/src/system/xthread.cpp`).
+Upstream defaults it to `true`, so `XThread::SetActiveCpu` skips
+`set_affinity_mask(1 << cpu_index)` and every guest thread is free to land on
+one host CPU - on the ARM64 port that was a periodic match stall (all 11,994
+in-gap ETW samples on one CPU, 1.00 core of 12). `tools/sdk/rexglue-arm64.patch`
+flips the default to `false`, so guest threads are pinned one per host CPU
+(CPUs 0-5) with nothing to set. The launcher does not set the variable; a
+player who wants the upstream behaviour can still pass
+`REX_IGNORE_THREAD_AFFINITIES=true`.
 
 ## Vulkan backend
 
@@ -146,7 +162,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_SS_ALLOW_UNSAFE` | Any: lift the 2x supersampling cap to 4 (developers only; >4 GB buffer fault) | `app.h` |
 | `NHL_VK_SHADOW_FILTER` | `1`/`t`/`T` on: bilinear shadow filtering (overrides saved setting) | `app.h` |
 | `NHL_VK_SHADOW_BLUR` | Extra depth blur passes 0-4 (overrides saved setting) | `app.h` |
-| `NHL_VK_DIAG_FILE` | `<path>`: re-read draw experiments about once a second; tokens `addr=<hex> dims=<w>x<h> blend alphatest dxt3 noatoc log` | `vk_backend.cpp` |
+| `NHL_VK_DIAG_FILE` | `<path>`: re-read draw experiments about once a second; tokens `addr=<hex> dims=<w>x<h> blend alphatest dxt3 noatoc log perf=<bits> crowd=<0..2> sp=0/1 ahead=N` (`sp` overrides `NHL_SINGLE_PASS`, `ahead` overrides `NHL_PRESENT_AHEAD`) | `vk_backend.cpp` |
 | `NHL_VK_DRAWLOG` | Any: per-frame counts of draws enabling alpha-test and diagnostic inventory (enables `diag_active_`) | `vk_backend.cpp` |
 | `NHL_VK_SKIP_DXT3` | Any: skip DXT3 draws (experiment) | `vk_backend.cpp` |
 | `NHL_VK_SKIP_ALPHATEST` | Any: skip alpha-test draws (experiment) | `vk_backend.cpp` |
@@ -270,7 +286,7 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | `NHL_TEST_QM_BAD_SLOT` | Rig only: the n-th received input message (type 3/4) also comes through with slot -1 and must be dropped (guard off: the real one gets slot -1, the reports' crash) | `online/client/diagnostics/probe.cpp` |
 | `NHL_TEST_FANTASY_CANARY` | Rig only: `1` fills the fantasy draft object's old table room (+324..+14848) when it is made and logs whether anything wrote it when it is destroyed (`tools/e2e/fantasy_draft_check.ps1`), and logs each team block's skater / goalie counts at the league set-up | `offline/franchise/fantasy_draft_check.cpp` |
 | `NHL_GMC_EMPTY_PAGE_ORG` | `0` turns off the organisation put into a GM Connected players page before it is read (an empty page marked a garbage organisation loaded) | `online/client/gm-connected/gmc_trace.cpp` |
-| `NHL_MENU_KBM_LOG` | `1` logs each change of the keys/mouse read for the menus and each new set of buttons controller 1 gets from them (`tools/e2e/menu_kbm_test.ps1`) | `shared/input/menu_kbm.cpp` |
+| `NHL_MENU_KBM_LOG` | `1` logs keyboard and menu mouse changes, including player one’s buttons, sticks and triggers when gameplay keys change (`tools/e2e/menu_kbm_test.ps1`) | `shared/input/menu_kbm.cpp` |
 | `NHL_TEAM_SOURCE_GUARD` | `0` turns off the team-for-side native's and setter's null team-source guards (sub_82AB7010, sub_82AB7250) | `online/client/gm-connected/team_source_guards.cpp` |
 | `NHL_TEST_NULL_TEAM_SOURCE` | Rig only: the n-th sub_82AB7010 call sees no team source | `online/client/gm-connected/team_source_guards.cpp` |
 | `NHL_TEST_NULL_TEAM_SETTER` | Rig only: the n-th sub_82AB7250 (team-for-side setter) call sees no team source | `online/client/gm-connected/team_source_guards.cpp` |

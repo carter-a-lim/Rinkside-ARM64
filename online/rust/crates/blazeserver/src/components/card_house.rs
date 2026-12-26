@@ -41,7 +41,11 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
         104 => c.gamer_info().await,
         // The client's config list: its Game Awards (hut-config.yml Awards), auction and
         // Consumables pile slots (hut-config.yml Values, hut::config::CLIENT_VALUE_SLOTS).
-        106 => Ok(GetConfigResponse { config_list: Some(hut::config::client_config(&hut.files.values, &hut.files.awards)) }.to_struct()),
+        // And what offline games can still pay the club today (hut/offline.rs).
+        106 => {
+            let left = hut.offline_left(c.user).await.map_err(|e| fail(106, e))?;
+            Ok(GetConfigResponse { config_list: Some(hut::config::client_config(&hut.files.values, &hut.files.awards, left)) }.to_struct())
+        }
         108 => c.reset_user().await,
         301 => c.deck_info(DeckInfoRequest::from_struct(req)?).await,
         304 => c.move_card(MoveCardRequest::from_struct(req)?).await,
@@ -56,9 +60,9 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
         312 => Ok(GetPersistenceInfoResponse { est: 0, vlue: 10 }.to_struct()),
         401 => c.create_pack(CreatePackRequest::from_struct(req)?).await,
         402 => {
-            // Any club's cards (to show them), in one query.
+            // Any club's cards (to show them, with the asker's own coach), in one query.
             let q = ViewCardsRequest::from_struct(req)?;
-            let cards = hut.cards(q.card_id_list.as_deref().unwrap_or_default(), None, None).await.map_err(|e| fail(402, e))?;
+            let cards = hut.any_cards(q.card_id_list.as_deref().unwrap_or_default(), c.user).await.map_err(|e| fail(402, e))?;
             let ids: Vec<i32> = cards.iter().map(|c| c.card_db_id as i32).collect();
             let history = if q.auction_history { hut.auction_history(&ids).await.map_err(|e| fail(402, e))? } else { vec![] };
             Ok(ViewCardsResponse { card_data_list: Some(cards), auction_history: Some(history) }.to_struct())
@@ -85,7 +89,7 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
             Ok(ISOfferTradeResponse { offer_id: id }.to_struct())
         }
         705 => {
-            let offers = hut.search_offers(&ISGetOffersRequest::from_struct(req)?).await.map_err(|e| fail(705, e))?;
+            let offers = hut.search_offers(&ISGetOffersRequest::from_struct(req)?, c.user).await.map_err(|e| fail(705, e))?;
             Ok(ISGetOffersResponse { total_count: offers.len() as i32, offer_list: Some(offers) }.to_struct())
         }
         706 => c.admin_offer(ISAdminOfferRequest::from_struct(req)?).await,
@@ -689,9 +693,15 @@ impl Ctx<'_> {
                 // "Tournament Bonus" line).
                 let max = trn.as_ref().map_or(max, |r| max * super::card_house_trnmnt::ROUND_BONUS[r.stage.min(3)] as i64 / 100);
                 let credits = (q.credits as i64).clamp(0, max) as i32;
-                log_info!("CardHouseComponent", "HUT: {} game awards {} coins, {credits} paid{}", self.user, q.credits,
-                    if online { " (online)" } else { "" });
-                h.deposit(self.user, credits).await?;
+                // An offline game counts against the day's limit (hut/offline.rs); an online one never.
+                let paid = if online {
+                    h.deposit(self.user, credits).await?;
+                    credits
+                } else {
+                    h.deposit_offline(self.user, credits).await?
+                };
+                log_info!("CardHouseComponent", "HUT: {} game awards {} coins, {paid} paid{}", self.user, q.credits,
+                    if online { " (online)" } else if paid < credits { " (the day's offline limit)" } else { "" });
             }
             let tournament = h.files.tournaments.iter().find(|t| t.info.tournament_id == trn_tid);
             // The cup: the client's WON_CUP, or the final of the club's run won. It pays the

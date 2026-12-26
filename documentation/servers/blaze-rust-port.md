@@ -194,7 +194,8 @@ self-described, as BlazeSDK does. Real case: `ReplicatedGameData.HNET` (`List<Ne
   framed JSON lines; [blaze.md](blaze.md) "Game server control"). The Rust node (`crates/node`) already implements both
   ends' wire formats (`zprotocol.rs`, `auth.rs`) with golden vectors shared with Blaze.
 - **PostgreSQL** (`DatabaseConnectionString`; unreachable or empty = database off, and then reports, user settings,
-  clubs, known users and HUT are skipped and game ids count from 1):
+  clubs, known users and HUT are skipped and game ids count from 1). Every connection runs `SET jit = off` (`Db::connect`): the
+  long EASHL statements took 3.5 s in production with PostgreSQL's JIT compiler and 0.4 s without:
   - Blaze (`Database.cs`, `Clubs.cs`, `KnownUsers.cs`, `EashlStats.cs`, `UltimateTeamHost.cs`): sequence
     `zamboni_game_id_seq`; `games`, `reports_vs`, `reports_so`, `reports_otp`, `reports_hut` (columns created on
     demand from report fields), legacy `games_l`, `reports_l`, `so_reports_l`, `otp_reports_l`, `hut_reports_l`;
@@ -554,8 +555,8 @@ committed).
 - **`crates/blazeserver/src/db/`** on tokio-postgres (why, and the query style: the crate README): the connection
   from `DatabaseConnectionString` in Npgsql's format (Host/Server, Port, Username/User Id, Password, Database,
   Timeout); off when empty or unreachable, a slot waits up to 60 s and exits, as C#. The C# DDL statement for
-  statement, in C#'s order (`Database.cs`, `Clubs.cs`, `KnownUsers.cs`), all `IF NOT EXISTS`. Eight connections,
-  taken in turn. Game ids from the shared sequence when the database is on (`games::new_game_id`: createGame,
+  statement, in C#'s order (`Database.cs`, `Clubs.cs`, `KnownUsers.cs`), all `IF NOT EXISTS`. Connections
+  open and close with the load (`Db::client`, blaze.md). Game ids from the shared sequence when the database is on (`games::new_game_id`: createGame,
   resetDedicatedServer, matchmaking), else counted per process as before.
 - **User settings** (`userSettingsSave`, `userSettingsLoad`, `userSettingsLoadAll`; FirstTimeFlag not stored, the
   pro level 17 only when nothing is stored).
@@ -639,7 +640,7 @@ refused; C#: +256 MiB, and the deep ping killed it in 3 of 4 runs, once it survi
 | Report member order within one row: schema (tag) order | reflection (declaration) order | only matters for two keys of one column in one report; none of the report types has one |
 | A legacy value like `Infinity` or `1,5` is TEXT | `double.TryParse` (invariant) accepts `Infinity` | rare, and only the type of a new column |
 | `RedirectorOnly` opens no database | opens it | the redirector uses none |
-| Sixteen database connections taken in turn, pipelined, and 24 for transactions (eight and 32 before 2026-11-29); every statement prepared once per connection | Npgsql's pool (up to 100), a connection per call; every statement parsed and planned on each call | see the crate README, the bench below and rust-port-benchmarks.md (HUT) |
+| Up to 16 shared database connections, pipelined, and 24 for transactions, opened as needed and closed after 60 s idle (16 taken in turn and never closed before 2026-12-26); every statement prepared once per connection | Npgsql's pool (up to 100), a connection per call; every statement parsed and planned on each call | see the crate README, the bench below and rust-port-benchmarks.md (HUT) |
 
 ### Bench, database on (2026-11-28)
 
@@ -769,8 +770,9 @@ made at once (429 ms at 50, 8.3 s at 200); Rust's stays near the relay's own sta
 
 | Rust | C# | Why |
 |---|---|---|
-| Dedicated games of the in-process provider run as `rinkside-relay` children (`RelayCommand`, default beside the binary) | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
+| Dedicated games of the in-process provider run in `rinkside-relay` children (`RelayCommand`, default beside the binary): on Linux many in one `--host` process (`RelayHosts`), else one each | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
 | An abnormal relay end in the in-process provider is a server failure (match void) | cannot happen apart from the server | follows from the line above |
+| The provider in this process is called directly | over its ZProtocol port | thousands of games at once overflowed that listener's queue |
 | ZProtocol calls time out after 10 s | no limit | a hung provider held a game's creation forever |
 | A provider host that is not an IPv4 address: the game is peer hosted | GetIPAddressAsUInt throws, ERR_SYSTEM | an error is worse than C#'s own fallback |
 | The provider's port alerts are logged only | also posted as `port_alert` telemetry | rinkside-node's log line carries it; not wired to the telemetry queue |
@@ -1147,7 +1149,8 @@ This replaces section 11's "Left" items for stats, leaderboards and the EASHL re
   keeps the last list; an online player's own id, else FNV-1a of the lower-cased name; status from presence, then the
   match server, then Offline); the club boards from the club records; the club screens' player boards with each
   player's EASHL career; HUT's Online Seasons board (`hut::seasons::standings`, now with names, the all-time record and
-  C#'s order, also used by the division sizes).
+  C#'s order, also used by the division sizes). The weekly and monthly boards, the Save % minimum and `GET /<id>/boards` are
+  this port's only (blaze.md, "By period").
 - No new TDF types: every type these need was in `schema.json` already. `blaze-proto-check`: 676/676 golden, 8/8
   frames, 676/676 typed, 338/338 defaults, 0 panics in 101,165 malformed decodes; the fixtures are unchanged.
 
@@ -1216,7 +1219,8 @@ pass's guards (9985d532 last), ported to the Rust server. This replaces section 
   and of those its STARTING named, its start seen or not.
 - **The head coach** (`hut/coach.rs`, C# HutCoach): the active squad's manager card's `fcc_headcoachcards.amount`
   (ten 3-bit boosts), read again at getDeckInfo, squadSave and squadLoadActive (`Hut::coaches`), added to every
-  player card as it is read (its owner's coach), never stored.
+  player card as it is read, never stored: its owner's coach, or in the auction house, offers and viewCards the coach
+  of the club that looks (`Hut::card_for`), so a card is the same before and after a trade.
 - **No contracts**: player cards hold 99 games (new cards, changePlayers); at start every player card is set to 99 and
   contract cards (201, 86) and their listings are deleted; no pack rolls a "Contract" item, even one a server's own packs.yml still
   lists (`NO_CARD_TYPES`). A team's other jersey card (6500000 range) sends its number from its DBID (`other_jersey`). changePlayers takes STAT only for players (a consumable's STAT is its face amount).

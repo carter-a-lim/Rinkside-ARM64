@@ -1,4 +1,4 @@
-//! Process and machine measurements (Windows): the server's CPU time, working set and private
+//! Process and machine measurements (Windows and Linux): the server's CPU time, working set and private
 //! bytes every 100 ms, the machine's CPU use by other processes over the same samples, and the
 //! machine description a baseline records (no host or user names, no paths).
 
@@ -62,6 +62,46 @@ mod win {
     }
 }
 
+/// The same from /proc; a "handle" is a process id, private bytes are RssAnon.
+#[cfg(target_os = "linux")]
+mod os {
+    use std::fs::read_to_string;
+
+    /// Clock ticks (USER_HZ, 100 a second everywhere) in 100 ns units.
+    const TICK: u64 = 100_000;
+
+    fn stat_cpu(path: &str) -> u64 {
+        let s = read_to_string(path).unwrap_or_default();
+        // The name, field 2, may hold spaces: fields 14 and 15 counted from its closing bracket.
+        let f: Vec<&str> = s.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        (n(11) + n(12)) * TICK
+    }
+
+    pub fn cpu(pid: usize) -> u64 {
+        stat_cpu(&format!("/proc/{pid}/stat"))
+    }
+
+    pub fn own_cpu() -> u64 {
+        stat_cpu("/proc/self/stat")
+    }
+
+    pub fn memory(pid: usize) -> (u64, u64) {
+        let s = read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let kb = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
+        (kb("VmRSS:") << 10, kb("RssAnon:") << 10)
+    }
+
+    pub fn system() -> (u64, u64) {
+        let s = read_to_string("/proc/stat").unwrap_or_default();
+        let v: Vec<u64> = s.lines().next().unwrap_or("").split_whitespace().skip(1).take(8).filter_map(|x| x.parse().ok()).collect();
+        let total: u64 = v.iter().sum();
+        (total - v.get(3).unwrap_or(&0) - v.get(4).unwrap_or(&0), total)
+    }
+}
+#[cfg(windows)]
+use win as os;
+
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<Sample>>>,
@@ -69,22 +109,24 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Samples the process behind `handle` (a raw process handle that outlives the sampler).
-    #[cfg(windows)]
+    /// Samples the process behind `handle` (a raw process handle that outlives the sampler; on Linux its id).
     pub fn start(handle: usize, period: Duration) -> Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let samples = Arc::new(Mutex::new(Vec::new()));
         let (st, sm) = (stop.clone(), samples.clone());
         let thread = std::thread::spawn(move || {
+            #[cfg(windows)]
             let h = handle as windows_sys::Win32::Foundation::HANDLE;
+            #[cfg(not(windows))]
+            let h = handle;
             let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
             let t0 = Instant::now();
-            let (mut last_t, mut last_cpu, mut last_own, mut last_sys) = (t0, win::cpu(h), win::own_cpu(), win::system());
+            let (mut last_t, mut last_cpu, mut last_own, mut last_sys) = (t0, os::cpu(h), os::own_cpu(), os::system());
             while !st.load(Ordering::Relaxed) {
                 std::thread::sleep(period);
                 let now = Instant::now();
-                let (cpu, own, sys) = (win::cpu(h), win::own_cpu(), win::system());
-                let (ws, private) = win::memory(h);
+                let (cpu, own, sys) = (os::cpu(h), os::own_cpu(), os::system());
+                let (ws, private) = os::memory(h);
                 let wall = (now - last_t).as_nanos() as f64 / 100.0 * cpus;
                 let pct = |d: u64| if wall > 0.0 { 100.0 * d as f64 / wall } else { 0.0 };
                 let busy = if sys.1 > last_sys.1 { 100.0 * (sys.0 - last_sys.0) as f64 / (sys.1 - last_sys.1) as f64 } else { 0.0 };
@@ -205,6 +247,21 @@ fn ram_gb() -> f64 {
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     unsafe { GlobalMemoryStatusEx(&mut m) };
     round1(m.ullTotalPhys as f64 / (1u64 << 30) as f64)
+}
+
+#[cfg(target_os = "linux")]
+pub fn machine(repo: &Path, _blaze_dir: &Path) -> Json {
+    let first = |file: &str, key: &str| std::fs::read_to_string(file).unwrap_or_default().lines().find(|l| l.starts_with(key))
+        .and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    let t = Duration::from_secs(20);
+    json!({
+        "cpu": first("/proc/cpuinfo", "model name"),
+        "logical_cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        "ram": first("/proc/meminfo", "MemTotal"),
+        "os": std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim(),
+        "rustc": run("rustc", &["--version"], None, t),
+        "git_commit": run("git", &["rev-parse", "HEAD"], Some(repo), t),
+    })
 }
 
 /// What a baseline was measured on. No host name, user name or home path.

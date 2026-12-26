@@ -162,7 +162,27 @@ HeapBlock HeapOverflowForget(uint32_t address) {
   return HeapBlock::kFreed;
 }
 
-extern "C" REX_FUNC(sub_82713A70) { t_no_room = true; }
+std::string GuestString(uint8_t* base, uint32_t addr, size_t max_len) {
+  std::string s;
+  if (addr < 0x40000000u) return s;
+  for (size_t i = 0; i < max_len; ++i) {
+    const uint8_t c = REX_LOAD_U8(addr + uint32_t(i));
+    if (!c) break;
+    s.push_back(char(c));
+  }
+  return s;
+}
+
+extern "C" REX_FUNC(sub_82713A70) {
+  const uint32_t s = ctx.r3.u32;
+  if (s >= 0x40000000u && !(s & 3)) {
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 64)
+      REXLOG_WARN("[oom] allocation failed: {} bytes '{}' category '{}' (lr {:08X})", REX_LOAD_U32(s + 8),
+                  GuestString(base, REX_LOAD_U32(s + 4), 96), GuestString(base, REX_LOAD_U32(s), 32), uint32_t(ctx.lr));
+  }
+  t_no_room = true;
+}
 
 extern "C" REX_FUNC(sub_827136F8) {
   const uint32_t category = ctx.r3.u32, size = ctx.r4.u32, align = ctx.r7.u32;

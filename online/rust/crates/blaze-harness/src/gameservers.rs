@@ -43,7 +43,9 @@ pub fn sign(core: SocketAddr, name: &str, xuid: u64) -> Result<Client, String> {
 /// `count` ports from `start` free for both UDP and TCP on every address (a relay binds both).
 pub fn free_ports(count: u16, salt: u32) -> Result<u16, String> {
     for x in 0..400u32 {
-        let start = 41000 + ((std::process::id() + salt + x * 37) % 9000) as u16;
+        // Thousands do not fit there between the ports Linux gives connections: below those.
+        let (from, span) = if count > 1000 { (18000, 4000) } else { (41000, 9000) };
+        let start = from + ((std::process::id() + salt + x * 37) % span) as u16;
         let free = (start..start + count).all(|p| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, p)).is_ok()
             && TcpListener::bind((Ipv4Addr::UNSPECIFIED, p)).is_ok());
         if free {

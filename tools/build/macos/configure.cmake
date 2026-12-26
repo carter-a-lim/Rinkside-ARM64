@@ -44,6 +44,7 @@ add_custom_command(OUTPUT "${replay_source}"
 set(CMAKE_OBJCXX_STANDARD 23)
 set_source_files_properties(shared/app/macos/social.mm shared/app/macos/chat_account.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
+    shared/input/menu_kbm.cpp
     shared/app/macos/frame_pacing.cpp
     shared/app/macos/social.mm
     shared/app/macos/chat_account.mm
@@ -53,7 +54,9 @@ add_executable(nhllegacy shared/app/macos/main.cpp
 include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
 rexglue_setup_target(nhllegacy)
 target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash")
-target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-shared fmt::fmt rexxenos rexgpu-xenos-metal
+set_source_files_properties(offline/franchise/live_data.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${REXSDK_DIR}/thirdparty/tomlplusplus/vendor")
+target_link_libraries(nhllegacy PRIVATE SDL3::SDL3-shared fmt::fmt rexxenos rexgpu-xenos-metal curl
     "-framework AppKit" "-framework CoreGraphics" "-framework CoreFoundation")
 set_source_files_properties(online/client/social/friends_invites.cpp online/client/social/local_guests.cpp online/client/network/xnet.cpp online/client/network/datagrams.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${REXSDK_DIR}/src")

@@ -651,12 +651,12 @@ public static class HutManager
     public static Task<(CardData Card, DeckType DeckType)> GetCard(long cardId, long userId, DeckType? searchDeckType = null) =>
         ReadCard(cardId, userId, searchDeckType);
 
-    // A card whoever owns it: only to show it (a listing, an offer, viewCards), never to change it.
-    public static Task<(CardData Card, DeckType DeckType)> GetAnyCard(long cardId) => ReadCard(cardId, null, null);
+    // A card whoever owns it, as the viewer's club would have it: only to show it (a listing), never to change it.
+    public static Task<(CardData Card, DeckType DeckType)> GetAnyCard(long cardId, long viewer) => ReadCard(cardId, null, null, viewer);
 
     // Cards by id in one query, in the order asked (an empty CardData for one that is missing):
-    // owner null for any owner.
-    public static async Task<List<CardData>> GetCards(IReadOnlyList<long> cardIds, long? userId, DeckType? deckType = null)
+    // owner null for any owner (viewCards, offers), shown with the viewer's coach.
+    public static async Task<List<CardData>> GetCards(IReadOnlyList<long> cardIds, long? userId, DeckType? deckType = null, long? viewer = null)
     {
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
@@ -674,14 +674,14 @@ public static class HutManager
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            var card = HutHelper.ReadCardData(reader);
+            var card = HutHelper.ReadCardData(reader, viewer);
             found[card.mCardId] = card;
         }
 
         return cardIds.Select(id => found.TryGetValue(id, out var card) ? card : new CardData()).ToList();
     }
 
-    private static async Task<(CardData Card, DeckType DeckType)> ReadCard(long cardId, long? userId, DeckType? searchDeckType)
+    private static async Task<(CardData Card, DeckType DeckType)> ReadCard(long cardId, long? userId, DeckType? searchDeckType, long? viewer = null)
     {
         await using var conn = new NpgsqlConnection(UltimateDatabase.ConnectionString);
         await conn.OpenAsync();
@@ -703,7 +703,7 @@ public static class HutManager
 
         if (await reader.ReadAsync())
         {
-            var card = HutHelper.ReadCardData(reader);
+            var card = HutHelper.ReadCardData(reader, viewer);
             DeckType deckType = (DeckType)reader.GetInt32(reader.GetOrdinal("deck_type"));
 
             return (card, deckType);

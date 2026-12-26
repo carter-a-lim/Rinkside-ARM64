@@ -127,8 +127,28 @@ def renumber_roster(roster, old, new):
     return True
 
 
+def pick_owner(pick, stored=None):
+    """An unmade 32-team pick with a farm owner. The 30-team template conversion
+    shifted Seattle and Vegas like AHL keys. A stale post must not undo a later trade."""
+    owner = pick.get("owner")
+    selected = pick.get("playerIndex")
+    if not isinstance(owner, int) or owner < 32 or (isinstance(selected, int) and selected >= 0):
+        return None
+    current = stored.get("owner") if stored else None
+    if isinstance(current, int) and 0 <= current < 32:
+        return current
+    if owner in (32, 33):
+        return owner - 2
+    original = pick.get("origTeamId")
+    return original if isinstance(original, int) and 0 <= original < 32 else None
+
+
 def template(tpl):
     """The template repairs, in place: player 0's new id (None without a player 0)."""
+    if tpl.get("nhlTeams") == 32:
+        for pick in tpl.get("draftpicks", []):
+            if (owner := pick_owner(pick)) is not None:
+                pick["owner"] = owner
     players = tpl.get("players", [])
     for p in players:
         sign(p["bio"])
@@ -151,11 +171,16 @@ def template(tpl):
     return new
 
 
-def league(server, db, league_id):
+def league(server, db, league_id, expanded):
     """The repairs on a league, each once; not while an advance is unfinished (its snapshot would bring the old
     records back)."""
     if db.execute("SELECT 1 FROM gmc_tick_info WHERE league = ?", (league_id,)).fetchone():
         return
+    if expanded and not done(db, league_id, "pickowners"):
+        fixed = [dict(p, owner=owner) for p in server.docs(db, league_id, "draftPick")
+                 if (owner := pick_owner(p)) is not None]
+        server.put(db, league_id, "draftPick", fixed)
+        db.execute("INSERT OR IGNORE INTO gmc_fixes VALUES (?, 'pickowners')", (league_id,))
     fix_players(server, db, league_id)
     # before 'cap': a player sent down counts on the payroll as an AHL player
     if not done(db, league_id, "unlisted"):

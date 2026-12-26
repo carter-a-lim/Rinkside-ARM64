@@ -28,6 +28,10 @@ bool DrawPicture(ImDrawList* draw, rex::ui::ImGuiDrawer* drawer, const std::stri
 void DrawPerson(ImDrawList* draw, rex::ui::ImGuiDrawer* drawer, const std::string& name, ImVec2 center,
                 float diameter, float alpha, ImU32 disc, ImU32 ink, ImFont* font);
 
+// The halo of a leader's name (lobby_pictures.h LeaderColor), drawn before the text itself:
+// faint copies around it in `rgb`.
+void DrawNameHalo(ImDrawList* draw, ImFont* font, float size, ImVec2 at, uint32_t rgb, float alpha, const char* text);
+
 // The verified badge (a blue seal with a white check), `diameter` across.
 void DrawVerifiedBadge(ImDrawList* draw, ImVec2 center, float diameter, float alpha = 1.0f);
 

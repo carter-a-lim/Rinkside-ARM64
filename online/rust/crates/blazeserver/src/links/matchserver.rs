@@ -78,12 +78,24 @@ pub struct PlayerRecord {
     pub losses: i32,
     pub rank: String,
     pub status: Option<String>,
+    /// A period's board: the rating gained in it.
+    pub change: Option<i32>,
 }
 
 /// Every account, best rating first, as the match server lists them; Err when it is unreachable or
 /// a record lacks a field (C# fails the whole list then too).
 pub async fn players(cfg: &Config) -> Result<Vec<PlayerRecord>, String> {
-    let r = request(cfg, "GET", "/api/players", Duration::from_secs(5));
+    records(cfg, "/api/players").await
+}
+
+/// This "week"'s or "month"'s ranked players, most rating gained first; wins, losses and games are
+/// the period's.
+pub async fn ranked_period(cfg: &Config, period: &str) -> Result<Vec<PlayerRecord>, String> {
+    records(cfg, &format!("/api/leaderboard?mode=ranked_versus&limit=200&period={period}")).await
+}
+
+async fn records(cfg: &Config, path: &str) -> Result<Vec<PlayerRecord>, String> {
+    let r = request(cfg, "GET", path, Duration::from_secs(5));
     let body = tokio::task::spawn_blocking(move || r.call().map_err(|e| e.to_string())?.into_json::<Json>().map_err(|e| e.to_string()))
         .await.map_err(|e| e.to_string())??;
     let int = |p: &Json, k: &str| p[k].as_i64().filter(|v| i32::try_from(*v).is_ok()).map(|v| v as i32).ok_or(format!("{k}: not a number"));
@@ -94,6 +106,7 @@ pub async fn players(cfg: &Config) -> Result<Vec<PlayerRecord>, String> {
             rating: int(p, "rating")?, games: int(p, "games")?, wins: int(p, "wins")?, losses: int(p, "losses")?,
             rank: p["rank"].as_str().unwrap_or("Unranked").to_string(),
             status: p["status"].as_str().map(String::from),
+            change: p["change"].as_i64().and_then(|c| i32::try_from(c).ok()),
         })
     }).collect()
 }

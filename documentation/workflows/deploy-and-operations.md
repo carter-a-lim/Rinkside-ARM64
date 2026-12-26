@@ -74,7 +74,7 @@ Key and token files are chowned `nhl` and set to mode 600 by `setup.sh` (new key
 | `postgresql` | 5432 loopback | Hockey Ultimate Team (database `rinkside`, role `nhl`) |
 | `caddy` | TCP 80, 443 | HTTPS, update files, downloads; only with a domain |
 
-Cloud firewall (not managed by the repo): allow TCP 8470 (or 80/443 with a domain), 42124, 16767, 16768, UDP 47801, UDP and TCP 17600-17700. Slot b's TCP 16768 is the easy one to forget.
+Cloud firewall (not managed by the repo): allow TCP 8470 (or 80/443 with a domain), 42124, 16767, 16768, UDP 47801, UDP and TCP 17600-27699. Slot b's TCP 16768 is the easy one to forget.
 
 ### 1.3 Unit files written by setup.sh
 
@@ -115,7 +115,7 @@ Because fragments are baked into the unit, adding `observer.key`, a bot token or
 | `HostRedirectorInstance` | false | false |
 | `DrainFile` | `/opt/nhl/slots/a/drain` | `/opt/nhl/slots/b/drain` |
 | `GameServerProviders.this.ZProtocolPort` (and `game-server-provider-config.yml` `ZProtocolPort`) | 3737 | 3738 |
-| `PortRangeStart` / `PortRangeEnd` (provider config) | 17600 / 17650 | 17650 / 17700 |
+| `PortRangeStart` / `PortRangeEnd` (provider config) | 17700 / 22700 | 22700 / 27700 |
 
 Slot a's first-time `zamboni-config.yml`: `CoreServerIp: auto`, `LogLevel: Info`, `ZamboniTopology: PeerHosted`, `StartLocalGameServerProvider: true`, `MatchServerUrl: http://127.0.0.1:8470`, `MatchServerKey: <server.key>`, `NewsTitle: RinkSide`, `RequireVerifiedPlayers: true`, `NewsText`, and `DatabaseConnectionString` (Postgres, password from `db.key`). First-time `game-server-provider-config.yml`: `MatchmakingServers: [127.0.0.1]`, `PublicIp: auto`, `ZProtocolPort`, `PortRangeStart/End`. Slot b starts from a copy of slot a's yml files. Older configs are patched (`StartLocalGameServerProvider: false` -> true, `PublicIp: 127.0.0.1` -> auto). The keys are read by `online/blazeserver/Slots.cs` and the zamboni config classes (see `documentation/servers/blaze.md`). Config changes take effect only when that slot starts: edit both slots, then deploy, rather than restart the active slot.
 
@@ -128,7 +128,7 @@ Slot a's first-time `zamboni-config.yml`: `CoreServerIp: auto`, `LogLevel: Info`
 
 ### 1.6 Firewall
 
-`open_port` (iptables, saved with `netfilter-persistent` if present) opens TCP 42124, 16767, 16768, UDP 47801, UDP and TCP 17600:17700, TCP 8470 without a domain and TCP 80/443 with one. Ports 3737, 3738, 3939, 3941 and the slots' APIs 8082, 8083 are DROPped for non-loopback interfaces (reach an API from another PC through an SSH tunnel). Rules are only ever added: an ACCEPT for 8470 from an earlier run stays, but with a domain the match server then listens on loopback only.
+`open_port` (iptables, saved with `netfilter-persistent` if present) opens TCP 42124, 16767, 16768, UDP 47801, UDP and TCP 17600:27699, TCP 8470 without a domain and TCP 80/443 with one. Ports 3737, 3738, 3939, 3941 and the slots' APIs 8082, 8083 are DROPped for non-loopback interfaces (reach an API from another PC through an SSH tunnel). Rules are only ever added: an ACCEPT for 8470 from an earlier run stays, but with a domain the match server then listens on loopback only.
 
 ### 1.7 setup.sh step order and behaviour
 

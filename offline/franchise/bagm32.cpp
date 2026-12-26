@@ -16,6 +16,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "offline/franchise/live_start.h"
 #include "online/client/gm-connected/gmc32.h"
 
 namespace {
@@ -188,6 +189,7 @@ extern "C" void nhl_bagm32_prospects_due() { g_prospects_due = true; }
 extern "C" void nhl_bagm32_prospects_now(PPCContext& ctx, uint8_t* base) {
   if (!g_prospects_due) return;
   g_prospects_due = false;
+  nhl::live::NewLeague();
   EnsureProspectTeams(ctx, base, "career set-up");
 }
 

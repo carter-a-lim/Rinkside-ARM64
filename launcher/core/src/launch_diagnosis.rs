@@ -84,7 +84,7 @@ impl LaunchSpec {
         // One-shot breakpoints on each DLL's entry point: the loader runs DLL entry points one at
         // a time on its thread, so the last one reached before a 0xC0000142 exit is the DLL whose
         // DLL_PROCESS_ATTACH failed (Windows prints nothing a debugger can read about it).
-        let mut entries: BTreeMap<usize, (PathBuf, u8)> = BTreeMap::new();
+        let mut entries: BTreeMap<usize, (PathBuf, Vec<u8>)> = BTreeMap::new();
         let mut initializing: Option<PathBuf> = None;
         let start = Instant::now();
         unsafe {
@@ -147,10 +147,8 @@ impl LaunchSpec {
                             base,
                         );
                         if let Some(entry) = entry_point(process, base) {
-                            let mut orig = 0u8;
-                            if read(process, entry, std::slice::from_mut(&mut orig))
-                                && write(process, entry, &[0xCC])
-                            {
+                            let mut orig = vec![0u8; BREAKPOINT.len()];
+                            if read(process, entry, &mut orig) && write(process, entry, BREAKPOINT) {
                                 entries.insert(entry, (module.path.clone(), orig));
                             }
                         }
@@ -252,7 +250,7 @@ impl LaunchSpec {
                         ));
                         if code == STATUS_BREAKPOINT && info.dwFirstChance != 0 && entries.contains_key(&address) {
                             let (path, orig) = entries.remove(&address).unwrap();
-                            write(process, address, &[orig]);
+                            write(process, address, &orig);
                             rewind(event.dwThreadId, address);
                             lines.pop(); // not a fault: the entry-point breakpoint
                             lines.push(format!("DLL init: {}", path.display()));
@@ -419,7 +417,12 @@ unsafe fn write(process: HANDLE, at: usize, bytes: &[u8]) -> bool {
     FlushInstructionCache(process, at as _, bytes.len());
     ok && done == bytes.len()
 }
-// Puts a thread stopped by an int3 at `address` back on that instruction (now restored).
+// The one-shot breakpoint written at a DLL entry point: int3 on x86-64, BRK #0xF000 on ARM64.
+#[cfg(target_arch = "aarch64")]
+const BREAKPOINT: &[u8] = &[0x00, 0x00, 0x3E, 0xD4];
+#[cfg(not(target_arch = "aarch64"))]
+const BREAKPOINT: &[u8] = &[0xCC];
+// Puts a thread stopped by the breakpoint at `address` back on that instruction (now restored).
 unsafe fn rewind(thread_id: u32, address: usize) {
     use windows_sys::Win32::System::Threading::{OpenThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT};
     let thread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, 0, thread_id);
@@ -427,16 +430,27 @@ unsafe fn rewind(thread_id: u32, address: usize) {
         return;
     }
     let mut context: CONTEXT = std::mem::zeroed();
-    context.ContextFlags = CONTEXT_CONTROL_AMD64;
-    if GetThreadContext(thread, &mut context) != 0 {
-        context.Rip = address as u64;
-        SetThreadContext(thread, &context);
+    #[cfg(target_arch = "aarch64")]
+    {
+        context.ContextFlags = CONTEXT_CONTROL_ARM64;
+        if GetThreadContext(thread, &mut context) != 0 {
+            context.Pc = address as u64;
+            SetThreadContext(thread, &context);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        context.ContextFlags = CONTEXT_CONTROL_AMD64;
+        if GetThreadContext(thread, &mut context) != 0 {
+            context.Rip = address as u64;
+            SetThreadContext(thread, &context);
+        }
     }
     close(thread);
 }
-// Restores every entry point not reached yet, so a detached game never meets our int3.
-unsafe fn clear_entries(process: HANDLE, entries: &mut BTreeMap<usize, (PathBuf, u8)>) {
+// Restores every entry point not reached yet, so a detached game never meets our breakpoint.
+unsafe fn clear_entries(process: HANDLE, entries: &mut BTreeMap<usize, (PathBuf, Vec<u8>)>) {
     for (at, (_, orig)) in std::mem::take(entries) {
-        write(process, at, &[orig]);
+        write(process, at, &orig);
     }
 }
