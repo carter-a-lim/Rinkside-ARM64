@@ -274,3 +274,46 @@ ARM64 payload (no `amd_fidelityfx_vk.dll`, `port_build win-arm64-vk-opt`) as
 (manifest `/updates/arm64/manifest.json`, zip `/updates/download/RinkSide-arm64.zip`,
 setup `/updates/download/rinkside-setup-arm64.exe`). The ARM64 launcher updates from
 that channel; the x64 channel is untouched.
+
+### ARM64 releases are automatic
+
+`.github/workflows/release.yml` has an `arm64` job in the same release run as the x64
+`release` job. It runs after it (`needs: release`), on the self-hosted ARM64 release
+machine (runner label `nhl-release-arm64`). It builds the ARM64 launcher, runs the
+launcher tests (`cargo test --release --workspace -q --exclude rinkside-setup`) and the
+offline ARM64 update rehearsal (`tools/e2e/arm64_update_rehearsal.ps1`), then
+`tools/release/release_arm64.ps1 -Version <version>` builds the ARM64 game
+(`out\build\win-arm64-vk-opt`), packages it (`package_online.ps1 -Arm64`), publishes it
+to the ARM64 channel (`publish_update.ps1 -Platform arm64`) with the same version as
+the x64 release, and attaches `RinkSide-<version>-arm64.zip` and
+`rinkside-setup-arm64.exe` to the same GitHub release. Nothing is rebuilt or uploaded
+by hand.
+
+The ARM64 runner is the Windows 11 ARM64 build machine (the Snapdragon X Elite
+laptop), set up once with:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\deploy\setup_runner.ps1 -Arm64 `
+    -DevTree <ARM64 development checkout> `
+    -BasePayload <earlier release>\payload `
+    -Server https://<server> -Ssh <user@host> [-Key <key>]
+```
+
+It installs the `actions-runner-win-arm64` package into
+`%USERPROFILE%\actions-runner-nhl-arm64`, registers it with label
+`nhl-release-arm64`, writes the same `.env` settings as the x64 runner
+(`NHL_DEV_TREE`, `NHL_BASE_PAYLOAD`, `NHL_SERVER_URL`, `NHL_PROD_SSH`,
+`NHL_PROD_KEY`) and starts it at logon (task "NHL Legacy ARM64 release runner"). The
+x64 runner (`nhl-release`) is unchanged and never picks up the ARM64 job.
+
+The machine needs the ARM64 build inputs (documentation/windows-arm64.md, "Release"):
+VS2022 with the C++ ARM64 workload (`vcvarsarm64.bat`) and the ARM64 VC redist,
+LLVM/clang at `C:\Program Files\LLVM\bin`, CMake and Ninja, the ARM64 Vulkan SDK, Rust
+stable with `cargo` on PATH, Git Bash and Python (the rehearsal uses both), and an
+ARM64 development checkout (`NHL_DEV_TREE`) whose `generated\` and `third_party\` are
+current for the release commit: `third_party\rexglue-sdk` at the pin + patches, built
+and installed for ARM64 (`out\build\win-arm64-ffx`, `out\install\win-arm64-ffx`), and
+`generated\` from the ARM64 SDK's `rexglue.exe codegen nhllegacy_manifest.toml`. The
+runner's checkout keeps `out\` between runs (`clean: false`), so the first run is a
+cold game build (~25+ min) and later runs are incremental; allow about 5 GB free on
+C: for the first run.

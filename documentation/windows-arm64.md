@@ -231,6 +231,68 @@ The launcher workspace (`launcher/`, Tauri 2) builds natively for
   (`CONTEXT_CONTROL_ARM64`/`Pc` rewind and the 4-byte `BRK #0xF000` DLL-entry
   breakpoint).
 
+## Release
+
+A release tag (`v<version>`, or Actions > Release > Run workflow) runs
+`.github/workflows/release.yml`: the x64 `release` job builds and publishes the x64
+release, and the `arm64` job builds the ARM64 release with the same version, publishes
+it to the ARM64 update channel (`/updates/arm64`) and attaches
+`RinkSide-<version>-arm64.zip` and `rinkside-setup-arm64.exe` to the same GitHub
+release. No manual ARM64 rebuild or upload is needed.
+
+The `arm64` job runs on the self-hosted ARM64 release machine (runner label
+`nhl-release-arm64`), after the x64 job (`needs: release`), so the ARM64 channel is
+never ahead of the x64 manifest the server's release gate checks and a failed x64
+release publishes nothing. It builds and tests the ARM64 launcher
+(`cargo test --release --workspace -q --exclude rinkside-setup`), runs the offline
+update rehearsal (`tools/e2e/arm64_update_rehearsal.ps1`) before publishing, then
+`tools/release/release_arm64.ps1 -Version <version>` links `generated\` and
+`third_party\` from `NHL_DEV_TREE`, builds the ARM64 game (`out\build\win-arm64-vk-opt`,
+configured only when the build dir is new) and the ARM64 launcher
+(`launcher\target\release`), packages with `package_online.ps1 -Arm64` and publishes
+with `publish_update.ps1 -Platform arm64`.
+
+### ARM64 release runner
+
+The runner is the Windows 11 ARM64 build machine (the Snapdragon X Elite laptop),
+which already has the ARM64 build inputs. Set it up once:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\deploy\setup_runner.ps1 -Arm64 `
+    -DevTree <ARM64 development checkout> `
+    -BasePayload <earlier release>\payload `
+    -Server https://<server> -Ssh <user@host> [-Key <key>]
+```
+
+This installs the `actions-runner-win-arm64` package into
+`%USERPROFILE%\actions-runner-nhl-arm64`, registers it with label
+`nhl-release-arm64`, writes the release settings to its `.env` (`NHL_DEV_TREE`,
+`NHL_BASE_PAYLOAD`, `NHL_SERVER_URL`, `NHL_PROD_SSH`, `NHL_PROD_KEY`) and starts it at
+logon (task "NHL Legacy ARM64 release runner"). The x64 runner (`nhl-release`) is
+unchanged and never picks up the ARM64 job.
+
+The machine needs:
+
+- Visual Studio 2022 with the C++ ARM64 workload (`vcvarsarm64.bat`) and the ARM64
+  VC redist (`VC\Redist\MSVC\*\arm64\Microsoft.VC143.CRT`).
+- Standalone LLVM/clang 22 at `C:\Program Files\LLVM\bin` (the game build and `ring`
+  in the launcher build).
+- CMake and Ninja on PATH.
+- The ARM64 Vulkan SDK (LunarG 1.4.363.0) under `%USERPROFILE%\VulkanSDK\*` or
+  `C:\VulkanSDK\*`, or `VULKAN_SDK` set.
+- Rust stable (1.92+) with `cargo` in `%USERPROFILE%\.cargo\bin`.
+- Git for Windows (Git Bash) and Python 3 (the offline update rehearsal uses both).
+- An ARM64 development checkout (`NHL_DEV_TREE`) holding `generated\` (the ARM64
+  generated code from the ARM64 SDK's `rexglue.exe codegen nhllegacy_manifest.toml`)
+  and `third_party\` with `third_party\rexglue-sdk` at the release commit's pin +
+  patches, built and installed for ARM64 (`out\build\win-arm64-ffx`,
+  `out\install\win-arm64-ffx`; `_sdk_configure_arm64.bat` and
+  `_sdk_build_install_arm64.bat Release`).
+- An earlier release's `payload\` folder (`NHL_BASE_PAYLOAD`: `manifest.toml`,
+  `ffmpeg.exe`, `ffmpeg-LICENSE.txt`, `tunables_schema.tsv`, `extractor\*`).
+- About 5 GB free on C: for the runner's first (cold) game build; its checkout keeps
+  `out\` between runs (`clean: false`), so later releases are incremental.
+
 ## Install
 
 ### Option A: the launcher's Install tab (ARM64 payload)

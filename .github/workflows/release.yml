@@ -1,7 +1,10 @@
 # Release: builds the game and launcher on the self-hosted release machine (the
 # runner labelled nhl-release, set up with tools/deploy/setup_runner.ps1),
 # publishes the update every launcher installs on its next start, puts the install
-# zip on the server, and attaches it to a GitHub release.
+# zip on the server, and attaches it to a GitHub release. The arm64 job builds the
+# Windows ARM64 release the same way on the self-hosted ARM64 release machine (the
+# runner labelled nhl-release-arm64, set up with setup_runner.ps1 -Arm64) and
+# publishes it to the ARM64 update channel with the same version.
 #
 # Start it by pushing a version tag (git tag v0.8.6 && git push origin v0.8.6),
 # or from Actions > Release > Run workflow with a version.
@@ -115,3 +118,85 @@ jobs:
             sleep 60
           done
           gh release upload "v$v" rinkside-linux.tar.gz --clobber
+
+  # The Windows ARM64 release: the game, runtime and launcher built natively for
+  # aarch64-pc-windows-msvc on the self-hosted ARM64 release machine (the runner
+  # labelled nhl-release-arm64, set up with tools/deploy/setup_runner.ps1 -Arm64),
+  # published to the ARM64 update channel (/updates/arm64) with the same version as
+  # the x64 release and attached to the same GitHub release as
+  # RinkSide-<version>-arm64.zip and rinkside-setup-arm64.exe.
+  arm64:
+    # After the x64 release: the ARM64 channel is never ahead of the x64 manifest
+    # the server's release gate checks, and a failed x64 release publishes nothing.
+    needs: release
+    runs-on: [self-hosted, windows, nhl-release-arm64]
+    permissions:
+      contents: write
+      actions: read  # gh run view, to see the x64 release job fail
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false  # keep the build directories: later builds are incremental
+      - name: Version
+        id: v
+        shell: powershell
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $v = if ($env:EVENT -eq "workflow_dispatch") { $env:INPUT_VERSION } else { $env:REF_NAME.TrimStart("v") }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "version must look like 0.8.6" }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "version=$v`n")  # UTF-8, no BOM
+      - name: Build and test the ARM64 launcher
+        shell: powershell
+        run: |
+          $env:Path = "$HOME\.cargo\bin;C:\Program Files\LLVM\bin;$env:Path"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
+          Push-Location launcher
+          try {
+            cargo build --release --locked --workspace
+            if ($LASTEXITCODE) { throw "ARM64 launcher build failed" }
+            cargo test --release --locked --workspace -q --exclude rinkside-setup
+            if ($LASTEXITCODE) { throw "ARM64 launcher tests failed" }
+          } finally { Pop-Location }
+      - name: Rehearse the ARM64 update channel offline
+        shell: powershell
+        run: |
+          $env:Path = "$HOME\.cargo\bin;C:\Program Files\LLVM\bin;$env:Path"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
+          powershell -ExecutionPolicy Bypass -File tools\e2e\arm64_update_rehearsal.ps1 -Out "$env:RUNNER_TEMP\arm64-update-rehearsal"
+          if ($LASTEXITCODE) { throw "ARM64 update rehearsal failed" }
+      - name: Build, package and publish the ARM64 release
+        shell: powershell
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: powershell -ExecutionPolicy Bypass -File tools\release\release_arm64.ps1 -Version $env:VERSION
+      - name: Attach to the GitHub release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          $v = $env:VERSION
+          $zip = "out\release\RinkSide-$v-arm64.zip"
+          $setup = "out\release\rinkside-setup-arm64.exe"
+          # The x64 release job makes the release (this job needs it); wait for it
+          # (up to 4 hours) if it is not there yet, but not after it has failed or
+          # been cancelled.
+          $found = $false
+          for ($i = 0; $i -lt 240; $i++) {
+            cmd /c "gh release view v$v >nul 2>&1"
+            if (-not $LASTEXITCODE) { $found = $true; break }
+            $c = gh run view "$env:GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.name == "release") | .conclusion'
+            if ($c -and $c -ne "success") {
+              Write-Error "The x64 release job ended '$c' without making release v$v; not attaching the ARM64 build."
+              exit 1
+            }
+            Start-Sleep -Seconds 60
+          }
+          if (-not $found) { Write-Error "release v$v did not appear"; exit 1 }
+          gh release upload "v$v" $zip $setup --clobber
