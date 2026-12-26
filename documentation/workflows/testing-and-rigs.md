@@ -84,6 +84,7 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Rust launcher / node tests | Run `cargo test --release --workspace -q` separately in `launcher/` and `online/rust/` |
 | Rust node end-to-end against real relays | `tools/tests/test_orchestrator_e2e.ps1` / `.cs` |
 | Black-box relay checks and benchmark (C# or Rust relay) | `online/rust/crates/relay-harness` (section 9, "Relay harness") |
+| A server update over matches in progress (setup.sh, nhl-blaze-deploy, rollback) | `tools/deploy/test/switch.sh <old package> <new package> <harness folder>` as root in WSL or on Linux (systemd-container, debootstrap): a throwaway Ubuntu with real systemd and PostgreSQL, no network; about 95 s; `$WORK/results.log` and each service's log. The Docker one for the C# server is `slots.sh` |
 | The Rust harnesses on Linux | Docker commands in section 10, "The Rust harnesses on Linux (Docker)"; results and glibc in [../servers/rust-linux.md](../servers/rust-linux.md) |
 | Blue/green deploy script tests in containers | `tools/deploy/test/slots.sh`, `tools/deploy/test/staging.sh` |
 | Blaze handlers over the real protocol: before sign-in, signed in, connection dropped mid-command; HUT viewCards list kinds; no handler exception in the server log | `tools/tests/test_blaze_protocol.ps1`, `tools/tests/test_blaze_protocol_client.cs` (throwaway database on the portable PostgreSQL, port 16867; artifacts in `out/blaze-protocol-<time>`) |
