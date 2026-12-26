@@ -123,7 +123,13 @@ async fn read_line<R: tokio::io::AsyncRead + Unpin>(r: R) -> std::io::Result<Vec
 }
 
 /// One command, one response (GameServerProvider.SendAsync); None when the provider did not answer.
-async fn send(ip: &str, port: u16, cmd: &Command) -> Option<Response> {
+/// The provider in this process is asked without a connection: thousands of games starting at once overflowed its
+/// listener's queue (128), and Linux tries a dropped connection again only after a second.
+async fn send(srv: &Server, ip: &str, port: u16, cmd: Command) -> Option<Response> {
+    if let Some(node) = srv.link.local.get().filter(|_| ip == "127.0.0.1" && LOCAL.get().is_some_and(|(_, p)| p.zprotocol_port == port)) {
+        let node = node.clone();
+        return tokio::task::spawn_blocking(move || node.handle(cmd, Ipv4Addr::LOCALHOST.into())).await.ok().flatten();
+    }
     let r = tokio::time::timeout(ZPROTOCOL_TIMEOUT, async {
         let mut s = TcpStream::connect((ip, port)).await.map_err(|e| e.to_string())?;
         s.write_all(&cmd.encode()).await.map_err(|e| e.to_string())?;
@@ -174,7 +180,7 @@ pub async fn reserve(srv: &Arc<Server>, site: Option<&str>, game_id: u64, uuid: 
         match_maker_z_protocol_port: srv.cfg.core_server_zprotocol_port,
     });
     // As C#: any reserve response is taken, whatever its status says.
-    match send(&control_ip(srv, &resolve(srv, &p.ip)), p.zprotocol_port, &cmd).await {
+    match send(srv, &control_ip(srv, &resolve(srv, &p.ip)), p.zprotocol_port, cmd).await {
         Some(Response::Reserve { host, port, .. }) => Some((host, port)),
         _ => {
             log_debug!("GameServerCommunicator", "GameServerProvider might have blocked request");
@@ -192,7 +198,7 @@ pub async fn join(srv: &Arc<Server>, uuid: &str, site: Option<&str>, instance: O
     }
     let (Some((host, _)), Some(p)) = (instance, provider(srv, site)) else { return false };
     let cmd = Command::PlayerJoining { ip, slot, guid: uuid.to_string() };
-    matches!(send(&control_ip(srv, host), p.zprotocol_port, &cmd).await, Some(Response::Generic(Status::Ok)))
+    matches!(send(srv, &control_ip(srv, host), p.zprotocol_port, cmd).await, Some(Response::Generic(Status::Ok)))
 }
 
 pub async fn destroy(srv: &Arc<Server>, uuid: &str, site: Option<&str>, instance: Option<&(String, u16)>) {
@@ -201,7 +207,7 @@ pub async fn destroy(srv: &Arc<Server>, uuid: &str, site: Option<&str>, instance
         return;
     }
     let (Some((host, _)), Some(p)) = (instance, provider(srv, site)) else { return };
-    send(&control_ip(srv, host), p.zprotocol_port, &Command::Destroy { guid: uuid.to_string() }).await;
+    send(srv, &control_ip(srv, host), p.zprotocol_port, Command::Destroy { guid: uuid.to_string() }).await;
 }
 
 /// At start: every instance of these protocol versions is stopped.
@@ -210,7 +216,7 @@ pub async fn reset(srv: &Arc<Server>, protocols: Vec<String>) {
         return nodes.reset(&protocols).await;
     }
     for (_, p) in &srv.cfg.game_server_providers {
-        send(&control_ip(srv, &resolve(srv, &p.ip)), p.zprotocol_port, &Command::ResetAll { protocols: protocols.clone() }).await;
+        send(srv, &control_ip(srv, &resolve(srv, &p.ip)), p.zprotocol_port, Command::ResetAll { protocols: protocols.clone() }).await;
     }
 }
 
