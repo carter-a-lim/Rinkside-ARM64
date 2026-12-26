@@ -64,10 +64,18 @@ bool NhlSkipSceneParameterVtableRelease(PPCRegister& target) {
   // sub_82C7D7A0 writes this vtable into its scene parameter. It is an
   // immutable table in the title image and has no reference count to release.
   constexpr u32 kSceneParameterVtable = 0x8209EB90;
-  if (target.u32 != kSceneParameterVtable) {
+  // sub_82623E18 atomically decrements a word at reference + 24.
+  // The low 64 KiB are mapped for guest compatibility, but never hold
+  // objects. A reference of 5 traps repeatedly at 0x1D on Apple Silicon.
+  const u32 ref = target.u32;
+  const uint64_t counter = uint64_t(ref) + 24;
+  if (ref != kSceneParameterVtable && ref >= 0x10000 && counter + sizeof(u32) <= (1ull << 32) &&
+      counter % sizeof(u32) == 0) {
     return false;
   }
-  REXLOG_WARN("NHL scene cleanup: skipped a reference to the scene parameter vtable");
+  static std::atomic<unsigned> skipped{0};
+  if (skipped.fetch_add(1, std::memory_order_relaxed) < 4)
+    REXLOG_WARN("NHL scene cleanup: skipped invalid reference {:08X} at 8322CDF8", ref);
   return true;
 }
 

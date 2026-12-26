@@ -2,7 +2,7 @@
 //
 // The game wraps every lwarx/stwcx. in mfmsr; mtmsrd r13; ...; mtmsrd (the 360's
 // interlocked idiom: interrupts off on this hardware thread, so it is not preempted
-// while it holds a reservation). The codegen turns mtmsrd r13 into the SDK's one global
+// while it holds a reservation). The Windows codegen turns mtmsrd r13 into the SDK's one global
 // recursive mutex, and stwcx. into a compare-and-swap on the value it loaded
 // (rexglue-sdk src/codegen/builders/helpers.h emitAtomicStoreConditional). On the
 // console mtmsrd excludes nothing on the other five hardware threads, so guest code can
@@ -43,17 +43,34 @@
 
 #include "generated/default/nhllegacy_init.h"
 #ifdef __APPLE__
+#include <mutex>
 #define compare Compare
 #endif
 
 namespace {
 
+#ifdef __APPLE__
+// The Metal SDK's REX_ENTER_GLOBAL_LOCK only updates the guest MSR. A
+// second worker can pop A and B and return A while the first still has
+// A->next == B cached. Its CAS would then reissue the in-use B. Serialize
+// the three operations on each head, including the load of the next link.
+// These are leaf functions. Never hold a lock over a refill or a job.
+std::mutex& ListLock(uint32_t head) {
+  static std::mutex locks[64];
+  return locks[((head >> 2) ^ (head >> 8)) % 64];
+}
+#endif
+
 bool GlobalLock() {
   static const bool on = [] {
     const char* e = std::getenv("NHL_FREELIST_LOCK");
     const bool v = e && std::strcmp(e, "global") == 0;
+#ifdef __APPLE__
+    REXLOG_INFO("[freelist] list operations locked by head, {} counters", v ? "original" : "lock-free");
+#else
     REXLOG_INFO("[freelist] {}", v ? "push/counters under the global lock (NHL_FREELIST_LOCK=global)"
                                    : "push/counters lock-free, pop under the global lock");
+#endif
     return v;
   }();
   return on;
@@ -61,7 +78,23 @@ bool GlobalLock() {
 
 }  // namespace
 
+#ifdef __APPLE__
+REX_HOOK_RAW(sub_827009C8) {
+  std::lock_guard lock(ListLock(ctx.r3.u32));
+  __imp__sub_827009C8(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82700A10) {
+  std::lock_guard lock(ListLock(ctx.r3.u32));
+  __imp__sub_82700A10(ctx, base);
+}
+#endif
+
 REX_HOOK_RAW(sub_827009A8) {
+#ifdef __APPLE__
+  std::lock_guard lock(ListLock(ctx.r3.u32));
+  return __imp__sub_827009A8(ctx, base);
+#else
   if (GlobalLock()) return __imp__sub_827009A8(ctx, base);
   uint32_t ea{};
 loc_827009A8:
@@ -90,6 +123,7 @@ loc_827009A8:
   if (!ctx.cr0.eq) goto loc_827009A8;
   // blr
   return;
+#endif
 }
 
 REX_HOOK_RAW(sub_82700908) {

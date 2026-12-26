@@ -739,6 +739,48 @@ before dispatch to `sub_8323ABD8`. Each visitor logs its first four failures
 with the instruction address and cursor. Look for
 `Stopped unreadable command stream`. The cause of the invalid cursors is still unknown.
 
+### Simulation stalls during scene cleanup
+
+A local match can stop advancing while Metal continues to present frames.
+In the December 25 session the simulation thread reported nearly 75 million
+expired waits in 25 seconds. The last protection retry was at guest address
+`0x1D`. Passing a scene reference of 5 through `sub_8322CDD0` reproduced
+both symptoms. The original log does not identify the writer of that slot.
+
+The release at `0x8322CDF8` calls `sub_82623E18`, which atomically decrements
+a word at reference + 24. Retrying page protection cannot align this word.
+`NhlSkipSceneParameterVtableRelease` skips the release for the known scene
+vtable, references in the reserved low 64 KiB and unaligned or wrapping
+counters. The rest of the destructor still runs. The first four skips log
+the reference. After a scheduler timeout the Mac watchdog sleeps 1 ms
+between polls and logs at most once per waiting thread every five seconds.
+It still waits for completion.
+
+The Metal SDK also leaves the [allocator's free-list pop](game/simulation-and-netplay.md#73-sharedruntimefreelist_lockcpp-nhl_freelist_lock)
+without the exclusion the Windows build uses. Concurrent pop and reuse
+can give two jobs the same storage. Mac serializes push, pop and detach
+on the same head. The lock is released before a refill or a job runs.
+Normal worker scheduling stays enabled.
+
+After a Mac build, run `python3 tools/tests/test_macos_freelist.py`.
+Six threads share twelve nodes and perform 900,000 pop and push pairs
+per run. Each of ten runs must return every node exactly once. The
+script prints the folder under `out/` containing `result.log`.
+
+For a local check, run Play Now past three minutes after puck drop with
+`NHL_DET_PASS_TIMER=1`. Check that A ticks keep advancing through stoppages
+and that the log contains no `[jobs]` timeouts. Swap counts alone cannot
+confirm simulation progress.
+
+### Quitting while a movie is playing
+
+The SDK can stop the job workers before the movie player reaches its
+closing state. A decoder waiting on picture buffers in `sub_8278AFD8`
+would then sleep indefinitely. On Mac the decoder, its teardown and
+the expired job watchdog use `KernelThread::SleepFor` so the SDK can
+stop those threads during the wait. This leaves normal playback and
+the timeout for closing a movie during gameplay unchanged.
+
 ### Metal frame preparation and presentation
 
 The native Metal module runs in both offline and signed-in sessions.

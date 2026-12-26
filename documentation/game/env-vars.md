@@ -99,7 +99,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_TIMER_RESOLUTION` | `0` skips the Windows timer-resolution request | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_FAST_BOOT` | Native default accelerates unattended startup at 4x. Set 1 to disable or >1 for continuous speed until the main menu background opens | `shared/app/fast_boot.cpp` |
 | `NHL_NO_TASKBAR_FLASH` | Any non-empty value other than `0` disables online match/loading taskbar flashes | `online/client/match/attention.cpp` |
-| `NHL_FREELIST_LOCK` | `global` restores the old global-lock path for the allocator atomics (default lock-free hooks) | `shared/runtime/freelist_lock.cpp` |
+| `NHL_FREELIST_LOCK` | `global` restores the original allocator atomics. Windows uses the global lock. Mac keeps list operations locked by head. | `shared/runtime/freelist_lock.cpp` |
 | `NHL_INPUT_POLL_MS` | Milliseconds a pad poll answer is reused (default 4; 0 = every call) | `shared/input/input_block.cpp` |
 | `NHL_PAD_TUNING_LOG` | `1`: log each changed pad 0 sample, raw -> tuned by the advanced controller settings | `shared/input/pad_tuning.cpp` |
 | `NHL_INPUT_FOCUS` | `1`: only the copy whose window is in front reads the real controller (two local copies) | `shared/input/input_block.cpp`, `shared/diagnostics/dev_pad.cpp` |
