@@ -173,6 +173,8 @@ slot_config() {  # <slot> <core port> <API port> <relay callback port> <provider
 }
 # 5,000 matches each, below the ports Linux gives outgoing connections (32768 on). Until 2026-12-26 the slots had
 # 17600-17649 and 17650-17699: clear of those, so a slot still draining on them is not in the way.
+# The game must know every port here as the server's (IsServerPort, online/client/network/peer_address.h) in a
+# released version first: clients up to 0.37.0 know only 17500-17999.
 slot_config a 16767 8082 3939 3737 17700 22700
 slot_config b 16768 8083 3941 3738 22700 27700
 # Spectating (the lobby's In Progress rows, Watch) runs on the relays only with an observer key
