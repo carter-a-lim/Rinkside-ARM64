@@ -1,27 +1,28 @@
-# iOS compile-only checks (M0). No signing, no device install, no publishing.
+# iOS build, compile-only checks and TestFlight upload.
 #
-# sdk  compiles the patched ReXGlue runtime for arm64-apple-ios without any
-#      private inputs: REX_PLATFORM_IOS, the static module registry, the
-#      SDL_RunApp entry point and the UIKit/Metal native window. The Metal
-#      backend (rexgpu-xenos-metal) needs Apple's Metal Shader Converter
-#      header, so it is skipped here and compiled by the game job.
-# dxilconv builds DirectXShaderCompiler's dxilconv target for macOS arm64
-#      from the fork that carries the macOS port (old UuidStrHash COM shim,
-#      matching the SDK's vendored DXC headers) and caches the dylib. The
-#      private zip carries the same dylib for the game job.
-# builder builds the Rust ISO installer (launcher/builder) for
-#      aarch64-apple-ios as a static library (libnhl_builder.a, C ABI in
-#      launcher/builder/include/nhl_builder.h); the game job links it into the
-#      app. No private inputs are needed, so it is always a compile verdict.
-# game compiles the game target for iOS when the private inputs are present:
-#      repository variable MAC_INPUTS_SHA256 and secret MAC_INPUTS_URL (the
-#      same private zip the Mac release uses: default.xex, the Metal Shader
-#      Converter headers and dylibs, the DXC headers and libdxilconv).
 # preflight validates the bundle metadata Apple checks at upload time
-#      (Info.plist keys and the app's entitlements) on ubuntu-latest before any
-#      macOS job starts; the testflight job repeats it against the
-#      provisioning profile.
-#
+#      (Info.plist keys, the app's entitlements and the icon asset catalog) on
+#      ubuntu-latest before any macOS job starts; the testflight job repeats it
+#      against the built bundle and the provisioning profile.
+# build runs on one macos-26 runner and does, in order:
+#      sdk      compiles the patched ReXGlue runtime for arm64-apple-ios without
+#               any private inputs: REX_PLATFORM_IOS, the static module
+#               registry, the SDL_RunApp entry point and the UIKit/Metal native
+#               window. The Metal backend (rexgpu-xenos-metal) needs Apple's
+#               Metal Shader Converter header, so it is skipped here and
+#               compiled by the game step.
+#      dxilconv builds DirectXShaderCompiler's dxilconv target for macOS arm64
+#               from the fork that carries the macOS port (old UuidStrHash COM
+#               shim, matching the SDK's vendored DXC headers) and caches the
+#               dylib. The private zip carries the same dylib for the game.
+#      builder  builds the Rust ISO installer (launcher/builder) for
+#               aarch64-apple-ios as a static library (libnhl_builder.a, C ABI
+#               in launcher/builder/include/nhl_builder.h); the game links it.
+#      game     compiles the game target for iOS when the private inputs are
+#               present: repository variable MAC_INPUTS_SHA256 and secret
+#               MAC_INPUTS_URL (the same private zip the Mac release uses:
+#               default.xex, the Metal Shader Converter headers and dylibs, the
+#               DXC headers and libdxilconv).
 # testflight signs the unsigned bundle for distribution and uploads it to
 #      App Store Connect (TestFlight). Only runs on workflow_dispatch with
 #      testflight=true; needs the Apple secrets: IOS_DIST_CERT_P12 (base64
@@ -33,12 +34,17 @@
 #
 # Every push to ios is a compile verdict: the prepared SDK checkout, the SDK
 # and game build folders, the generated sources and ccache are restored from
-# earlier runs, so only what changed is compiled.
+# earlier runs, so only what changed is compiled. Docs-only pushes are ignored.
+# Push runs and TestFlight runs use separate concurrency groups so a push never
+# cancels a TestFlight upload; push runs still cancel an older push run.
 name: iOS
 
 on:
   push:
     branches: [ios]
+    paths-ignore:
+      - '**.md'
+      - 'documentation/**'
   workflow_dispatch:
     inputs:
       testflight:
@@ -50,8 +56,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  group: ios-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' && inputs.testflight) && 'testflight' || 'ci' }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.testflight) }}
 
 env:
   # macos-26 is the runner the Mac checks and release workflows use; its
@@ -79,10 +85,10 @@ jobs:
       - name: Validate the iOS bundle metadata
         run: bash tools/build/ios/validate_bundle.sh
 
-  sdk:
+  build:
     needs: [preflight]
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,6 +96,7 @@ jobs:
       - name: Read the Xcode version
         id: xcode
         run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      # --- sdk ---
       - name: Restore the prepared SDK checkout
         id: sdk-src
         uses: actions/cache/restore@v4
@@ -102,8 +109,8 @@ jobs:
         with:
           path: out/ios-sdk
           key: ios-sdk-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
-      - name: Restore compiled objects
-        id: ccache
+      - name: Restore compiled objects (SDK)
+        id: ccache-sdk
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache-store
@@ -146,37 +153,29 @@ jobs:
         with:
           path: out/ios-sdk
           key: ${{ steps.sdk-build.outputs.cache-primary-key }}
-      - name: Save compiled objects
+      - name: Save compiled objects (SDK)
         if: success()
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/ccache-store
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
-
-  dxilconv:
-    needs: [preflight]
-    runs-on: macos-26
-    timeout-minutes: 180
-    env:
-      CMAKE_C_COMPILER_LAUNCHER: ""
-      CMAKE_CXX_COMPILER_LAUNCHER: ""
-      CMAKE_OBJC_COMPILER_LAUNCHER: ""
-      CMAKE_OBJCXX_COMPILER_LAUNCHER: ""
-      CFLAGS: ""
-      CXXFLAGS: ""
-      OBJCXXFLAGS: ""
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
+          key: ${{ steps.ccache-sdk.outputs.cache-primary-key }}
+      # --- dxilconv ---
       - name: Restore libdxilconv.dylib
-        id: cache
+        id: dxilconv-cache
         uses: actions/cache/restore@v4
         with:
           path: out/dxilconv/lib/libdxilconv.dylib
           key: ios-dxilconv-664855f893862e9b01ec25891ce1eed3eca1cde5-6064ae312901a77e8700e84a2341470d050fcbca
       - name: Build libdxilconv.dylib
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.dxilconv-cache.outputs.cache-hit != 'true'
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ""
+          CMAKE_CXX_COMPILER_LAUNCHER: ""
+          CMAKE_OBJC_COMPILER_LAUNCHER: ""
+          CMAKE_OBJCXX_COMPILER_LAUNCHER: ""
+          CFLAGS: ""
+          CXXFLAGS: ""
+          OBJCXXFLAGS: ""
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
@@ -221,25 +220,17 @@ jobs:
           lipo out/dxilconv/lib/libdxilconv.dylib -verify_arch arm64
           nm -gU out/dxilconv/lib/libdxilconv.dylib | grep -q '_DxcCreateInstance$'
       - name: Save libdxilconv.dylib
-        if: success() && steps.cache.outputs.cache-hit != 'true'
+        if: success() && steps.dxilconv-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: out/dxilconv/lib/libdxilconv.dylib
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: ${{ steps.dxilconv-cache.outputs.cache-primary-key }}
       - name: Upload libdxilconv.dylib
         uses: actions/upload-artifact@v4
         with:
           name: libdxilconv
           path: out/dxilconv/lib/libdxilconv.dylib
-
-  builder:
-    needs: [preflight]
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
+      # --- builder ---
       - name: Build the iOS installer static library
         working-directory: launcher
         run: |
@@ -257,32 +248,10 @@ jobs:
           name: libnhl_builder-ios
           path: launcher/target/aarch64-apple-ios/release/libnhl_builder.a
           if-no-files-found: error
-
-  game:
-    needs: [sdk, builder]
-    if: vars.MAC_INPUTS_SHA256 != ''
-    runs-on: macos-26
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Download the iOS installer static library
-        uses: actions/download-artifact@v4
-        with:
-          name: libnhl_builder-ios
-          path: out/ios-builder
-      - name: Read the Xcode version
-        id: xcode
-        run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
-      - name: Restore the prepared SDK checkout
-        id: sdk-src
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/rexglue
-          key: ios-sdk-src-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+      # --- game ---
       - name: Restore the generated sources
         id: codegen
+        if: vars.MAC_INPUTS_SHA256 != ''
         uses: actions/cache/restore@v4
         with:
           path: generated/default
@@ -294,12 +263,14 @@ jobs:
           restore-keys: ios-codegen-${{ vars.MAC_INPUTS_SHA256 }}-
       - name: Restore the host build
         id: host-build
+        if: vars.MAC_INPUTS_SHA256 != ''
         uses: actions/cache/restore@v4
         with:
           path: out/ios-host
           key: ios-host-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
       - name: Restore the iOS game build
         id: game-build
+        if: vars.MAC_INPUTS_SHA256 != ''
         uses: actions/cache/restore@v4
         with:
           path: out/ios-arm64
@@ -307,6 +278,7 @@ jobs:
           restore-keys: ios-game-build-${{ steps.xcode.outputs.version }}-${{ vars.MAC_INPUTS_SHA256 }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh', 'tools/build/ios/*.cmake', 'tools/build/ios/*.sh') }}
       - name: Restore compiled objects
         id: ccache
+        if: vars.MAC_INPUTS_SHA256 != ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache-store
@@ -314,12 +286,14 @@ jobs:
           restore-keys: ios-ccache-
       - name: Restore the game's compiled objects
         id: ccache-game
+        if: vars.MAC_INPUTS_SHA256 != ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache-store
           key: ios-ccache-game-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ios-ccache-game-
       - name: Prepare toolchain and private inputs
+        if: vars.MAC_INPUTS_SHA256 != ''
         env:
           MAC_INPUTS_URL: ${{ secrets.MAC_INPUTS_URL }}
           MAC_INPUTS_SHA256: ${{ vars.MAC_INPUTS_SHA256 }}
@@ -337,11 +311,15 @@ jobs:
           python3 tools/release/macos/inputs.py
           bash tools/build/macos/prepare-sdk.sh
       - name: Compile the game for iOS
+        if: vars.MAC_INPUTS_SHA256 != ''
         env:
-          RINKSIDE_IOS_BUILDER_LIB: ${{ github.workspace }}/out/ios-builder/libnhl_builder.a
+          RINKSIDE_IOS_BUILDER_LIB: ${{ github.workspace }}/launcher/target/aarch64-apple-ios/release/libnhl_builder.a
         run: bash tools/build/ios/build.sh
+      - name: Validate the app bundle
+        if: vars.MAC_INPUTS_SHA256 != ''
+        run: bash tools/build/ios/validate_bundle.sh --bundle out/ios-arm64/RinkSide.app
       - name: Upload the unsigned app bundle
-        if: ${{ !cancelled() && hashFiles('out/ios-arm64/RinkSide.app/Info.plist') != '' }}
+        if: ${{ !cancelled() && vars.MAC_INPUTS_SHA256 != '' && hashFiles('out/ios-arm64/RinkSide.app/Info.plist') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: RinkSide-ios-unsigned
@@ -354,32 +332,32 @@ jobs:
           path: ${{ runner.temp }}/rexglue
           key: ${{ steps.sdk-src.outputs.cache-primary-key }}
       - name: Save the generated sources
-        if: ${{ !cancelled() && steps.codegen.outputs.cache-hit != 'true' && hashFiles('generated/default/sources.cmake') != '' }}
+        if: ${{ !cancelled() && vars.MAC_INPUTS_SHA256 != '' && steps.codegen.outputs.cache-hit != 'true' && hashFiles('generated/default/sources.cmake') != '' }}
         uses: actions/cache/save@v4
         with:
           path: generated/default
           key: ${{ steps.codegen.outputs.cache-primary-key }}
       - name: Save the host build
-        if: ${{ !cancelled() && steps.host-build.outputs.cache-hit != 'true' && hashFiles('out/ios-host/build.ninja') != '' }}
+        if: ${{ !cancelled() && vars.MAC_INPUTS_SHA256 != '' && steps.host-build.outputs.cache-hit != 'true' && hashFiles('out/ios-host/build.ninja') != '' }}
         uses: actions/cache/save@v4
         with:
           path: out/ios-host
           key: ${{ steps.host-build.outputs.cache-primary-key }}
       - name: Save the iOS game build
-        if: ${{ !cancelled() && hashFiles('out/ios-arm64/build.ninja') != '' }}
+        if: ${{ !cancelled() && vars.MAC_INPUTS_SHA256 != '' && hashFiles('out/ios-arm64/build.ninja') != '' }}
         uses: actions/cache/save@v4
         with:
           path: out/ios-arm64
           key: ${{ steps.game-build.outputs.cache-primary-key }}
       - name: Save compiled objects
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && vars.MAC_INPUTS_SHA256 != '' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/ccache-store
           key: ${{ steps.ccache-game.outputs.cache-primary-key }}
 
   testflight:
-    needs: [game]
+    needs: [build]
     if: github.event_name == 'workflow_dispatch' && inputs.testflight == true
     # Signing and App Store credentials live in the protected app-store
     # environment. This keeps normal iOS pushes unsigned and requires the
@@ -420,7 +398,7 @@ jobs:
           cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/rinkside.mobileprovision"
           security find-identity -v -p codesigning
       - name: Validate the bundle metadata against the provisioning profile
-        run: bash tools/build/ios/validate_bundle.sh "$RUNNER_TEMP/profile.mobileprovision"
+        run: bash tools/build/ios/validate_bundle.sh --bundle out/ios-arm64/RinkSide.app "$RUNNER_TEMP/profile.mobileprovision"
       - name: Sign and package the IPA
         env:
           RINKSIDE_IOS_SIGN_IDENTITY: ${{ vars.IOS_SIGN_IDENTITY }}

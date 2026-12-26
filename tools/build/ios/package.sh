@@ -57,6 +57,21 @@ xcrun actool --compile "$contents" --platform iphoneos --minimum-deployment-targ
     --target-device iphone --target-device ipad --app-icon AppIcon \
     --output-partial-info-plist "$stage/assetcatalog_generated_info.plist" \
     launcher/ios/Assets.xcassets
+# actool writes CFBundleIcons / CFBundleIcons~ipad (CFBundlePrimaryIcon ->
+# CFBundleIconFiles + CFBundleIconName) into the partial plist; App Store
+# validation (90022/90713) needs them in the bundle Info.plist.
+python3 - "$contents/Info.plist" "$stage/assetcatalog_generated_info.plist" <<'PY'
+import plistlib, sys
+info_path, partial_path = sys.argv[1], sys.argv[2]
+with open(info_path, "rb") as f:
+    info = plistlib.load(f)
+with open(partial_path, "rb") as f:
+    partial = plistlib.load(f)
+for key, value in partial.items():
+    info[key] = value
+with open(info_path, "wb") as f:
+    plistlib.dump(info, f)
+PY
 # Ad-hoc signature only: it makes the bundle structurally valid on the build
 # machine, not installable on a device. tools/build/ios/sign.sh re-signs the
 # bundle with a distribution identity and provisioning profile (M4).
