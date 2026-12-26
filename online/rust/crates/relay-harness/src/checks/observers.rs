@@ -126,7 +126,7 @@ pub fn stream(t: &mut T, exe: &Exe) -> R {
 /// A long match for who comes late: the relay keeps the newest 256 KB of it and the rest in a file. What can go wrong:
 /// a round missing, twice or out of order where file and memory meet; a block moved while an observer reads it; two
 /// observers reading the file in turn getting each other's place; the relay growing with the match anyway; the file
-/// left behind. Large inputs make 20 s as long as 10 minutes of a 1v1; each is different, so a wrong block shows.
+/// left behind. Large inputs make 30 s as long as 15 minutes of a 1v1; each is different, so a wrong block shows.
 pub fn late_join(t: &mut T, exe: &Exe) -> R {
     const PLAYERS: usize = 8;
     let dir = scratch(t, "obs-late-join");
@@ -140,7 +140,7 @@ pub fn late_join(t: &mut T, exe: &Exe) -> R {
     let mut late: Vec<Frames> = Vec::new();
     let mut early_kb = 0; // once the 256 KB are full
     let (t0, mut next, mut n) = (Instant::now(), Instant::now(), 0u32);
-    while t0.elapsed() < Duration::from_secs(20) {
+    while t0.elapsed() < Duration::from_secs(30) {
         l.pump();
         for (i, g) in l.games.iter_mut().enumerate() {
             let p: Vec<u8> = (0..60u32).flat_map(|k| (n.wrapping_mul(2_654_435_761) ^ (k << 8) ^ i as u32).to_le_bytes()).collect();
@@ -151,7 +151,7 @@ pub fn late_join(t: &mut T, exe: &Exe) -> R {
             early_kb = anon();
         }
         // One while blocks go to the file, two at once near the end.
-        for _ in 0..[(300, 1), (510, 2)].iter().find(|w| w.0 == n).map_or(0, |w| w.1) {
+        for _ in 0..[(300, 1), (800, 2)].iter().find(|w| w.0 == n).map_or(0, |w| w.1) {
             let (ok, s) = open(addr(100 + late.len() as u8), port, GAME, &format!("@Observer{}", late.len() + 1));
             t.check(ok == "OK", format!("an observer joins after {} s", n / 30))?;
             late.push(Frames::read(s.unwrap()));

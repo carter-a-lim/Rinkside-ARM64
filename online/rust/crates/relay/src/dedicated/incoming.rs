@@ -10,10 +10,10 @@ use std::net::SocketAddr;
 impl Dedicated {
     pub(super) fn process_incoming(&mut self) {
         #[cfg(target_os = "linux")]
-        if let Some(d) = self.drain.as_mut() {
+        if self.reads_itself {
             let now = self.clock.ms_f();
             let mut batch = self.incoming.lock().unwrap();
-            d.read(&self.sock, super::MAX_DATAGRAMS_PER_TICK, |from, bytes, age_ms| match crate::protocol::packet::decode(bytes) {
+            super::drain::read(&self.sock, super::MAX_DATAGRAMS_PER_TICK, |from, bytes, age_ms| match crate::protocol::packet::decode(bytes) {
                 Ok(p) => batch.push((from, p, now - age_ms)),
                 Err(e) => {
                     self.undecodable.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

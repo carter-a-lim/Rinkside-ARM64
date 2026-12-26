@@ -44,14 +44,14 @@ fn random() -> f64 {
 }
 
 impl TickLog {
-    pub fn open(game: u64, port: u16, max: usize, tps: u32, clock: Clock) -> Option<TickLog> {
-        let dir = std::env::var("NHL_DEDICATED_TICKLOG").ok().filter(|d| !d.is_empty())?;
+    /// `dir`: a hosted match's own; else the environment's.
+    pub fn open(dir: Option<PathBuf>, game: u64, port: u16, max: usize, tps: u32, clock: Clock) -> Option<TickLog> {
+        let dir = dir.or_else(|| std::env::var("NHL_DEDICATED_TICKLOG").ok().filter(|d| !d.is_empty()).map(PathBuf::from))?;
         let sample = std::env::var("NHL_DEDICATED_TICKLOG_SAMPLE").ok().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(1.0);
         let days = std::env::var("NHL_DEDICATED_TICKLOG_DAYS").ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(14);
         if random() >= sample {
             return None;
         }
-        let dir = PathBuf::from(dir);
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
         let path = dir.join(format!("tick-{game}-{stamp}-{port}.jsonl"));
         let shared = Arc::new(Shared { queue: Mutex::default(), closing: AtomicBool::new(false), failed: AtomicBool::new(false), dropped: AtomicI64::new(0), error: Mutex::new(None) });

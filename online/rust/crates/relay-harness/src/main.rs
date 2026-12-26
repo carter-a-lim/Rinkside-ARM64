@@ -5,6 +5,8 @@
 //!   rinkside-relay-harness conformance --exe <relay> [--only a,b] [--slow] [--out <dir>]
 //!   rinkside-relay-harness bench --exe <relay> [--runs 3] [--seconds 20] [--matches 4] [--baseline <json>]
 //!   rinkside-relay-harness machine
+//! Both take --hosted: the matches in `rinkside-relay --host` processes (bench: --hosts n of them, default 1), not one each.
+//! Bench: --players 2,3,6 and --pump-ms 1 (how often a player looks for packets: higher costs this program less).
 //! Both take --env K=V (repeatable), set for every relay started, e.g. NHL_DEDICATED_TICKCLOCK=1.
 
 mod bench;
@@ -64,6 +66,7 @@ fn main() {
     let extra: Vec<(String, String)> = args.windows(2).filter(|w| w[0] == "--env").filter_map(|w| w[1].split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let _ = relay::EXTRA_ENV.set(extra);
     let exe = Exe { path: std::fs::canonicalize(&exe).unwrap_or_else(|_| panic!("no relay at {}", exe.display())) };
+    relay::HOSTED.store(args.iter().any(|a| a == "--hosted"), std::sync::atomic::Ordering::Relaxed);
     let label = arg(&args, "--label").unwrap_or_else(|| label_of(&exe.path));
     let out_root = arg(&args, "--out").map(PathBuf::from).unwrap_or_else(|| repo_root().join("out").join("relay-harness"));
     let stamp = machine::utc_stamp();

@@ -4,6 +4,7 @@
 
 mod ctrlc;
 mod dedicated;
+mod host;
 mod json;
 mod lagsim;
 mod log;
@@ -34,6 +35,9 @@ fn main() {
         let code = managed::run(&args);
         // Detached threads (receive, observers) must not hold the exit.
         std::process::exit(code);
+    }
+    if args.first().map(|a| a.as_str()) == Some("--host") {
+        std::process::exit(host::run(&args));
     }
     // .NET int.TryParse and bool.TryParse allow surrounding white space.
     let num = |i: usize| args.get(i).map(|a| a.trim().parse::<i64>().ok());
@@ -76,7 +80,7 @@ fn main() {
     // NLog's file target resolves logs/ against the exe's folder.
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     log::setup(level, false, exe_dir);
-    let (relay, handle) = match Dedicated::new(tps as u32, max as usize, port as u16, standalone, 0, None) {
+    let (relay, handle) = match Dedicated::new(tps as u32, max as usize, port as u16, standalone, 0, None, Default::default()) {
         Ok(r) => r,
         Err(e) => {
             crate::log!(log::Level::Error, "UDP bind on port {port} failed: {e}");

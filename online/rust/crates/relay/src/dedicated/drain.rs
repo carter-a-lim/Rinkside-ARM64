@@ -2,6 +2,7 @@
 //! arrives (SO_TIMESTAMPNS), so nothing has to wake for it: a thread of its own woke 64 times a second for a 1v1,
 //! more of the relay's CPU than all its work, for packets that are only used on the next tick.
 
+use std::cell::RefCell;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -13,25 +14,33 @@ const SIZE: usize = 65536;
 const CONTROL: usize = 64;
 
 /// BATCH buffers of the largest datagram. Only the pages datagrams touched are ever in memory.
-pub struct Drain {
+struct Buffers {
     data: Vec<u8>,
     control: Vec<u64>,
 }
 
-impl Drain {
-    /// None when the kernel does not stamp what arrives (the receive thread is used then).
-    pub fn new(sock: &UdpSocket) -> Option<Drain> {
-        let on: libc::c_int = 1;
-        // SAFETY: a valid descriptor and a c_int option value.
-        let r = unsafe { libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TIMESTAMPNS, (&on as *const libc::c_int).cast(), size_of::<libc::c_int>() as u32) };
-        (r == 0).then(|| Drain { data: vec![0; BATCH * SIZE], control: vec![0; BATCH * CONTROL / 8] })
-    }
+thread_local! {
+    /// One set for all the matches a thread ticks.
+    static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers { data: vec![0; BATCH * SIZE], control: vec![0; BATCH * CONTROL / 8] });
+}
 
-    /// Calls `f` with each waiting datagram, in arrival order, and how many ms ago it arrived. Reads at most `max`.
-    pub fn read(&mut self, sock: &UdpSocket, max: usize, mut f: impl FnMut(SocketAddr, &[u8], f64)) {
+/// False when the kernel does not stamp what arrives (the receive thread is used then).
+pub fn stamp(sock: &UdpSocket) -> bool {
+    let on: libc::c_int = 1;
+    // SAFETY: a valid descriptor and a c_int option value.
+    unsafe { libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TIMESTAMPNS, (&on as *const libc::c_int).cast(), size_of::<libc::c_int>() as u32) == 0 }
+}
+
+/// Calls `f` with each waiting datagram, in arrival order, and how many ms ago it arrived. Reads at most `max`.
+pub fn read(sock: &UdpSocket, max: usize, f: impl FnMut(SocketAddr, &[u8], f64)) {
+    BUFFERS.with_borrow_mut(|b| b.read(sock, max, f))
+}
+
+impl Buffers {
+    fn read(&mut self, sock: &UdpSocket, max: usize, mut f: impl FnMut(SocketAddr, &[u8], f64)) {
         let mut got = 0;
         while got < max {
-            // SAFETY: every pointer is into self's buffers or these arrays, which outlive the call; the kernel
+            // SAFETY: every pointer is into these buffers or these arrays, which outlive the call; the kernel
             // writes at most the lengths given, and only the first `n` messages are read back.
             let n = unsafe {
                 let mut names: [libc::sockaddr_in; BATCH] = zeroed();
