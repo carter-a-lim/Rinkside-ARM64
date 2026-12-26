@@ -20,6 +20,7 @@
 //!   results     [--blaze <exe>] [--out <dir>]   only conformance's result path checks (resultchecks.rs)
 //!   eashlstats  [--blaze <exe>] [--blaze2 <exe>] [--data <dump.sql>] [--out <dir>]: the EASHL stats query: PostgreSQL's memory after every
 //!               group, position, board and card, and with --blaze2 the same answers from both (statsquery.rs)
+//!   dbpool      [--blaze <exe>] [--out <dir>]: PostgreSQL connections open in a rush and close after it, under a minute (dbpool.rs)
 //!   leaders     --match <rinkside-match> [--blaze <exe>] [--out <dir>] [--hold <s>]: the leaderboards by week, month and all
 //!               time and the leaders' names, with a real match server (leaders.rs)
 //!   queuecompat --blaze <A> --blaze2 <B> [--out <dir>]: a result queue folder left by A drained by B and the reverse
@@ -28,21 +29,19 @@
 //! server runs with the database off, or with `--db` on a throwaway PostgreSQL container (pg.rs).
 //! See documentation/workflows/testing-and-rigs.md.
 
-// bench and baseline measure the server with Windows APIs (metrics.rs): Windows only. The checks
-// speak TCP, HTTP and UDP and run on Linux too (blaze.rs has each OS's process control).
-#[cfg(windows)]
+// Everything runs on Windows and Linux: blaze.rs has each OS's process control, metrics.rs its measurements.
 mod bench;
 mod blaze;
 mod client;
 mod conformance;
 mod dbchecks;
+mod dbpool;
 mod eashl;
 mod fakematch;
 mod gameservers;
 mod hutchecks;
 mod leaders;
 mod lobby;
-#[cfg(windows)]
 mod metrics;
 mod midmatch;
 mod pg;
@@ -52,10 +51,8 @@ mod statsquery;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-#[cfg(windows)]
 use std::time::Duration;
 
-#[cfg(windows)]
 use serde_json::json;
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -82,10 +79,6 @@ fn now() -> (String, String) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).cloned().unwrap_or_default();
-    if cfg!(not(windows)) && matches!(cmd.as_str(), "bench" | "baseline") {
-        eprintln!("{cmd} measures the server with Windows APIs (metrics.rs): run it on Windows");
-        std::process::exit(2);
-    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo = manifest.join("../../../..").canonicalize().expect("repo root");
     let exe = match blaze::find_exe(arg(&args, "--blaze").as_deref(), &repo) {
@@ -107,8 +100,6 @@ fn main() {
         println!("wrote {}", p.display());
     };
     let exe_dir = exe.parent().unwrap_or(Path::new("."));
-    #[cfg(not(windows))]
-    let _ = (&date, &manifest, exe_dir); // bench and baseline only
     println!("Blaze under test: {}", exe.file_name().unwrap().to_string_lossy());
     match cmd.as_str() {
         "conformance" | "gameservers" | "results" | "midmatch" | "hutpacks" | "hutawards" | "hutcards" | "hutmarket" | "hutreset" => {
@@ -137,6 +128,12 @@ fn main() {
             write("leaders.json", &r);
             std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
         }
+        "dbpool" => {
+            let r = dbpool::run(&exe, &out);
+            println!("dbpool: {} passed, {} failed ({} s)", r["passed"], r["failed"], r["seconds"]);
+            write("dbpool.json", &r);
+            std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
+        }
         "eashlstats" => {
             let other = arg(&args, "--blaze2").map(|p| blaze::find_exe(Some(&p), &repo).unwrap_or_else(|e| {
                 eprintln!("{e}");
@@ -160,7 +157,6 @@ fn main() {
             write(&format!("{cmd}.json"), &r);
             std::process::exit(if r["failed"] == 0 { 0 } else { 1 });
         }
-        #[cfg(windows)]
         "bench" | "baseline" => {
             let num = |n: &str, d: u64| arg(&args, n).and_then(|v| v.parse().ok()).unwrap_or(d);
             let o = bench::Options {
@@ -205,7 +201,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|hutmarket|hutreset|bench|baseline|dbcompat|queuecompat|eashlstats [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
+            eprintln!("usage: rinkside-blaze-harness conformance|results|hutpacks|hutawards|hutcards|hutmarket|hutreset|bench|baseline|dbcompat|queuecompat|eashlstats|dbpool [--blaze <exe>] [--blaze2 <exe>] [--db] [--games] [--hut] [--hut-packs 3] [--out <dir>] [--clients 50,200,500] [--runs 3] [--idle-secs 30] [--ping-ms 2000] [--impl csharp] [--final]");
             std::process::exit(2);
         }
     }

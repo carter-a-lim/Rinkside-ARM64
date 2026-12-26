@@ -792,12 +792,18 @@ copies only add rows (`WhoReportedTuple`). `GetNextGameId` can overflow at 2^63 
 The Rust port makes the same tables with the same statements (`online/rust/crates/blazeserver/src/db/`); either
 server opens a database the other made (`rinkside-blaze-harness dbcompat`, [blaze-rust-port.md](blaze-rust-port.md)).
 
+Connections follow the load (`db/mod.rs` `Db::client`): a query takes the first shared connection that is not busy, and
+another opens in the background, up to 16, when every open one has `BUSY` = 2 queries. One unused for `IDLE` = 60 s closes;
+one always stays. Those for transactions open as needed, up to 24, and close the same way. `rinkside-blaze-harness dbpool`
+checks it; `RINKSIDE_TEST_DB_IDLE_MS` sets a shorter idle time. After 1,000 clients at once PostgreSQL went from 157 MB to
+42 MB; before 2026-12-26 it kept 170 MB, as 16 connections were taken in turn and never closed.
+
 PostgreSQL's memory (Rust server): each of a slot's connections (16 shared, up to 24 for transactions) keeps every
 different query text it ran, parsed and planned, for as long as it lives. A long text therefore costs its size times the
 connections, times two while a deploy runs both slots. The EASHL stats query (`eashl_stats::count_sql`) once repeated its
 conditions in each stat and had one text for each position: 1.3 MB a text, and production's PostgreSQL (2 GB of memory)
 was killed for it on 2026-12-23 (56 minutes without online matches). It now reads the player's counted games once (`mine`) and
-takes the position as a parameter. `rinkside-blaze-harness eashlstats` fails when a connection holds over 8 MB. On the
+takes the position as a parameter. `rinkside-blaze-harness eashlstats` fails when a connection holds over 14 MB. On the
 server, `SELECT pg_log_backend_memory_contexts(pid) FROM pg_stat_activity` writes what each connection holds to
 PostgreSQL's log (`CachedPlanSource` and `CachedPlanQuery` are these texts).
 
