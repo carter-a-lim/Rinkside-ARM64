@@ -394,7 +394,7 @@ pub fn start_local(srv: &Arc<Server>) -> Result<(), String> {
     let cfg = rinkside_node::config::Config::load(&json!({
         "public_host": public, "port_range_start": p.port_range_start, "port_range_end": p.port_range_end,
         "control": {"bind": "127.0.0.1", "port": p.zprotocol_port, "allow": allow},
-        "relay": {"command": relay, "env": env},
+        "relay": {"command": relay, "env": env, "hosts": p.relay_hosts()},
         // C#'s PortPool: an alert at 80% in use, again once use has dropped below 80%.
         "alert": {"port_use_pct": 80, "clear_pct": 80},
     }).to_string())?;

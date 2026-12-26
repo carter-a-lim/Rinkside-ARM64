@@ -77,6 +77,10 @@ pub struct Relay {
     pub env: BTreeMap<String, String>,
     #[serde(default = "ready_timeout_ms")]
     pub ready_timeout_ms: u64,
+    /// Run the matches in this many relay processes (`rinkside-relay --host`), a match on the one with the
+    /// fewest. 0: a process for each match.
+    #[serde(default)]
+    pub hosts: usize,
 }
 
 #[derive(Debug, Deserialize)]
