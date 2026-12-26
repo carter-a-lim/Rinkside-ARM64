@@ -34,6 +34,38 @@
 #include "online/client/gm-connected/gmc32.h"
 #include "online/client/gm-connected/gmc_perf.h"
 
+// sub_82A1AC98 reads the year's picks from this 16-byte array. Older
+// services assigned every pick on the way into the final priority period.
+bool nhl::gmc::DraftComplete(uint8_t* base, uint32_t picks, uint32_t count) {
+  if (!nhl_gmc32 || nhl_gmc32_offline || count != 224 || REX_LOAD_U32(picks + 8) != count) return false;
+  const uint32_t rows = REX_LOAD_U32(picks + 12);
+  if (!rows) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (static_cast<int32_t>(REX_LOAD_U32(rows + 16 * i + 8)) < 0) return false;
+  }
+  return true;
+}
+
+// The priority screen resolves the entire board synchronously. Right after an
+// advance the hub has not necessarily paged in the unowned players yet, so
+// each miss would block on player/<id>/info (over a thousand round trips).
+// Use the game's normal team/-1/players loader, including its already-loaded
+// check. Individual misses still take the original lookup path.
+void nhl::gmc::LoadDraftProspects(PPCContext& ctx, uint8_t* base) {
+  if (!kFastAdvance || advancing || !ctx.r3.u8) return;
+  PPCContext call = ctx;
+  call.r1.u64 = ctx.r1.u32 - 256;
+  const uint32_t loader = call.r1.u32 + 96;
+  call.r3.u64 = loader;
+  sub_82B0DBA8(call, base);
+  call.r3.u64 = loader;
+  call.r4.s64 = -1;
+  call.r5.u64 = 1;
+  sub_82B347B0(call, base);
+  call.r3.u64 = loader;
+  sub_82B0DC20(call, base);
+}
+
 namespace {
 // Only the full season creation loop (32 teams x 84 games / 2). The guest ignores
 // individual returns here and reads the populated calendar after the loop.

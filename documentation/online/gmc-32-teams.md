@@ -150,14 +150,19 @@ GM Connected's draft was never served (the league service had none, with 30 team
   Rig: `bagm_rights_check.ps1 -Env "NHL_TEST_NEW_DRAFT=1;NHL_TEST_CPU_DRAFT=1;NHL_WATCH=4:4,30:4"` runs a new
   draft and the CPU draft at the first league event: before the fix the watch caught sub_82B686C8 writing guest
   0x4/0x30 and the count ended at 30; after, no write and 32.
-- The service (`gmconnected.py`): `player/draftable/<year>` (the class, player ids), `team/<n>/draftpick/update`
-  (the order the game posts when a GM opens View Draft Order), each team's draft list (Set Draft Priority;
-  a default one, the class best first, for a team without), and the draft itself when the season ends
-  (`player/rookies/<year>/promoterookies`, `run_draft`): each pick in order takes the first player of its owner's
-  list still there, else the best left; the drafted player gets his team's rights on an entry deal (3 seasons,
-  with his junior club: as the league's own prospects are; one with no contract failed the off-season's roster
-  check and every advance after the draft was undone); a team drafts at most one goalie a draft and none past
-  five in its organisation; without the game's order the standings decide (worst first).
+- The [league services](gm-connected.md#112-entry-draft) preserve the game's projected order and GM edits
+  through the last priority period. The commissioner's game makes the picks on the next advance.
+  Older servers made all 224 picks one period early. On those saves, check the loaded picks in
+  sub_82B4D060 before it clears the player IDs at +8 in each 16-byte record. If all 224 are assigned,
+  sub_82B6F488 skips the selection loop and continues normal post-draft processing.
+- On a successful draft list read outside an advance, sub_83139AA0 loads unowned players through
+  sub_82B347B0. On a 32-team replay immediately after the last preparation sim this took 26 pages
+  instead of 1,385 blocking player info requests. A loaded roster is reused. Missing players still
+  fall back to the game's lookup.
+- The same replay needed 234,781 bytes for `rookies/list`. The old 204,800-byte buffer rejected even
+  HTTP 200 replies and the game retried twice before showing a connection error. Stage `replies` gives
+  sub_82A32440 a 0x82000-byte reply buffer. Copy at most 1,500 records into the game's 33,000-byte
+  destination, then free the entire temporary vector.
 - Rig: a 32-team season played to the end of the playoffs, Draft Priority and View Draft Order opened (lottery,
   Cup winner last), the draft day advanced (224 picks, 7 each, Seattle and Vegas too), then the off-season.
 - A new season's prospects (the game makes them at the season's rollover: `player/skater/add`, `player/goalie/add`
@@ -198,7 +203,7 @@ GM Connected's draft was never served (the league service had none, with 30 team
 - The other blank rows (35 of 162 on a rig league's Right Wingers tab) and the Right Wingers tab listing centres:
   the rookie list was sent without its zero fields to save room, and the game does not read a missing field as 0.
   A WHL prospect (`juniorLeague` 0) took another league's, and most likely a centre (position 0) another position. Rookies
-  (about 1,100 records, 188 KB) and draft picks (1,344, 160 KB) now go out whole, under the 200 KB reply buffer.
+  and draft picks now go out whole. See the Entry Draft above for the larger rookie reply.
   Rig: every Right Wingers row has its name.
 
 ## Scouting and junior clubs (player reports 2026-11-14)

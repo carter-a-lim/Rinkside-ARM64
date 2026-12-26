@@ -326,6 +326,16 @@ STAGE_K = [
     replace(0x82B74778, "beq cr6,0x82b747f4",
             "if (!(nhl_gmc32 && !nhl_gmc32_offline) && ctx.cr6.eq) goto loc_82B747F4;",
             "GM Connected's draft: the 16 best teams of the standings pick 17-32"),
+    # Older services made all the picks one tick early. The game clears each
+    # playerIndex as it builds the board. Check the service array before that.
+    before(0x82B4D134, "lis r11,4095",
+           "nhl::gmc::draftAlreadyMade = nhl::gmc::DraftComplete(base, ctx.r1.u32 + 80, ctx.r3.u32);",
+           "remember a complete set of picks before the board clears playerIndex"),
+    before(0x82B6F4BC, "bl 0x82b57038", "nhl::gmc::draftAlreadyMade = false;",
+           "only consider picks read in this board rebuild"),
+    before(0x82B6F4F0, "cmplwi cr6,r29,0", "if (ctx.r29.u32 && nhl::gmc::draftAlreadyMade) goto draft_done;",
+           "a league already drafted by the service must not award a second class"),
+    before(0x82B6F510, "bl 0x8289f270", "draft_done:", "run normal post-draft processing"),
     count(0x82B6F4EC, "li r28,210", 210, 224, "CPU draft: 7 x 32 picks"),
     count(0x82B6AAF0, "li r4,30", 30, 32, "a team flag per team (r1+160, room for 32 before r1+192)"),
     count(0x82A35738, "mulli r26,r11,210", 210, 224, "new year's picks: (year mod 6) x 224"),
@@ -669,9 +679,15 @@ STAGES["TRACK"] = STAGE_TRACK
 
 
 # --- League service replies: a reply longer than its buffer is an error (three tries, then "error: connection").
-# Both buffers come from the heap for the one request. A goalie's player/<id>/info is up to 5,136 bytes and a dressed
+# These buffers come from the heap for the one request. A goalie's player/<id>/info is up to 5,136 bytes and a dressed
 # player's stats/player record about 360. GM Connected only (the league service's requests), every league size.
+# rookies/list is read whole. A 1,385-prospect class already took 234,781 bytes on draft day,
+# over 0x32000. Keep all fields (including zeroes) and leave room for later seasons.
 STAGES["replies"] = [
+    imm(0x82A324A8, "lis r10,3", 196608, 524288, "rookies/list: 0x82000 bytes with the following ori"),
+    # sub_82B60848 clears 33,000 bytes at +3372. The temporary vector must still be freed in full.
+    before(0x82A32528, "bne cr6,0x82a32508", "if (ctx.r29.u32 >= 1500) goto loc_82A3252C;",
+           "rookies/list: keep the copy within 1,500 records of 22 bytes"),
     imm(0x82B2EA80, "li r10,5120", 5120, 16384, "player info: room for a goalie's reply"),
     imm(0x82B319A8, "mulli r11,r31,350", 350, 512, "player stats: room for each player's record"),
 ]
@@ -1034,6 +1050,8 @@ STAGES["MODS"] = STAGE_MODS
 # --- GM Connected advance performance ---------------------------------------------------------------
 # The blocking request and reply reader have wrappers in gmc_fixes.cpp and gmc_trace.cpp.
 STAGES["performance"] = [
+    before(0x83139BE0, "addi r1,r1,208", "nhl::gmc::LoadDraftProspects(ctx, base);",
+           "draft priorities: load missing prospects in pages before resolving the board"),
     # The JSON writer repeatedly appends to one zeroed buffer. Reuse the
     # destination length only. Keep the source scan and bounded copy intact.
     before(0x8265D45C, "bl 0x8265d4c0",

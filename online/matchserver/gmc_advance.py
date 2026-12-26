@@ -132,6 +132,7 @@ def tick_route(server, db, league, step, me, session):
         today = day(server, db, league)
         if isinstance(today, int):
             server.heal_injuries(db, league, today)
+        server.finish_draft(db, league)
         clear(db, league)
         for coll in LOG_COLLS:
             server.delete_keys(db, league, coll, server.log_keys(db, league, coll)[:-LOG_RECORDS])
