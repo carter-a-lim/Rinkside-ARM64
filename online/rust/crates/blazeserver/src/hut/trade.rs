@@ -48,7 +48,8 @@ fn ended(s: TradeState) -> bool {
 }
 
 impl Hut {
-    /// HutHelper.ReadTrade: `card` when the row already holds the listed card.
+    /// HutHelper.ReadTrade: `card` when the row already holds the listed card. The card is shown with the
+    /// reader's coach, not its owner's: it is the same to him before and after the sale.
     async fn read_trade(&self, r: &Row, reader: i64, card: Option<CardData>) -> R<ISTradeInfo> {
         let trade_id: i64 = col(r, "t_trade_id");
         let seller: i64 = col(r, "t_user_id");
@@ -56,7 +57,7 @@ impl Hut {
         let bid = self.my_bid_state(trade_id, reader).await?;
         let card = match card {
             Some(c) => c,
-            None => self.any_card(card_id).await?,
+            None => self.any_card(card_id, reader).await?,
         };
         let state = TradeState(col(r, "t_trade_state"));
         let glow = (ended(state) && bid == YourBid::CARDHOUSE_YOURBID_HIGHEST) as u8;
@@ -83,10 +84,10 @@ impl Hut {
         })
     }
 
-    async fn read_offer(&self, r: &Row) -> R<ISOfferInfo> {
+    async fn read_offer(&self, r: &Row, reader: i64) -> R<ISOfferInfo> {
         let ids: Vec<i64> = col(r, "card_ids");
         Ok(ISOfferInfo {
-            card_data_list: Some(self.cards(&ids, None, None).await?),
+            card_data_list: Some(self.any_cards(&ids, reader).await?),
             card_list: Some(ids),
             credits: col(r, "credits"),
             offer_id: col(r, "offer_id"),
@@ -186,7 +187,7 @@ impl Hut {
         let rows = self.db.rows(&sql, &a).await?;
         let mut results = Vec::with_capacity(rows.len());
         for r in &rows {
-            results.push(self.read_trade(r, user, Some(self.card(r))).await?);
+            results.push(self.read_trade(r, user, Some(self.card_for(r, user))).await?);
         }
         let total = rows.first().map(|r| r.get::<_, i64>("total_matches") as i32).unwrap_or(0);
         Ok(ISSearchResponse { search_results: Some(results), total_count: total })
@@ -546,7 +547,7 @@ impl Hut {
         })
     }
 
-    pub async fn search_offers(&self, q: &ISGetOffersRequest) -> R<Vec<ISOfferInfo>> {
+    pub async fn search_offers(&self, q: &ISGetOffersRequest, user: i64) -> R<Vec<ISOfferInfo>> {
         let mut sql = String::from("SELECT * FROM hut_offer_info WHERE trade_id = $1::bigint AND offer_state = 1");
         let mut a = vec![q.trade_id.to_string()];
         if q.num_retrieve > 0 {
@@ -560,7 +561,7 @@ impl Hut {
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let mut out = Vec::new();
         for r in self.db.rows(&sql, &a).await? {
-            out.push(self.read_offer(&r).await?);
+            out.push(self.read_offer(&r, user).await?);
         }
         Ok(out)
     }

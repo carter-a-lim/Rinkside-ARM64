@@ -196,7 +196,7 @@ impl GmConnected {
     /// The league service on `db` (gmconnected.db) with the template at `template`. The
     /// template is read now (restart_for_template needs its team count), as Python does.
     pub fn open(db: &Path, template: &str, accounts: Arc<Accounts>) -> Result<GmConnected, String> {
-        let store = Store::open(db).map_err(|e| e.0)?;
+        let store = Arc::new(Store::open(db).map_err(|e| e.0)?);
         let template = Arc::new(Template {
             path: PathBuf::from(template),
             parsed: Mutex::new((None, Instant::now())),
@@ -204,18 +204,19 @@ impl GmConnected {
         });
         let custom = Arc::new(custom::Cache::default());
         {
-            let (t, c) = (template.clone(), custom.clone());
+            let (t, c, s) = (template.clone(), custom.clone(), store.clone());
             std::thread::Builder::new()
-                .name("gmc-template".into())
+                .name("gmc-idle".into())
                 .spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(30));
+                    std::thread::sleep(store::league_idle().min(Duration::from_secs(30)));
                     t.drop_if_idle();
                     c.drop_if_idle();
+                    s.drop_idle();
                 })
                 .map_err(|e| e.to_string())?;
         }
         let g = GmConnected {
-            store: Arc::new(store),
+            store,
             template,
             custom,
             accounts,

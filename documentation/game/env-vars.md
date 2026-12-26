@@ -49,7 +49,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_KONAMI_LOG` | `1` logs each D-pad / B / A press the Konami code watcher takes in (`[konami] pad <n> pressed <U/D/L/R/B/A>`) | `online/client/profile/konami.cpp` |
 | `NHL_SCORER_BG_SHEET` | `1` draws every player card background at once (scorer card + lobby card) and logs their vertex counts | `online/client/ui/nhl_scorer_banner.cpp` |
 | `NHL_CARD_BACKGROUNDS` | `0` turns the player card backgrounds on the online player cards off | `online/client/lobby/lobby_pictures.cpp` |
-| `NHL_LOBBY_PICTURES_TEST` | `[*]<label>[=<picture url>][,...]`: offline test, treat these menu labels as players (`*` = verified) | `online/client/lobby/lobby_pictures.cpp` |
+| `NHL_LOBBY_PICTURES_TEST` | `[*][#rrggbb ]<label>[=<picture url>][,...]`: offline test, treat these menu labels as players (`*` = verified, `#rrggbb` = a leaderboard leader's name in that colour) | `online/client/lobby/lobby_pictures.cpp` |
 | `NHL_NAME_TAG_TEST` | `<rrggbb>[,<rrggbb>]`: style every indicator label with this colour and optional glow (offline rendering check) | `online/client/profile/name_tags.cpp` |
 | `NHL_NAME_TAG_GLOW` | `0` turns the name-tag halo off | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_NAME_TAG_HOLD_MS` | Milliseconds name tags stay before fading (default 3000; 0 = the game's own fade) | `online/client/profile/name_tag_hooks.cpp` |
@@ -102,7 +102,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_TIMER_RESOLUTION` | `0` skips the Windows timer-resolution request | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_FAST_BOOT` | Native default accelerates unattended startup at 4x. Set 1 to disable or >1 for continuous speed until the main menu background opens | `shared/app/fast_boot.cpp` |
 | `NHL_NO_TASKBAR_FLASH` | Any non-empty value other than `0` disables online match/loading taskbar flashes | `online/client/match/attention.cpp` |
-| `NHL_FREELIST_LOCK` | `global` restores the old global-lock path for the allocator atomics (default lock-free hooks) | `shared/runtime/freelist_lock.cpp` |
+| `NHL_FREELIST_LOCK` | `global` restores the original allocator atomics. Windows uses the global lock. Mac keeps list operations locked by head. | `shared/runtime/freelist_lock.cpp` |
 | `NHL_INPUT_POLL_MS` | Milliseconds a pad poll answer is reused (default 4; 0 = every call) | `shared/input/input_block.cpp` |
 | `NHL_PAD_TUNING_LOG` | `1`: log each changed pad 0 sample, raw -> tuned by the advanced controller settings | `shared/input/pad_tuning.cpp` |
 | `NHL_INPUT_FOCUS` | `1`: only the copy whose window is in front reads the real controller (two local copies) | `shared/input/input_block.cpp`, `shared/diagnostics/dev_pad.cpp` |
@@ -286,7 +286,7 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | `NHL_TEST_QM_BAD_SLOT` | Rig only: the n-th received input message (type 3/4) also comes through with slot -1 and must be dropped (guard off: the real one gets slot -1, the reports' crash) | `online/client/diagnostics/probe.cpp` |
 | `NHL_TEST_FANTASY_CANARY` | Rig only: `1` fills the fantasy draft object's old table room (+324..+14848) when it is made and logs whether anything wrote it when it is destroyed (`tools/e2e/fantasy_draft_check.ps1`), and logs each team block's skater / goalie counts at the league set-up | `offline/franchise/fantasy_draft_check.cpp` |
 | `NHL_GMC_EMPTY_PAGE_ORG` | `0` turns off the organisation put into a GM Connected players page before it is read (an empty page marked a garbage organisation loaded) | `online/client/gm-connected/gmc_trace.cpp` |
-| `NHL_MENU_KBM_LOG` | `1` logs each change of the keys/mouse read for the menus and each new set of buttons controller 1 gets from them (`tools/e2e/menu_kbm_test.ps1`) | `shared/input/menu_kbm.cpp` |
+| `NHL_MENU_KBM_LOG` | `1` logs keyboard and menu mouse changes, including player one’s buttons, sticks and triggers when gameplay keys change (`tools/e2e/menu_kbm_test.ps1`) | `shared/input/menu_kbm.cpp` |
 | `NHL_TEAM_SOURCE_GUARD` | `0` turns off the team-for-side native's and setter's null team-source guards (sub_82AB7010, sub_82AB7250) | `online/client/gm-connected/team_source_guards.cpp` |
 | `NHL_TEST_NULL_TEAM_SOURCE` | Rig only: the n-th sub_82AB7010 call sees no team source | `online/client/gm-connected/team_source_guards.cpp` |
 | `NHL_TEST_NULL_TEAM_SETTER` | Rig only: the n-th sub_82AB7250 (team-for-side setter) call sees no team source | `online/client/gm-connected/team_source_guards.cpp` |

@@ -4,6 +4,7 @@
 
 mod ctrlc;
 mod dedicated;
+mod host;
 mod json;
 mod lagsim;
 mod log;
@@ -22,11 +23,21 @@ use std::sync::{Arc, Condvar, Mutex};
 const LEVELS: [&str; 7] = ["Trace", "Debug", "Info", "Warn", "Error", "Fatal", "Off"];
 
 fn main() {
+    // glibc gives each thread a heap of its own (up to 8 a core) that keeps what the thread freed: a relay has about
+    // ten threads, a server hundreds of relays, and no thread allocates enough to wait for another.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: called before any other thread exists; it only sets a glibc malloc parameter.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a.as_str()) == Some("--managed") {
         let code = managed::run(&args);
         // Detached threads (receive, observers) must not hold the exit.
         std::process::exit(code);
+    }
+    if args.first().map(|a| a.as_str()) == Some("--host") {
+        std::process::exit(host::run(&args));
     }
     // .NET int.TryParse and bool.TryParse allow surrounding white space.
     let num = |i: usize| args.get(i).map(|a| a.trim().parse::<i64>().ok());
@@ -69,7 +80,7 @@ fn main() {
     // NLog's file target resolves logs/ against the exe's folder.
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     log::setup(level, false, exe_dir);
-    let (relay, handle) = match Dedicated::new(tps as u32, max as usize, port as u16, standalone, 0, None) {
+    let (relay, handle) = match Dedicated::new(tps as u32, max as usize, port as u16, standalone, 0, None, Default::default()) {
         Ok(r) => r,
         Err(e) => {
             crate::log!(log::Level::Error, "UDP bind on port {port} failed: {e}");

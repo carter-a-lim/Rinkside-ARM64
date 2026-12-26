@@ -1,23 +1,36 @@
-// Keyboard and mouse in the game's menus (shared/input/menu_kbm.cpp): keys and mouse buttons read by the
-// overlay each frame (shared/renderer/core/nhl_overlay.cpp, from ImGui's input, only while the RinkSide
-// menu is closed and nothing types) become controller 1's buttons while no match is on screen.
+// Vulkan and Metal both merge keyboard input into controller 1.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include <rex/input/input.h>
 
 namespace nhl::menu_kbm {
 
-// The setting (launcher > Settings > Advanced controller settings, key menu_kbm): on by default.
+// The setting (launcher > Settings > Controller, key menu_kbm): on by default.
 bool Enabled();
+// Use the requested present interval, including faceoffs and play before the first simulation tick.
+bool MatchKeysActive();
+#ifdef __APPLE__
+inline std::atomic<bool> editing_keys{false};
+#endif
 void SetEnabled(bool on);
 
-// Once a presented frame, from the overlay: the pad buttons the keys and mouse hold now
-// (X_INPUT_GAMEPAD_* bits), wheel notches (+ up, - down), and trigger bits (1 left, 2 right).
-void Feed(uint16_t buttons, float wheel, int triggers);
+// One presented frame. Stick directions are -1, 0 or 1 in XInput coordinates.
+struct Keys {
+  uint16_t buttons = 0;
+  uint8_t triggers = 0;  // 1 left, 2 right
+  bool gameplay = false;
+  int8_t lx = 0, ly = 0, rx = 0, ry = 0;
+
+  bool Held() const { return buttons || triggers || lx || ly || rx || ry; }
+  bool operator==(const Keys&) const = default;
+};
+void Feed(Keys keys, float wheel, bool blocked);
 
 // Map horizontal navigation onto the game's list only on a recognized tile page.
 void SetTileNavigation(bool active);
@@ -47,9 +60,8 @@ void FilterButtons(rex::input::X_INPUT_STATE* state);
 // With the setting on, an empty controller-1 slot is the keyboard's: reported connected.
 inline bool StandsIn(uint32_t user) { return user == 0 && Enabled(); }
 
-// The guest's pad read for `user` (after the real pad): in the menus, the held keys are added to
-// controller 1; with no controller there, the keyboard is controller 1, connected, so a keyboard
-// alone works.
+// Merge after tuning the real pad. A keyboard direction owns just that stick until
+// released. With no physical pad the same slot stays connected from startup.
 void Apply(uint32_t user, uint32_t* result, rex::input::X_INPUT_STATE* state);
 
 // PRESS START takes any button: from the title screen's opening (03_pressstart.big) to the next
@@ -81,7 +93,9 @@ bool ArenaVisible();
 std::string Jersey(int team);
 // The jersey pages' Apt trace ("INIT TRANSITION: artAssets/jerseys/jersey_<a>_<team>_<kit>.swf"),
 // logged on every change: the file open is only seen the first time a kit is shown.
-void OnJerseyTrace(std::string_view text);
+void OnMenuTrace(std::string_view text);
+// Native Controller Settings from either Customize or the in-match pause menu.
+bool ControllerSettings();
 // The match loading hub has loaded the match and waits for START (offline modes such as Play
 // Now; its trace "loadingScreenHub::showToggles"). Cleared in game or when a match loads.
 bool LoadingHubReady();

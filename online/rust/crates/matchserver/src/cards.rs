@@ -7,6 +7,7 @@
 //! Off (404s, no og:image tags: Python without Pillow) when the fonts or the logo can't be read.
 
 use crate::error::{api, Error, Result};
+use crate::leaders::Leaders;
 use crate::py;
 use crate::records::{Records, UNRANKED};
 use crate::warn;
@@ -99,13 +100,17 @@ impl PlayerCards {
                 v => v.clone(),
             }
         }
-        let keep: Map<String, Value> = [
+        let mut keep: Map<String, Value> = [
             "username", "rating", "rank", "placement", "role", "avatar", "games", "wins", "losses", "draws",
             "goals_for", "goals_against", "joined",
         ]
         .iter()
         .map(|k| (k.to_string(), p.get(*k).cloned().unwrap_or(Value::Null)))
         .collect();
+        // A leaderboard leader's name is drawn in their colour: a new place is a new picture.
+        if p.get("leader").and_then(Value::as_array).is_some_and(|l| !l.is_empty()) {
+            keep.insert("tag".into(), p.get("tag").cloned().unwrap_or(Value::Null));
+        }
         let raw = crate::pyjson::dumps(&sorted(&Value::Object(keep)));
         py::sha256(&raw)[..6].iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -133,9 +138,9 @@ impl PlayerCards {
     }
 
     /// The player's card (blocking: draws and may fetch the picture); 404 for no such player.
-    pub fn png(&self, records: &Records, username: &str) -> Result<Bytes> {
+    pub fn png(&self, records: &Records, leaders: &Leaders, username: &str) -> Result<Bytes> {
         let Some(assets) = &self.assets else { return api(404, "not found") };
-        let p = records.player(username)?;
+        let p = leaders.profile(records, username)?;
         let key = py::lower(&py::str_of(&p["username"]));
         let ver = Self::version(&p);
         let now = py::now();

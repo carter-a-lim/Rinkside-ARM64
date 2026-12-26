@@ -610,20 +610,29 @@ std::optional<std::string> FetchDiscordAppId() {
   return id;
 }
 
-std::optional<std::vector<OnlinePicture>> FetchOnlinePictures() {
+std::optional<OnlinePlayers> FetchOnlinePictures() {
   Client& c = TheClient();
   if (!c.Available()) return {};
   Reply r = Request(c.Endpoint(), c.Token(), L"GET", L"/api/online");
   if (r.status != 200 || !r.body.is_object()) return {};
-  std::vector<OnlinePicture> out;
+  OnlinePlayers out;
   if (auto it = r.body.find("players"); it != r.body.end() && it->is_array()) {
     for (const Json& e : *it) {
       if (!e.is_object()) continue;
       std::string name = StringOr(e, "username");
       const auto verified = e.find("verified");
       if (!name.empty())
-        out.push_back({std::move(name), StringOr(e, "avatar"),
+        out.players.push_back({std::move(name), StringOr(e, "avatar"),
                        verified != e.end() && verified->is_boolean() && verified->get<bool>()});
+    }
+  }
+  if (auto it = r.body.find("leaders"); it != r.body.end() && it->is_object()) {
+    for (const auto& [name, tag] : it->items()) {
+      if (name.empty() || !tag.is_object()) continue;
+      const auto glow = tag.find("glow");
+      if (glow == tag.end() || !glow->is_number_integer()) continue;
+      const auto rgb = glow->get<int64_t>();
+      if (rgb >= 0 && rgb <= 0xFFFFFF) out.leaders.emplace_back(name, uint32_t(rgb));
     }
   }
   return out;

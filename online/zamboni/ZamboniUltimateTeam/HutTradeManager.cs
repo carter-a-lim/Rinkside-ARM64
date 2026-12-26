@@ -126,7 +126,7 @@ public static class HutTradeManager
         {
             if (totalCount == 0) totalCount = Convert.ToInt32(reader["total_matches"]);
             // The card is in the row (c.*); its card_id and user_id columns come after the trade's.
-            results.Add(await HutHelper.ReadTrade(reader, searcherUserId, HutHelper.ReadCardData(reader)));
+            results.Add(await HutHelper.ReadTrade(reader, searcherUserId, HutHelper.ReadCardData(reader, searcherUserId)));
         }
 
         return new ISSearchResponse
@@ -886,7 +886,7 @@ public static class HutTradeManager
     }
 
 
-    public static async Task<List<ISOfferInfo>> SearchOffersAsync(ISGetOffersRequest request)
+    public static async Task<List<ISOfferInfo>> SearchOffersAsync(ISGetOffersRequest request, long userId)
     {
         List<ISOfferInfo> results = new List<ISOfferInfo>();
 
@@ -906,7 +906,7 @@ public static class HutTradeManager
 
         while (await reader.ReadAsync())
         {
-            results.Add(await HutHelper.ReadOffer(reader));
+            results.Add(await HutHelper.ReadOffer(reader, userId));
         }
 
         return results;

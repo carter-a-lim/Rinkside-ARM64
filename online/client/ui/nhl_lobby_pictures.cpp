@@ -99,6 +99,17 @@ void DrawPerson(ImDrawList* draw, rex::ui::ImGuiDrawer* drawer, const std::strin
                 (ink & ~IM_COL32_A_MASK) | (ImU32(255 * alpha) << IM_COL32_A_SHIFT), letter);
 }
 
+void DrawNameHalo(ImDrawList* draw, ImFont* font, float size, ImVec2 at, uint32_t rgb, float alpha, const char* text) {
+  constexpr float kRings[2][2] = {{0.13f, 0.09f}, {0.06f, 0.18f}};  // radius per font size, opacity
+  constexpr float kD = 0.7071f;
+  constexpr float kTaps[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {kD, kD}, {-kD, kD}, {kD, -kD}, {-kD, -kD}};
+  for (const auto& ring : kRings) {
+    const ImU32 c = IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, int(255 * ring[1] * std::clamp(alpha, 0.0f, 1.0f)));
+    for (const auto& tap : kTaps)
+      draw->AddText(font, size, ImVec2(at.x + tap[0] * ring[0] * size, at.y + tap[1] * ring[0] * size), c, text);
+  }
+}
+
 // The verified badge: a blue eight-point seal (a disc and two squares, one turned
 // 45 degrees) with a white check mark, `diameter` across.
 void DrawVerifiedBadge(ImDrawList* draw, ImVec2 center, float diameter, float alpha) {
@@ -170,12 +181,15 @@ void NhlLobbyPictures::OnDraw(ImGuiIO& io) {
       const float l = origin.x + t.x0 * scale, r = origin.x + t.x1 * scale;
       const float x = t.align == 1 ? r - extent.x : t.align == 2 ? (l + r - extent.x) / 2 : l;
       const float y = origin.y + t.y * scale + (t.size * scale - size) * 0.5f;
-      const uint32_t rgb = t.role == nhl::lobby_pictures::CardText::kLabel ? 0xC4C9CF : 0xFFFFFF;
+      const auto leader = t.role == nhl::lobby_pictures::CardText::kName ? nhl::lobby_pictures::LeaderColor(card.gamertag)
+                                                                         : std::nullopt;
+      const uint32_t rgb = leader ? *leader : t.role == nhl::lobby_pictures::CardText::kLabel ? 0xC4C9CF : 0xFFFFFF;
       const auto col = [&](uint32_t c, float a) {
         return IM_COL32((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, int(255 * a * card.alpha));
       };
       const float off = std::max(1.0f, scale);
       draw->AddText(font, size, ImVec2(x + off, y + off), col(0x000000, 0.55f), t.text.c_str());
+      if (leader) DrawNameHalo(draw, font, size, ImVec2(x, y), rgb, card.alpha, t.text.c_str());
       draw->AddText(font, size, ImVec2(x, y), col(rgb, 1.0f), t.text.c_str());
     }
   }

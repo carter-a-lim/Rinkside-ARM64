@@ -10,6 +10,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#ifdef __APPLE__
+#include <rex/kernel/object/kernel_thread.h>
+#endif
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -24,6 +27,16 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto kGiveUp = std::chrono::seconds(1);
 constexpr uint32_t kClosing = 3;  // the movie player's state (+752)
+
+void WaitForBuffer() {
+#ifdef __APPLE__
+  // Quitting the title can stop the workers before the movie switches to
+  // kClosing. A host sleep here would keep the decoder alive indefinitely.
+  rex::kernel::KernelThread::SleepFor(std::chrono::milliseconds(1));
+#else
+  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
+}
 
 bool TestStuck() {
   static const bool on = std::getenv("NHL_TEST_MOVIE_STUCK") != nullptr;
@@ -52,7 +65,7 @@ extern "C" REX_FUNC(sub_8278AFD8) {
         ctx.r3.u64 = 0;
         return;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      WaitForBuffer();
     }
   }
   __imp__sub_8278AFD8(ctx, base);
@@ -71,7 +84,7 @@ extern "C" REX_FUNC(sub_827BEC68) {
                   need - int32_t(REX_LOAD_U32(pool + 20)), all);
       return;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    WaitForBuffer();
   }
   __imp__sub_827BEC68(ctx, base);
 }

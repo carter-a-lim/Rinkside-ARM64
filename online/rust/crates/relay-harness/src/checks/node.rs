@@ -187,11 +187,12 @@ pub fn node(t: &mut T, exe: &Exe) -> R {
             break p;
         }
     };
+    let hosted = crate::relay::HOSTED.load(std::sync::atomic::Ordering::Relaxed);
     let exe_path = std::fs::canonicalize(&exe.path).unwrap_or(exe.path.clone());
     let cfg = json!({
         "public_host": "127.0.0.1",
         "port_range_start": base, "port_range_end": base + 4,
-        "relay": {"command": exe_path, "work_dir": dir, "env": {"NHL_DEDICATED_BIND": "127.0.0.1"}},
+        "relay": {"hosts": hosted as usize, "command": exe_path, "work_dir": dir, "env": {"NHL_DEDICATED_BIND": "127.0.0.1"}},
         "link": {"connect": blaze_l.local_addr().unwrap().to_string(), "node_id": "harness-1", "key_file": key_file, "site": "local"},
         "ticklog": {"dir": dir.join("ticks"), "url": server.url()},
     });
@@ -257,7 +258,11 @@ pub fn node(t: &mut T, exe: &Exe) -> R {
     t.check(b.recv("player_leaving").is_some_and(|v| v["slot"] == 1), "and its player_leaving comes back")?;
     b.send(json!({"t": "destroy", "id": 5, "uuid": g1}));
     t.check(b.recv("result").is_some_and(|r| r["status"] == "ok"), "destroy answers ok")?;
-    t.check(until(5000, || !process_alive(pid)), "the relay exits after destroy")?;
+    if hosted {
+        t.check(until(5000, || !udp_bound(port)) && process_alive(pid), "the match ends after destroy, its host stays")?;
+    } else {
+        t.check(until(5000, || !process_alive(pid)), "the relay exits after destroy")?;
+    }
     t.check(until(2000, || !udp_bound(port)), "its port is free")?;
     let shipped = np.expect("ticklog_shipped", 20000, |v| v["uuid"] == g1).ok_or("no ticklog_shipped")?;
     let file = store.lock().unwrap().get(g1).cloned().unwrap_or_default();

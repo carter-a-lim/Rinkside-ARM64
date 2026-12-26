@@ -27,6 +27,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/input/keyboard_gamepad.h"
+#include "shared/app/macos/keyboard.h"
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/frontend/modern_teams.h"
 #include "online/client/spectating/spectate_ui.h"
@@ -64,10 +65,18 @@ bool NhlSkipSceneParameterVtableRelease(PPCRegister& target) {
   // sub_82C7D7A0 writes this vtable into its scene parameter. It is an
   // immutable table in the title image and has no reference count to release.
   constexpr u32 kSceneParameterVtable = 0x8209EB90;
-  if (target.u32 != kSceneParameterVtable) {
+  // sub_82623E18 atomically decrements a word at reference + 24.
+  // The low 64 KiB are mapped for guest compatibility, but never hold
+  // objects. A reference of 5 traps repeatedly at 0x1D on Apple Silicon.
+  const u32 ref = target.u32;
+  const uint64_t counter = uint64_t(ref) + 24;
+  if (ref != kSceneParameterVtable && ref >= 0x10000 && counter + sizeof(u32) <= (1ull << 32) &&
+      counter % sizeof(u32) == 0) {
     return false;
   }
-  REXLOG_WARN("NHL scene cleanup: skipped a reference to the scene parameter vtable");
+  static std::atomic<unsigned> skipped{0};
+  if (skipped.fetch_add(1, std::memory_order_relaxed) < 4)
+    REXLOG_WARN("NHL scene cleanup: skipped invalid reference {:08X} at 8322CDF8", ref);
   return true;
 }
 
@@ -82,6 +91,7 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     const auto fe = guest_path.rfind("\\fe\\");
     if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
+    if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
     nhl::chat::OnAssetOpen(guest_path);
@@ -318,11 +328,13 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     auto last_status = Status::Waiting;
     int fps = 0;
     bool first = true;
+    nhl::mac::Keyboard keyboard;
     const auto run_frame = [&] {
       if (!RunFrame()) {
         return false;
       }
       nhl::social::Tick(fps);
+      keyboard.Update(GetUI(), automated);
       if (direct && !nhl::netplay::Active()) {
         return abort_session("Could not start direct play. Check the host address and UDP port.");
       }
@@ -381,12 +393,8 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       }
       return true;
     };
-    if (!std::getenv("NHL_VPAD_STDIN")) {
-      nhl::KeyboardGamepad keyboard;
-      while (run_frame()) {
-        const bool* keys = SDL_GetKeyboardFocus() ? SDL_GetKeyboardState(nullptr) : nullptr;
-        keyboard.Update(nhl::social::Capturing() ? nullptr : keys);
-      }
+    if (!automated) {
+      while (run_frame()) {}
       return;
     }
 

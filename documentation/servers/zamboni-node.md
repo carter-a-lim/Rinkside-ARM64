@@ -72,6 +72,7 @@ never held across I/O or waits; poisoned locks are still taken (`node::lock`).
 | `relay.work_dir` | node cwd | |
 | `relay.env` | `{}` | Extra env for relays (for example `NHL_DEDICATED_*`; the relay also inherits the node's env) |
 | `relay.ready_timeout_ms` | 5000 | |
+| `relay.hosts` | 0 | Run the matches in this many `rinkside-relay --host` processes, each new match on the one with the fewest. 0: a process for each. Blaze's own provider: one for each CPU on Linux (`RelayHosts` in its config) |
 | `alert.port_use_pct`, `alert.clear_pct` | 80, 70 | `clear_pct <= port_use_pct <= 100` |
 | `link.connect` | unset | `host:port` of Blaze's NodeLinkPort (3940 in the design) |
 | `link.node_id`, `link.site` | unset | letters, digits, `-`, `_`, `.`; `site` is the ping site this node serves |
@@ -162,6 +163,22 @@ node's environment (so it is the same value Blaze signs observer tokens with, if
 logged as a warn `relay_log`; when stdout closes it polls `try_wait` (20 ms) and calls `on_exit`.
 `stop`: starts a 5 s kill timer (`KILL_AFTER`), writes `{"cmd":"stop"}` and closes stdin (EOF also stops the
 relay). `kill` forces termination. Stdin EOF as stop means relays never outlive the node.
+
+### Many matches in one process (`relay.hosts`, relay/src/host.rs)
+
+`rinkside-relay --host` runs many matches: contract B's lines both ways, each with its match's port first
+(`{"m":17700,"cmd":"open","max_players":2,"game_id":7,"ticklog":"<dir>"}`, then the usual commands; events the same, and
+`{"m":17700,"ev":"closed","code":0}` for what was the process's exit, 3 for a taken port). Log lines start `<port>|`.
+
+- One thread runs every match's ticks. The 33 ms are cut into 16 slices, each match keeps one: a slice's matches run on one wake.
+  Nothing there may wait: output is queued for writer threads, a match that ends is taken down on a thread of its own.
+- On Linux the tick reads its socket itself with the kernel's arrival times (dedicated/drain.rs), so no thread wakes for a packet.
+- One thread takes every match's TCP connections (observer/accept.rs), one moves old spectator blocks to disk; an observer's
+  fan-out thread starts with the first observer. A match nobody watches has no thread of its own.
+- A host that dies ends its matches as abnormal (void, no forfeit) and the next match starts a new one. One that does not stop a
+  match in 10 s, or never answers an open, gets no more matches (`relay_host_stuck`).
+- 200 1v1 on one core (2026-12-26, Ryzen 7950X3D): 45 % with a process each, 24 % once the tick read the socket, 11 % in a host;
+  private memory 68, 52 and 6 MB. `rinkside-relay-harness` takes `--hosted` for its checks and its bench (`--hosts n`).
 
 ## link.rs and auth.rs: contract C (M2)
 

@@ -75,6 +75,8 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Boot smoke test of an installed exe | `tools/tests/smoke_boot.ps1` (test: `tools/tests/test_smoke_boot.ps1`) |
 | Discord report channels -> GitHub issues (`IssueBot`): the real bot against stand-in Discord/GitHub/OpenAI APIs | `py online/matchserver/issuebot_rig.py` (`out/issuebot-rig/report.md`, `result.json`); `--bot <rinkside-bot exe> --compare <a Python run's --out>` needs the Rust port to do exactly the same ([../servers/matchserver.md](../servers/matchserver.md), "Report channels to GitHub issues"); `--openai-key-file <file> --out out/issuebot-rig-live` judges with the real OpenAI model (~9 calls) |
 | Match server unit/E2E tests | `online/matchserver/test_*.py`, run with `python -m unittest discover -s online/matchserver -v` |
+| Leaderboards by period and the leaders' glowing names in the game: both leaderboard screens through their period dropdowns, one copy on local Rust servers | `tools/e2e/leaderboards.ps1 -Out <dir> -GameRoot <game> -PgBin <dir>`: `summary.txt`, `result.json`, a screenshot per step |
+| The same on the website, in headless Chrome | `rinkside-blaze-harness leaders --match <rinkside-match> --out <dir> --hold 600`, then `node tools/e2e/leaderboards_page_test.mjs <run dir> <site>`: `result.json`, screenshots in both themes and at a phone's width |
 | Admin dashboard page (/admin) in real headless Chrome | `node tools/e2e/admin_page_test.mjs <run dir> [chrome exe]`: throwaway match server with one admin; checks no script error, dashboard and every tab for the admin, the gate for a non-admin and signed out; writes `shot-*.png`, `result.txt` |
 | Controller plugged in after start is player 1 | `powershell -File tools\e2e\late_controller.ps1 -GameRoot <game> -Dir <run dir>`: plugs a ViGEmBus virtual Xbox 360 pad once the language picker is up and drives the boot menus with it alone; checks it is player 1, reaches the main menu, a second pad pressed later does not take player 1, and the game never asks about user 1; writes `late.log`, `result.txt`. Needs ViGEmBus and a `Nefarius.ViGEm.Client.dll` (`-ViGEmClient`; default DualSenseX's copy) and a build with `tools/sdk/rexglue-sdl-player-one-slot.patch` |
 | Blaze / relay isolated C# tests | `tools/test_*.ps1` + `tools/test_*.cs` (compiled with `csc.exe`, no test framework) |
@@ -82,11 +84,13 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Rust launcher / node tests | Run `cargo test --release --workspace -q` separately in `launcher/` and `online/rust/` |
 | Rust node end-to-end against real relays | `tools/tests/test_orchestrator_e2e.ps1` / `.cs` |
 | Black-box relay checks and benchmark (C# or Rust relay) | `online/rust/crates/relay-harness` (section 9, "Relay harness") |
+| A server update over matches in progress (setup.sh, nhl-blaze-deploy, rollback) | `tools/deploy/test/switch.sh <old package> <new package> <harness folder>` as root in WSL or on Linux (systemd-container, debootstrap): a throwaway Ubuntu with real systemd and PostgreSQL, no network; about 95 s; `$WORK/results.log` and each service's log. The Docker one for the C# server is `slots.sh` |
 | The Rust harnesses on Linux | Docker commands in section 10, "The Rust harnesses on Linux (Docker)"; results and glibc in [../servers/rust-linux.md](../servers/rust-linux.md) |
 | Blue/green deploy script tests in containers | `tools/deploy/test/slots.sh`, `tools/deploy/test/staging.sh` |
 | Blaze handlers over the real protocol: before sign-in, signed in, connection dropped mid-command; HUT viewCards list kinds; no handler exception in the server log | `tools/tests/test_blaze_protocol.ps1`, `tools/tests/test_blaze_protocol_client.cs` (throwaway database on the portable PostgreSQL, port 16867; artifacts in `out/blaze-protocol-<time>`) |
 | Hockey Ultimate Team's menus in the game: hub (no Team of the Week item), Stats > Leaderboards and Challenge Team on a row, Friends Records, Player Statistics, Team Overview; fails on a refused or unknown CardHouse/Stats request or a missing screen (on a running rig: `online_test.ps1 -Keep`, `online_local.ps1 -DevPad`, a club made) | `tools/e2e/hut_menus_e2e.ps1` (artifact `out/hut-menus/<date>/`: a screenshot a step, `sheet.png`, `report.md`) |
 | Legacy cards play with the shipped game's ratings (`-Watch`: a third copy spectates the HUT match, with the same teams and in step): two copies make HUT clubs, six Legacy cards go into the lineups, an online game is played; fails unless both copies give all six the same original ratings and the sync check finds no difference | `tools/e2e/hut_legacy_ratings.ps1 -Out <dir> -GameRoot <game> -PgBin <dir>` (about 5 minutes) | `<Out>/summary.txt`, screenshots, both logs |
+| An AFK Single Player HUT game pays no coins, a played one does: two copies play a game at once, two of the cases AFK, AFK locked to goalie, a looped macro and playing as goalie (`-Cases`); fails unless all but the last show and are paid 0 and playing its award. `-Cases limit`: a club with 500 coins left of the day's offline limit is paid 500 and told so (about 10 min a run) | `tools/e2e/hut_afk_coins.ps1` |
 | Blue/green slots on this PC (processes, no Docker) | `tools/tests/test_slot_processes.ps1`, `tools/tests/test_slot_client.cs`, `tools/tests/test_slot_matchserver.py` |
 | CI definitions | `.github/workflows/ci.yml`, `ci-linux.yml` |
 | Test-only environment switches | section "NHL_* test switches" below |
@@ -393,7 +397,7 @@ Needs Python 3 (`py`), the dev build, and the Blaze server built with the .NET 8
 | Param | Meaning |
 |---|---|
 | `-Role1/-Role2 dev|donator`, `-Rating1/-Rating2` | gamertag role and starting Elo (seeded straight into the SQLite db; a rated player gets `ranked_games = MAX(.., 5)`, i.e. placed) |
-| `-Count 2..4` | game copies Player1..PlayerN |
+| `-Count 1..12` | game copies Player1..PlayerN |
 | `-Database <conn>` | PostgreSQL connection for Blaze (EASHL clubs, HUT) |
 | `-Server <ipv4>` | address the games reach Blaze at (a test proxy); also sets `ListenIp` |
 | `-Tunnel` | tickets from `/api/game-ticket`; copies get `NHL_ONLINE_TUNNEL=127.0.0.1:47801` + `NHL_ONLINE_TICKET` |
@@ -502,7 +506,7 @@ One command per line:
 |---|---|
 | `A B X Y START BACK GUIDE UP DOWN LEFT RIGHT LB RB LS RS [ms]` | tap the button (held 120 ms by default). `GUIDE` = 0x0400, the Xbox button that opens the F1 menu. Logs to `shared/diagnostics/menu_probe.cpp` (`press`/`release`) and `online/probe.cpp` `OnPress` |
 | `LT [ms]`, `RT [ms]` | trigger fully pulled (255) for ms (default 120) |
-| `LT on`, `LT off` (and `RT`) | pull and hold, let go: the menus' dropdown lists stay open only while their trigger is held |
+| `LT on`, `LT off` (and `RT`, and any button: `LB on`) | pull and hold, let go: the menus' dropdown lists stay open only while their trigger or bumper is held |
 | `LX|LY|RX|RY <v> [ms]` | stick axis held at v (-32768..32767) for ms (default 500) |
 | `wait <ms>` | sleep (blocks the command thread, later lines wait) |
 | `tick <n> [button [ticks]]` | wait until the match's A tick n has started (needs `NHL_DEV_BENCHSEED`; `nhl::dev::BenchATicks()`); with a button, hold it from A tick n for `ticks` A ticks (default 4), timed by the sim so the game sees the press on the same state in every run |
@@ -598,7 +602,12 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
   round trips and loss counted against the profile with a tolerance), `ctrlc` (a standalone relay in its own process
   group gets CTRL_BREAK on Windows, SIGINT elsewhere: exit 0, `Shutting down...`, `Server stopped`, Disconnect to the
   player, tick log `end` line),
+  `observer-late-join` (a 30 s match watched from its first round and joined late twice: every round arrives, and the
+  relay keeps only the newest 256 KB in memory),
   `deadlines` (30 s silent before the match, 60 s load deadline, 5 s stall in the match, 60 s never in the match).
+- `--hosted` (conformance and bench): the matches run in `rinkside-relay --host` processes, as Blaze runs them on Linux.
+  Bench sizes: `--hosts n`, `--players 2,6`, `--pump-ms n` (the harness wakes its players that often, one thread for
+  many: 5,000 matches need `--pump-ms 8` and about 13 of this PC's cores for the harness alone).
 - `bench --exe <relay> [--runs 3] [--seconds 20] [--matches 4] [--same-phase] [--baseline <json>]`: 4 concurrent
   matches of 2, 3 and 6 synthetic players (ZamboniSynth's input pattern), one managed relay process per match as the
   node runs them; samples every relay's CPU time, working set and private bytes every 100 ms, the machine's busy time
@@ -618,8 +627,7 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
 - `machine`: the machine info both reports carry (CPU, cores, RAM, OS, .NET and rustc versions, git commit; no host or
   user names).
 
-Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); the 32 MB observer spill to disk (inputs are now
-capped at 252 bytes, so filling it through a relay takes about 12 minutes of play); NAT port changes beyond one stray
+Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); NAT port changes beyond one stray
 endpoint; the Blaze side of the node link (`test_node_link.cs`, Blaze code); `test_observers.cs` (Blaze's observer
 tickets); timing equality with and without observers (too noisy on a shared machine).
 
@@ -799,15 +807,24 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
 - `hutcards` (15 s, needs PostgreSQL; part of `conformance --db`): head coach cards (name, picture, boosts, rarity, a squad's own coach,
   the auction search), Change Team cards (applied, refused, sold, a new card set) and that every card is sent with all its stats and strings.
 - `hutmarket` (20 s, needs PostgreSQL; part of `conformance --db`): the auction house (bids, Buy Now, card offers, each
-  refusal's error, a card re-rated while listed) and that every Single Player opponent has 18 skaters and 2 goalies,
+  refusal's error, a card re-rated while listed), that a traded card is the same to both clubs before and after, and that every Single Player opponent has 18 skaters and 2 goalies,
   with clubs whose lineup is broken in six ways.
 - `hutreset` (under a minute, needs PostgreSQL; part of `conformance --db`): a server start on an older `ClubsGeneration` deletes
   every club, and a new one gets its coins, starter pack, squad and market.
 - `hutawards` (about 4 minutes, the shortest game that pays; needs PostgreSQL): the award rates sent to the game and the coins
-  of finished HUT games, offline, online and over the cap.
+  of finished HUT games, offline, online, over the cap, and under, at and a day after the daily limit on offline coins.
+- `leaders --match <rinkside-match> [--hold s]` (about 10 s, needs PostgreSQL; `leaders.rs`): the leaderboards by period end to
+  end, this Blaze and a real match server asking each other. EASHL games a second or a minute on each side of the week's and
+  the month's start, read as the game does (by place in the tree) and as the website does, then the leaders' tags. Last, 585 players and 14,000
+  made-up reports (production's size): the first count of every board must answer in 5 s (`boards-full.json`, to compare two
+  builds; `postgres-slow.log`). PostgreSQL built without LLVM has no JIT, so a JIT slowdown shows only on one that has it.
+- `dbpool` (under 30 s, needs PostgreSQL; `dbpool.rs`): 48 clients ask at once, go quiet, ask again as connections close, and
+  after PostgreSQL dropped every connection. The HUT checks with `RINKSIDE_TEST_DB_IDLE_MS=50`, and the match harness' `gmc`
+  checks with `RINKSIDE_TEST_LEAGUE_IDLE_MS=5`, run with connections and parsed leagues dropped all the time.
+- `bench` runs on Linux too (2026-12-26): `--blaze` a script with `exec taskset -c 0,2 <server>` holds the server to two cores.
 - `eashlstats [--blaze2 B] [--data dump.sql]` (about 25 s with two builds, needs PostgreSQL; `statsquery.rs`): every EASHL stat group
   at every position, every player's career and lobby card, and the player boards, over 60 players and 600 made-up games, then
-  again with later columns and tables missing. Fails when a database connection holds over 8 MB afterwards. With `--blaze2`
+  again with later columns and tables missing. Fails when a database connection holds over 14 MB afterwards. With `--blaze2`
   (a build from before the change) both must give the same answers, listed in `differences-*.txt` if not: run it for any change to
   `eashl_stats::count_sql`. `--data` (with `RINKSIDE_PG_BIN` only) asks about a `pg_dump` of `reports_otp`, `games`,
   `eashl_games`, `eashl_outcomes`, `eashl_walkovers`, `forfeits` and `forfeit_players` instead (571 players: 110 s). 2026-12-23, that data,
@@ -824,7 +841,8 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   result): pairs make a lobby (createGame, joinGame, the host starts it), both leave, then every client searches for a
   Versus match at once and waits for its game; latency per step (`steps_ms`: create_game, join_game, join_to_setup,
   advance_game_state, remove_player, start_matchmaking, search_to_game, the last bound by the 5 s matchmaking tick)
-  and the phase's CPU and memory (`games.phase`). `--relayed`: `--games` with every game on an H2H relay (the
+  and the phase's CPU and memory (`games.phase`). `--dedicated`: `--games` with every game on `rinkside-relay`, as in
+  production (`--clients 10000` makes 5,000 matches). `--relayed`: `--games` with every game on an H2H relay (the
   provider in the server's process, ZamboniTopology Relayed), so each create and join also goes through ZProtocol.
   `--db`: the server on a PostgreSQL container emptied before each run
   and seeded with 50 clubs; after sign-in each client saves and loads a user setting and lists clubs (`findClubs`),
@@ -1041,6 +1059,36 @@ normal launch behavior. The November 26 runner uses 2000 ms.
 180 seconds after faceoff entry, within the total budget) before starting
 `-PlaySeconds`. Faceoff countdown time is excluded from the gameplay period.
 
+
+## Keyboard gameplay check
+
+On Windows or Proton, enable **Settings → Controller → Keyboard controls** and launch the Vulkan
+game with `NHL_MENU_KBM_LOG=1` and no scripted pad. Save the game log and a screenshot of
+Side Select for each run.
+
+1. With no pad attached, start Play Now using the keyboard. Move the single player icon to a
+   team. Once play starts, hold W+D and J+K together. The latest `[menu-kbm] player 1 in play`
+   line should show `ls=(23170,23170) rs=(-23170,-23170)` with `buttons=0000`.
+2. Release all four keys. Check that both sticks center. Press 3 and check that `rt` goes
+   to 255 and back to 0. Press Tab to pause and use the arrows and Space to resume.
+3. Open F1 while skating. Check that the sticks center and stay centered when closing F1
+   until the held keys are released. Repeat after switching windows.
+4. Repeat with one physical controller connected. Side Select should still have one player.
+   Hold the physical right stick off center, then press W. Only the left stick should switch to
+   keyboard control. Release W and check that the physical left stick controls skating again.
+5. In **Customize → Settings → Controller Settings**, press K and confirm the screen stays
+   on the controller preset. Click **Keyboard settings** and bind A to Backspace. Its former
+   Space binding should move to the alternate B row. Return to the game without changing
+   the native preset. Check that Space still confirms in menus, Backspace sends A on the ice
+   and K moves the skill stick down without opening settings.
+6. Check that F1 has no Controller tab. Restart the same profile and check the bindings
+   again in **Controller Settings → Keyboard settings**. Restore keyboard
+   defaults and check that Space sends A immediately. Save a copy of `nhl_enhancements.ini`
+   before and after restoring defaults and check that `pad_remap` stays unchanged.
+7. From a paused game, open Controller Settings and click Keyboard settings. Set **Open chat
+   (online)** to G. Back out and resume play. Check that the button disappears and G opens
+   nothing offline. With an online chat room available, G should open an empty draft and Enter
+   should no longer open one. Verify Enter still sends, Esc cancels and Tab switches rooms.
 
 ## Controller lobby checks
 

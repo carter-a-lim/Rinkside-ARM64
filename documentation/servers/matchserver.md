@@ -192,6 +192,9 @@ Path order below follows `_dispatch`. Prefix match rules are noted; first match 
 | GET | `/api/modes` | none | `{"modes": [...]}` |
 | GET | `/api/matches/<id>` | none | match record (`Records.match_info`) |
 | GET | `/api/leaderboard?mode=&limit=` | none | default mode `ranked_versus`; limit 1-200; placed players only for ranked |
+| GET | `/api/leaderboard?period=all\|month\|week` | none | Rust server only: ranked games settled since the 1st or Monday 00:00 UTC, by the rating gained (`change`), placed or not; 400 for another period or an unranked mode |
+| GET | `/api/leaders` | none | Rust server only: `{"leaders": {name: {place, period, board}}}`, the best place of everyone in the first three of a board (see Leaders) |
+| GET | `/api/eashl/players?period=&board=` | none | Rust server only: one EASHL player board (`ClubPlayerPointsLB` ...) of a period, its rows, `min_games`, and every board's name; 503 while Blaze has not answered |
 | GET | `/api/eashl` | none | EASHL clubs by points + latest 12 club games |
 | POST | `/api/server/club-game` | server key | finished EASHL club game; idempotent via `Idempotency-Key` (`_server_post`) |
 | GET | `/api/players` | none | every account with rating, record, placement, live `status`; cached (`players_raw`) |
@@ -305,6 +308,14 @@ Gotchas:
 ### Friends
 Table `friends(user_id, friend_id, accepted, created)`: accepted friendship = two rows; request = one `accepted=0` row; asking back accepts. `user_for_xuid` rebuilds a
 XUID map from all users (cached 5 s; `forget_names` after a rename).
+
+### Leaders (Rust server only: `matchserver/src/leaders.rs`)
+The first three of each board and period (Ranked Versus, the seven EASHL player boards; all-time, this month, this week)
+have a glowing name: gold, silver or bronze for their best place (`COLORS`), over the rank's and the staff's colours. A zero, or
+a rating not gained in the period, leads nothing. The EASHL boards come from Blaze's `/boards` (`--blaze-api`, the observer key),
+fetched in the background when something asks and kept 5 minutes; without them the ranked leaders still show. `Leaders::profile`
+puts the colour in a profile's `tag` (names on the ice and in chat, share picture) and lists the places in `leader`;
+`/api/online` has `leaders: {name: {color, glow}}` for the game's menus, online or not, when there are any.
 
 ### Records
 Matches, stats and clubs in the accounts DB. `server_result` inserts a match as `reported` then `_apply_locked` marks it `confirmed`; only `ranked_versus` runs `_count_locked`
@@ -460,7 +471,7 @@ Static files served by `Handler._static` (path traversal blocked by checking `WE
 
 | File | Purpose |
 |---|---|
-| `web/index.html` | single-page website (~1600 lines of inline CSS/JS): hero with live count; sections `#online` (ranks, online and in-game counts, no names), `#lobbies` (games, Watch button, 2D rink via `EventSource` on `/api/rink/<id>/stream`), `#standings`, `#clubs`, `#results`, `#start`, `#discord`; sign-in/account/friends cards; profile view at `/player/<name>` (client-side route). Calls `/api/online`, `/api/lobbies`, `/api/summary`, `/api/leaderboard`, `/api/eashl`, `/api/players/<name>[/history|/vs/..]`, `/api/me`, `/api/login`, `/api/friends`, `/api/discord/*`, `/api/account/username`, `/api/password`, `/api/spectate`, `/api/spectate/status`. Session in `localStorage` key `rs-session`; theme key `rs-theme`. Meta tags are rewritten per player by `_player_page` |
+| `web/index.html` | single-page website (~1600 lines of inline CSS/JS): hero with live count; sections `#online` (ranks, online and in-game counts, no names), `#lobbies` (games, Watch button, 2D rink via `EventSource` on `/api/rink/<id>/stream`), `#standings` (Ranked Versus and the EASHL player boards, each by period; `#boardPeriod`, `#prosPeriod`, `#prosBoard`), `#clubs`, `#results`, `#start`, `#discord`; sign-in/account/friends cards; profile view at `/player/<name>` (client-side route). Calls `/api/online`, `/api/lobbies`, `/api/summary`, `/api/leaderboard`, `/api/eashl`, `/api/players/<name>[/history|/vs/..]`, `/api/me`, `/api/login`, `/api/friends`, `/api/discord/*`, `/api/account/username`, `/api/password`, `/api/spectate`, `/api/spectate/status`. Session in `localStorage` key `rs-session`; theme key `rs-theme`. Meta tags are rewritten per player by `_player_page` |
 | `web/admin.html` | admin dashboard (tabs Overview, Matches, Players, Log); calls `/api/admin/*` (me, overview, history, matches, club-games, players, role, verified, reset-username, reset-avatar, moderation, ban, unban, mute, unmute, restart, log); Players tab has Reset Username / Picture buttons (confirm first), a Status column (Banned / Chat muted / Voice muted), a "Banned or muted" filter and a Moderate dialog |
 | `web/favicon.png`, `logo.svg`, `rinkside.png`, `og-image.png` (default share picture), `l.png`, `r.png` | brand and icon images |
 | `web/ranks/*.png` | rank badges (`rookie`, `prospect`, `starter`, `all-star`, `hall-of-fame`), also used by the share card and bot thumbnails |

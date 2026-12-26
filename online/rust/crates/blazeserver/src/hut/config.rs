@@ -88,6 +88,8 @@ pub struct HutFiles {
     /// Settings by index ([0] the friend list limit); the client gets only CLIENT_VALUE_SLOTS.
     pub values: Vec<i32>,
     pub awards: Awards,
+    /// The most coins offline games pay a club a day (offline.rs); 0: no limit.
+    pub offline_coins_per_day: i32,
 }
 
 /// Coins per count (a deduction is negative) and the most counts paid.
@@ -130,6 +132,9 @@ impl Default for Awards {
     }
 }
 
+/// hut-config.yml `OfflineCoinsPerDay` when the file has none: about 12 offline games.
+pub const OFFLINE_COINS_PER_DAY: i32 = 15_000;
+
 /// The slots of hut-config.yml's Values the client reads (getConfig's CFGL). The auction house's
 /// (52-59 listing prices, 63-74 search ranges and steps, 75-76 bids, 77-79 trade offer coins) are
 /// named by the client itself: guest sub_82F8C9D8 copies them into its data under keys such as
@@ -150,11 +155,14 @@ pub fn online_percent(values: &[i32]) -> i32 {
     values.get(1).copied().filter(|v| *v > 0).unwrap_or(100)
 }
 
-pub fn client_config(values: &[i32], awards: &Awards) -> Vec<i64> {
+/// `offline_left`: what offline games can still pay the club today (hut/offline.rs), None without a limit.
+pub fn client_config(values: &[i32], awards: &Awards, offline_left: Option<i64>) -> Vec<i64> {
     let mut list = awards.client_config();
     // Slot 1: the online percent, which the client scales an online game's award rates by
     // (online/client/hut/hut_coins.cpp; an older client does not read it).
     list[1] = online_percent(values) as i64;
+    // Slot 2: one more than it, so that 0 says nothing: the client then tells the player his game was over the limit.
+    list[2] = offline_left.map_or(0, |c| c + 1);
     for i in CLIENT_VALUE_SLOTS {
         list[i] = values.get(i).copied().unwrap_or(0) as i64;
     }
@@ -433,7 +441,8 @@ pub fn load() -> Result<HutFiles, String> {
         Some(a) => awards(map(a)).map_err(|e| format!("hut-config.yml: {e}"))?,
         None => Awards::default(),
     };
-    Ok(HutFiles { folders, packs, tournaments, values, awards })
+    let offline_coins_per_day = int(hut, "OfflineCoinsPerDay", OFFLINE_COINS_PER_DAY as i64).map_err(|e| format!("hut-config.yml: {e}"))? as i32;
+    Ok(HutFiles { folders, packs, tournaments, values, awards, offline_coins_per_day })
 }
 
 #[cfg(test)]

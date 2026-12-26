@@ -32,7 +32,7 @@ Source doc: `documentation/online/gmc-32-teams.md` (design notes and history of 
 | Schedule | `schedule_route`, `make_schedule`, template key `schedule` |
 | Stats / box scores | `stats_route`, `GAME_RESULT`, `TEAM_STATS_KEY` |
 | Players: ids, merge, ratings | `add_players`, `put_players`, `player_route`, `served_player`, `org_page` |
-| Entry Draft | `run_draft`, `draft_class`, `standings_order`, `default_draft_list`, `player_route` (`draftable`, `rookies/<y>/promoterookies`) |
+| Entry Draft | `finish_draft`, `run_draft`, `draft_class`, `standings_order`, `default_draft_list`, `player_route` (`draftable`, `rookies/<y>/promoterookies`) |
 | Free agents | `free_agents`, `free_agent_record`, `free_agent_kind`, `fix_free_agents`, `fix_free_agent_kinds`, `signable`, `contract_remaining` |
 | Trades and mail | `trade_route`, `new_mail`, `replace_mail`, `process_mail`, `sent_now`, who sees a mail: `own_mail`, `trade_recipients` |
 | Members / roles / invites | `member_route`, `as_seen`, `note_invite`, `record_invite`, `league_mates`, `in_league` |
@@ -193,8 +193,10 @@ transaction wrote something (`total_changes` moved: a bad read once dropped ever
 always released (a raised BEGIN/COMMIT once held it forever and GM Connected stopped answering until a restart).
 
 In-memory cache: `Store.cache[(league, coll)] -> {stored key: record}` filled by `doc_map`, updated by `cached_put`;
-`CACHED_LEAGUES` = 6 leagues stay parsed (a league is ~30 MB parsed), the others are evicted by `used()` and memory is
-returned with `release_memory()`. Callers of `doc_map`/`docs` get SHARED records and must copy before changing one.
+at most `CACHED_LEAGUES` = 6 leagues stay parsed (a league is 20-30 MB parsed), the others are evicted by `used()` and memory
+is returned with `release_memory()`. A league unused for `LEAGUE_IDLE` (5 minutes; `RINKSIDE_TEST_LEAGUE_IDLE_MS` for tests) goes
+too (`Store::drop_idle`, from the `gmc-idle` thread); its next request reads it again (80 ms for 4,400 players). Before
+2026-12-26 six stayed for good, ~100 MB of the match server's 155 in production. Callers of `doc_map`/`docs` get SHARED records and must copy before changing one.
 `drop_stale_snapshots` (at start) deletes advance snapshots older than `TICK_SNAPSHOT_DAYS` = 7 (and adds the `at`
 column to old dbs).
 
@@ -365,8 +367,8 @@ descriptor and also the stored `coll`. Identity fields decide which record an up
 `newsitem`->`newsItems`(log), `leaguetweet`->`tweets`(log), `mailboxitem`->`mailBoxItem`(log). Other stored
 collections with their own identity in `doc_key`: `arenas`(arenaid), `teams`/`strategies`(teamId), `players`
 (bio.playerId), `teamstats`, `playerstats`, `gamestats`, `draftOrder`(year); `schedule` is keyed by gameId.
-`COMPACT` = {`rookies`, `scoutvisit`, `draftPick`, `freeagent`}: zero-valued fields are dropped in lists (the game's
-records start at 0; its reply buffer is 200 KB).
+Only `scoutvisit` and `freeagent` use `COMPACT` to drop zero-valued fields. Keep zeroes in
+`rookies` and `draftPick` because the game distinguishes a missing value from zero.
 
 `leaguetransaction/list` gives each record its place in the log as `leaguetransactionId`. The game posts them all with
 the id 1000, and sorts what it reads by that id, the highest first (`sub_8312BD00`, compare `sub_83121B38`), with a
@@ -388,7 +390,7 @@ draft order (`draftOrder` by year, so `run_draft` knows the game posted its own 
 - `list`: filtered with `matches` (query keys `owner`, `origteam`, `year`, `round`, `player`, `team`, `teamid`,
   `playerid`, `status`, `league`, `mailboxitemtype`, case-insensitive); `<name>/<team>/list` filters by team;
   `count=true` returns `{"number": n}`; paging via `firstResult` plus `maxResults`/`maxRecords`/`numrecords`; an empty
-  draft list for a team falls back to `default_draft_list`; an empty result is `{}`.
+  draft list for a team falls back to `default_draft_list` and lists are sorted by rank before paging; an empty result is `{}`.
 - `add`, `update`, `addupdate`, `addOrUpdate`, `Update`: items from `b[root]` (or the first list in the body, or the
   body). For `draftPick` the stored `consoleKey` of the same (year, round, origTeamId) is reused. Records with identity
   fields are merged over the stored record. `newsItems` add: `stamped_news` (gives each an id, sender, creation time).
@@ -620,15 +622,22 @@ a farm owner, an existing NHL owner takes precedence. Completed selections and t
 Run the match harness with `--only gmc.draft_32` to check creation, reopening, a stale order post and the rights
 awarded on all 224 picks.
 
-Service side:
-- `player/draftable/<year>` (year = years since 1900): `draft_class(players, year)` = draftable prospects nobody holds
-  rights to (`isDraftable`, `proTeamID` -1, `draftTeam` -1, `draftYear` in `[year - DRAFT_CLASS_YEARS (3), year]`), best
-  overall first, at most `DRAFT_CLASS_SIZE` = 1000 (the game reads it into an 8000-byte reply, `sub_82B2F0B0`). Returns
-  player ids only; the game then asks `player/<id>/info` per prospect.
-- `team/<n>/draftpick/update`: the game's own order (see 1.6).
-- Draft lists: `draftlist` collection per team; `default_draft_list` (class best-first for the next draft with unmade
-  picks) is served when a team has none.
-- `player/rookies/<y>/promoterookies` (season end): `run_draft(db, league, y + 1 - 1900)`. It does nothing if no picks
+The game and both match servers follow this sequence.
+
+- `player/draftable/<year>` returns eligible, unowned prospect IDs for the draft year (years since 1900)
+  and up to three previous years. The class is ordered by overall and limited to `DRAFT_CLASS_BYTES`
+  (7,900 bytes in an 8,000-byte reply). Scouting uses that class separately from the team's priority list.
+- The game posts each team's projected order in `draftList`. Read it by `rank`, including manual changes.
+  Only a missing board uses the next open class ordered by rookie `adjTradEval`, then overall.
+  `team/<n>/draftpick/update` records the pick order (see 1.6).
+- During an advance, `player/rookies/<y>/promoterookies` precedes the last Set Draft Priority period.
+  Making picks here erased the boards and displayed next year's class. Acknowledge the request and leave
+  the selections to the commissioner's game on draft day. It posts a rookie, a player and a pick per selection.
+  At `tickprocessing/end`, `finish_draft` compares the snapshot and current picks. A transition from
+  `playerIndex = -1` to an assigned player retires the lists and ages out ineligible prospects.
+  Restoring an interrupted advance keeps the previous rankings. Run the match harness with
+  `--only gmc.draft_priority` to check both periods, including a restore and retry.
+- Outside an advance the standalone promotion request retains `run_draft(db, league, y + 1 - 1900)`. It does nothing if no picks
   exist for the year or any has a player (`playerIndex >= 0`, i.e. already made). Without the game's order
   (`draftOrder` has no year) `standings_order` numbers picks by the standings of the season just played (`teamstats` years
   count from 0: the 2016 draft follows season 0), worst first (points = 2 x wins + OT/SO losses). Each pick (by `pickOverAll`) takes the first still-available player on its owner's draft list, else the
@@ -1245,7 +1254,8 @@ game, in the decal's place.
 
 - Server date/period are authoritative: `sub_831746E0`, `sub_82E27EC0`, `sub_831D0FF8` (3.1) adapt the game to them.
 - Server ratings: `served_player` fills `delta_*` sets; `sub_82B1FAC8` keeps the sent overall when it computes 0.
-- Draft: server `run_draft` vs game posting orders through `sub_82A2ED68`.
+- Draft order uses `sub_82A2ED68`. The priority screen uses `sub_83139AA0` and the game makes selections
+  in `sub_82B6F488`. See [the Entry Draft](gmc-32-teams.md#the-entry-draft) for the previous service's saves.
 - Rosters: `served_roster` vs the game's roster check (`sub_831A3360`, 3.2).
 
 ---
@@ -1367,8 +1377,8 @@ and `tools/content/verify_gmc_ahl_rights.py`; the artifact is `out/gmc-ahl-right
 
 - The game's JSON field names must match its serializers exactly; a wrong key stops the read (error 10000). Use
   `NHL_GMC_TRACE=1` (`sub_8312D960`) to see what the game parsed.
-- Reply buffers are fixed: team info 50 KB (rosters are served separately), league lists 200 KB (`COMPACT`), draftable
-  class 8000 bytes (`DRAFT_CLASS_SIZE`).
+- Reply buffers are fixed: team info 50 KB (rosters are served separately), most league lists 200 KB,
+  `rookies/list` 0x82000 bytes, draftable class 8,000 bytes (`DRAFT_CLASS_BYTES`).
 - Empty lists must be `{}`, not `[]`.
 - The game's calendar months and days count from 0; record years are years since 1900.
 - The commissioner's game moves the period (it posts `update` with `tickStart*`); the service stores it, derives state

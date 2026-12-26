@@ -95,14 +95,14 @@ std::vector<uint8_t> ExportRoster(PPCContext& ctx, uint8_t* base) {
 }
 
 // The "rosters" file as the game's roster save writes it (sub_82BB7F58).
-std::vector<uint8_t> ExportRosterSave(PPCContext& ctx, uint8_t* base) {
+static std::vector<uint8_t> ExportFile(PPCContext& ctx, uint8_t* base, uint32_t name) {
   rex::CallFrame call(ctx);
   SideFrame(call);
   const uint32_t owner = RosterOwner(call, base);
   const uint32_t db = owner ? LoadBE32(base + owner + 8) : 0;
   if (!db) return {};
   call.ctx.r3.u32 = db;
-  call.ctx.r4.u32 = kRostersFile;
+  call.ctx.r4.u32 = name;
   sub_827B5D48(call.ctx, base);
   const uint32_t file = call.ctx.r3.u32;
   if (!file) return {};
@@ -117,6 +117,28 @@ std::vector<uint8_t> ExportRosterSave(PPCContext& ctx, uint8_t* base) {
   call.ctx.r5.u32 = written;
   sub_827B8CA8(call.ctx, base);
   return std::vector<uint8_t>(base + buffer, base + buffer + size);
+}
+
+std::vector<uint8_t> ExportRosterSave(PPCContext& ctx, uint8_t* base) {
+  return ExportFile(ctx, base, kRostersFile);
+}
+
+std::vector<uint8_t> ExportDynasty(PPCContext& ctx, uint8_t* base) {
+  return ExportFile(ctx, base, 0x82056ECC);  // "dynasty"
+}
+
+bool ImportDynasty(PPCContext& ctx, uint8_t* base, const std::vector<uint8_t>& data) {
+  const uint32_t size = uint32_t(data.size());
+  const auto buffer = RosterBuffer(size);
+  if (!buffer || !size) return false;
+  rex::CallFrame call(ctx);
+  SideFrame(call);
+  std::memcpy(base + buffer, data.data(), size);
+  call.ctx.r3.u32 = RosterOwner(call, base);
+  call.ctx.r4.u32 = buffer;
+  call.ctx.r5.u32 = size;
+  sub_827AE8F8(call.ctx, base);
+  return true;
 }
 
 // A roster save loaded as the game's Load Roster does it (sub_82BB6F98).

@@ -48,7 +48,7 @@ param(
     [int]$Rating1 = 0,
     [int]$Rating2 = 0,
     [string]$GameRoot = "",
-    [ValidateRange(2, 12)][int]$Count = 2,
+    [ValidateRange(1, 12)][int]$Count = 2,
     [switch]$Otp,
     [switch]$VersusRelay,
     [switch]$Tunnel,
@@ -221,7 +221,10 @@ $seed = @"
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 for name, role, rating in (("Player1", sys.argv[2], int(sys.argv[3])), ("Player2", sys.argv[4], int(sys.argv[5]))):
-    uid = db.execute("SELECT id FROM users WHERE username = ?", (name,)).fetchone()[0]
+    found = db.execute("SELECT id FROM users WHERE username = ?", (name,)).fetchone()
+    if not found:  # -Count 1
+        continue
+    uid = found[0]
     db.execute("UPDATE users SET role = ? WHERE id = ?", ("" if role == "-" else role, uid))
     if rating:
         db.execute("INSERT OR IGNORE INTO stats (user_id, rating) VALUES (?, ?)", (uid, rating))

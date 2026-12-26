@@ -473,16 +473,38 @@ h3 { font-size: 20px; font-weight: 800; letter-spacing: -.02em; line-height: 1.2
 /* Controller layout: the pad picture beside the dropdown shows the selected
    layout's controller (Xbox One, DualShock 4 or Switch Joy-Con art from the CC0
    OpenGameArt "8th Gen Console Vector Gamepad Collection"). Clicking a button
-   presses it and the caption says what it does in the game. */
+   presses it and the caption says what it does in the game; the connected pad
+   lights the same buttons, D-pad arms and stick directions live. */
 .pad-layout-row { padding: 18px 0; }
 .pad-layout-side { display: flex; align-items: center; gap: 20px; flex: none; }
-.pad-art-box { width: 200px; flex: none; }
-.pad-art { display: block; width: 100%; height: 124px; overflow: visible; }
+.pad-art-box { width: 250px; flex: none; }
+.pad-art { display: block; width: 100%; height: 185px; overflow: visible; }
 .pad-art * { pointer-events: none; }
 .pad-art .pad-hit { fill: transparent; stroke: none; pointer-events: all; cursor: pointer; }
 .pad-art .pad-hit:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
-.pad-art [data-key] { transform-box: fill-box; transform-origin: center; transition: transform .12s var(--ease), filter .12s var(--ease); }
-.pad-art [data-key].pressed { transform: scale(1.14); filter: brightness(1.35) drop-shadow(0 0 2px var(--red)) drop-shadow(0 0 5px var(--red)); }
+.pad-art [data-key] { transform-box: fill-box; transform-origin: center; }
+.pad-art [data-key] > :not(.pad-hit):not(.pad-stick-base) { transition: filter .12s var(--ease); }
+.pad-art [data-key].pressed > :not(.pad-hit):not(.pad-stick-base) { filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 5px #fff); }
+.pad-art [data-key].pressed .pa-x-fil1:not(.pad-stick-base), .pad-art [data-key].pressed .pa-x-fil3:not(.pad-stick-base),
+.pad-art [data-key].pressed .pa-p-fil2:not(.pad-stick-base), .pad-art [data-key].pressed .pa-p-fil3:not(.pad-stick-base),
+.pad-art [data-key].pressed .pa-p-fil4:not(.pad-stick-base),
+.pad-art [data-key].pressed .pa-s-fil7:not(.pad-stick-base), .pad-art [data-key].pressed .pa-s-fil8:not(.pad-stick-base) { fill: #fff; }
+.pad-art [data-key].pressed .pa-x-str0:not(.pad-stick-base), .pad-art [data-key].pressed .pa-p-str2:not(.pad-stick-base),
+.pad-art [data-key].pressed .pa-s-str2:not(.pad-stick-base) { stroke: #4d4d4d; }
+.pad-art [data-key].pressed .pa-p-fil7 { fill: #4d4d4d; }
+.pad-art [data-key].pressed .pa-x-fil4 { fill: #0a7a0a; }
+.pad-art [data-key].pressed .pa-x-fil5 { fill: #b00000; }
+.pad-art [data-key].pressed .pa-x-fil6 { fill: #9a8a00; }
+.pad-art [data-key].pressed .pa-x-fil7 { fill: #2a5bb8; }
+.pad-art [data-key].pressed .pa-p-fil5, .pad-art [data-key].pressed .pa-s-fil9, .pad-art [data-key].pressed .pa-s-fil10 { fill: #4d4d4d; }
+.pad-art [data-key="capture"].pressed .pa-s-fil7:not(.pad-stick-base) { fill: #4d4d4d; }
+.pad-art .pad-outline { fill: none; }
+.pad-art .pad-dir { fill: #fff; opacity: 0; }
+.pad-art [data-stick].pressed .pad-dir { fill: #4d4d4d; }
+.pad-art [data-key][data-dir~="up"] .pad-dir-up,
+.pad-art [data-key][data-dir~="down"] .pad-dir-down,
+.pad-art [data-key][data-dir~="left"] .pad-dir-left,
+.pad-art [data-key][data-dir~="right"] .pad-dir-right { opacity: 1; }
 .pad-art.custom .pa-glyph { display: none; }
 .pad-art text.pad-mark { stroke: none; font-family: Archivo, "Segoe UI", system-ui, sans-serif; font-weight: 800; }
 .pad-art-cap { margin-top: 6px; min-height: 30px; font-size: 11px; line-height: 1.35; color: var(--ink-3); text-align: center; }

@@ -29,6 +29,8 @@ impl Exe {
 struct Lines {
     queue: VecDeque<String>,
     all: Vec<String>,
+    /// The code a host gave for the end of its match.
+    match_closed: Option<i32>,
     closed: bool,
 }
 
@@ -42,9 +44,14 @@ impl Pipe {
             let mut r = BufReader::new(r);
             let mut buf = Vec::new();
             while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
-                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                let line = unhosted(String::from_utf8_lossy(&buf).trim_end());
                 buf.clear();
                 let mut l = p.0 .0.lock().unwrap();
+                // A host's word for a relay's exit, no line of the relay's.
+                if line.starts_with(r#"{"ev":"closed""#) {
+                    l.match_closed = line.rsplit(':').next().and_then(|c| c.trim_end_matches('}').parse().ok()).or(Some(-1));
+                    continue;
+                }
                 l.queue.push_back(line.clone());
                 l.all.push(line);
                 p.0 .1.notify_all();
@@ -83,6 +90,19 @@ pub struct Relay {
     pub err: Pipe,
     stdin: Option<ChildStdin>,
     pub started: Instant,
+    /// `--hosted`: a `--host` process with this one match.
+    hosted: bool,
+}
+
+/// `--hosted`: managed relays run in a host (relay/src/host.rs) instead of a process of their own.
+pub static HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A host's line as the match's own relay would write it.
+fn unhosted(line: &str) -> String {
+    match line.strip_prefix("{\"m\":").and_then(|r| r.split_once(',')) {
+        Some((_, rest)) => format!("{{{rest}"),
+        None => line.split_once('|').filter(|(p, _)| p.parse::<u16>().is_ok()).map_or(line, |(_, l)| l).to_string(),
+    }
 }
 
 impl Relay {
@@ -124,11 +144,17 @@ impl Relay {
         out.read(child.stdout.take().unwrap());
         err.read(child.stderr.take().unwrap());
         let stdin = child.stdin.take();
-        Relay { child, port, out, err, stdin, started }
+        Relay { child, port, out, err, stdin, started, hosted: false }
     }
 
     /// `--managed --port P --max-players M [--game-id G]` plus `extra` flags.
     pub fn managed(exe: &Exe, port: u16, max: u32, game: u64, env: &[(&str, String)], extra: &[&str]) -> Relay {
+        if extra.is_empty() && HOSTED.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut r = Relay::spawn(exe, &["--host".to_string()], env, port);
+            r.hosted = true;
+            r.cmd(&format!(r#"{{"cmd":"open","max_players":{max},"game_id":{game}}}"#));
+            return r;
+        }
         let mut args: Vec<String> = ["--managed", "--port", &port.to_string(), "--max-players", &max.to_string()].iter().map(|s| s.to_string()).collect();
         if game > 0 {
             args.extend(["--game-id".to_string(), game.to_string()]);
@@ -150,6 +176,7 @@ impl Relay {
     }
 
     pub fn cmd(&mut self, line: &str) {
+        let line = if self.hosted && line.starts_with('{') { format!("{{\"m\":{},{}", self.port, &line[1..]) } else { line.to_string() };
         if let Some(w) = self.stdin.as_mut() {
             let _ = writeln!(w, "{line}").and_then(|_| w.flush());
         }
@@ -175,8 +202,13 @@ impl Relay {
     pub fn wait_exit(&mut self, timeout: Duration) -> Option<i32> {
         let deadline = Instant::now() + timeout;
         loop {
+            // A host outlives its matches: it ends with its input.
+            let closed = self.out.0 .0.lock().unwrap().match_closed.filter(|_| self.hosted);
+            if closed.is_some() {
+                self.stdin.take();
+            }
             if let Ok(Some(s)) = self.child.try_wait() {
-                return Some(s.code().unwrap_or(-1));
+                return Some(s.code().map_or(-1, |c| if c == 0 { closed.unwrap_or(0) } else { c }));
             }
             if Instant::now() > deadline {
                 return None;

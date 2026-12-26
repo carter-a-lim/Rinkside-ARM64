@@ -212,7 +212,12 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   used the bare 3-bit value of every category: Igor Skuin gave 4,5,0,5,0 instead of 2,3,0,3,-2. Every player
   card the server reads (`HutHelper.ReadCardData`) is sent with them added to its TRNG (the stored list stays its own).
   The coach is read again on `getDeckInfo`, `squadLoadActive`, `squadSave` and `squadLoad` (the loaded club's, so
-  another squad's or an opponent's own coach counts). The game never applied coaches itself;
+  another squad's or an opponent's own coach counts). A card shown to a club that may not own it (`ISSearch`,
+  `ISViewTrade`, the watch list, `ISGetOffers`, `viewCards`) has the coach of the club that looks, not its owner's
+  (`ReadCardData`'s `viewer`, Rust `Hut::card_for`): until 2026-12-25 a listing had its seller's coach's boosts and the
+  same card its buyer's once sold, so its categories changed with every trade, up to 5 a category for the coach lost
+  and as much for the one gained (player report "after a trade is made, there stats change"). The card's row never
+  changed. Check: `rinkside-blaze-harness hutmarket`, "trades keep stats". The game never applied coaches itself;
   `getStaffBonus` still answers zeros.
 - **The head coach card's face** (`HutCoach.Fill` / `Hut::fill_coach`): the game draws it from the card itself
   (`sub_82F991C8`), so each read fills it from the card's `fcc_headcoachcards` row: `TMID` the picture (`assetid`,
@@ -442,6 +447,27 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   |---|---|---|---|---|
   | Before (2500, 150%) | 2,790 | 2,570 | 4,220 | 3,770 |
   | Now | 1,290 | 1,070 | 3,280 | 2,540 |
+
+  An offline game nobody played pays 0 (2026-12-25; it paid the Completion Award, 1,003 coins a game measured, for
+  tapping A through the menus). The client decides (`online/client/hut/hut_coins.cpp`) and sends `CRED` 0, which both
+  servers pay as sent; an older client is still paid. AFK is any of: under 5 passes tried + shots by the club's
+  team; under 30 controller actions (`shared/input/pad_activity.h`: the same press again and again counts once); or a
+  looped macro, over half of its runs of ten actions coming again with every gap the same to 40 ms (`Repeated`). A macro
+  that moves at random is still paid: whether the stick follows the puck was tried on 2026-12-25, and over a short game
+  it could not tell a random stick from a clumsy player's, who would have lost his coins.
+  Measured over games of three 100 s periods: an AFK team tried 0 passes and took 0 shots (its hits were 3, the AI
+  checks by itself; the CPU's team tried 24 and took 4), but AFK with the position locked to goalie the AI tried 14
+  and took 3, which is why the controller counts too. A game without goals still pays. Online games, tournaments among
+  them, are not checked. Test: `tools/e2e/hut_afk_coins.ps1`.
+
+  **Daily limit on offline coins** (2026-12-25, `OfflineCoinsPerDay` in `hut-config.yml`, 15,000; 0: none): offline games
+  pay a club at most this a UTC day, whatever the client says, so a macro the client misses, or an older client, stops
+  there. That is about 12 games, 3.5 hours, two Jumbo Packs; the players of 2026-12-22/23 averaged 3 games a day. The game that
+  crosses it is paid the rest. Online games, tournament prizes, the daily reward and other-mode coins do not count.
+  The coins paid are the club's `hut_tournaments` row `tournament_type` 12 (`"<day>:<coins>"`), locked and written in the
+  transaction that pays (`HutOfflineCoins`, Rust `hut/offline.rs`). getConfig sends what is left, plus 1, as `CFGL` slot 2
+  (0: no limit); the Game Awards screen still shows the game's own total, and the client shows a notice with the coins paid
+  (an older client shows nothing). Tests: `hutawards`, and `hut_afk_coins.ps1 -Cases limit`.
 
   The aims: an online loss beats an offline win by far, so nobody avoids playing better players; a win is worth 20-30%
   more than a loss (it was 8-12%, Completion was over 90% of the total); offline is about what NHL 13-15 paid and stays

@@ -2,6 +2,8 @@
 #include "shared/diagnostics/test_events.h"
 #include "online/client/spectating/observer.h"
 
+#include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -231,7 +233,55 @@ void InATick(PPCContext& ctx, uint8_t* base) {
   Goals(base);
 }
 
+std::atomic<bool> g_chase{false};
+void SetStick(const std::string& mode) { g_chase = mode == "chase"; }
+
+// The scripted pad's stick and pass button, packed: x, y (int16), pass.
+std::atomic<uint64_t> g_stick{0};
+void MoveStick(uint8_t* base) {
+  if (!g_chase.load(std::memory_order_relaxed)) return;
+  static uint32_t rng = 0x9E3779B9u, tick = 0, until = 0;
+  static float way[16][2] = {};
+  static float x = 0, y = 0;
+  static bool follow = false, pass = false;
+  const uint32_t puck = REX_LOAD_U32(kPuck);
+  float p[3], own[3];
+  if (!puck || !ReadPlayState(base).live() || !Pos(base, puck, p)) {
+    g_stick = 0;
+    return;
+  }
+  const auto random = [] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return float(rng >> 8) / 16777216.0f; };
+  ++tick;
+  if (tick >= until) {
+    const float angle = 6.2832f * random();
+    until = tick + 12 + uint32_t(48 * random());
+    x = std::cos(angle), y = std::sin(angle);
+    follow = random() < 0.5f;
+    pass = random() < 0.15f;
+  }
+  float* const late = way[tick % 16];
+  float sx = x, sy = y;
+  if (follow) sx = late[0], sy = late[1];
+  for (uint32_t i = 0; i < 40; ++i) {
+    const uint32_t player = REX_LOAD_U32(kObjects + 4 * i);
+    if (!player || int8_t(REX_LOAD_U8(player + 0x22C)) < 0 || !Pos(base, player, own)) continue;
+    const float dx = p[0] - own[0], dz = p[2] - own[2], d = std::sqrt(dx * dx + dz * dz) + 0.01f;
+    late[0] = dx / d, late[1] = dz / d;
+    break;
+  }
+  const auto axis = [](float v) { return uint64_t(uint16_t(int16_t(32000.0f * std::clamp(v, -1.0f, 1.0f)))); };
+  g_stick = 1ull << 40 | uint64_t(pass) << 32 | axis(sx) << 16 | axis(sy);
+}
+
+bool Stick(int16_t* x, int16_t* y, bool* pass) {
+  const uint64_t v = g_stick.load(std::memory_order_relaxed);
+  if (!v) return false;
+  *x = int16_t(v >> 16 & 0xFFFF), *y = int16_t(v & 0xFFFF), *pass = v >> 32 & 1;
+  return true;
+}
+
 void AfterATick(PPCContext& ctx, uint8_t* base) {
+  MoveStick(base);
   // A copy that came in later counts its own ticks: what the others made happen it has from the checkpoint.
   if (nhl::observer::On()) return;
   const auto& events = Events();

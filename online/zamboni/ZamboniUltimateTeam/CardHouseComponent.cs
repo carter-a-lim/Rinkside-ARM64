@@ -195,9 +195,10 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
     public override async Task<GetConfigResponse> GetConfigRequestAsync(GetConfigRequest request, BlazeRpcContext context)
     {
+        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
         return new GetConfigResponse
         {
-            mConfigList = UltimateTeam.HutConfig.ClientConfig()
+            mConfigList = UltimateTeam.HutConfig.ClientConfig(await HutOfflineCoins.Left(userId))
         };
     }
 
@@ -423,10 +424,10 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
     public override async Task<ViewCardsResponse> ViewCardsAsync(ViewCardsRequest request, BlazeRpcContext context)
     {
-        // Signed-in players only; any club's cards (to show them), in one query.
-        UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
+        // Signed-in players only; any club's cards (to show them, with the asker's own coach), in one query.
+        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID);
         var cardIds = request.mCardIdList ?? new List<long>();
-        var cardDataList = await HutManager.GetCards(cardIds, null);
+        var cardDataList = await HutManager.GetCards(cardIds, null, viewer: userId);
         for (var i = 0; i < cardDataList.Count; i++)
             if (cardDataList[i].mCardId == 0)
                 Logger.Warn($"HUT: viewCards asked for card {cardIds[i]}, which does not exist");
@@ -1001,8 +1002,8 @@ public class CardHouseComponent : CardHouseComponentBase.Server
 
     public override async Task<ISGetOffersResponse> ISGetOffersAsync(ISGetOffersRequest request, BlazeRpcContext context)
     {
-        UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID); // signed-in players only
-        var offers = await HutTradeManager.SearchOffersAsync(request);
+        var userId = UltimateTeam.Server.GetUserIdByConnectionId(context.Connection.ID); // signed-in players only
+        var offers = await HutTradeManager.SearchOffersAsync(request, userId);
         return new ISGetOffersResponse
         {
             mOfferList = offers,
@@ -1369,8 +1370,11 @@ public class CardHouseComponent : CardHouseComponentBase.Server
                 // "Tournament Bonus" line).
                 if (trn is { } r) max = max * HutTournamentRuns.RoundBonus[Math.Min(r.Stage, 3)] / 100;
                 var credits = (int)Math.Clamp((long)request.mCredits, 0, max);
-                Logger.Info($"HUT: {userId} game awards {request.mCredits} coins, {credits} paid{(online ? " (online)" : "")}");
-                await HutHelper.Deposit(userId, credits);
+                // An offline game counts against the day's limit (HutOfflineCoins); an online one never.
+                var paid = credits;
+                if (online) await HutHelper.Deposit(userId, credits);
+                else paid = await HutOfflineCoins.Deposit(userId, credits);
+                Logger.Info($"HUT: {userId} game awards {request.mCredits} coins, {paid} paid{(online ? " (online)" : paid < credits ? " (the day's offline limit)" : "")}");
             }
 
             // Only a tournament of tournaments.yml gives a trophy (an id the client makes up does not).

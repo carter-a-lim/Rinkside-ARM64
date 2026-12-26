@@ -7,10 +7,11 @@
 //! the same server. The database is seeded with `hut_reset` at generation 2 (dbchecks::seed_hut):
 //! C# turns HUT off on a database that never had its tables.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use blaze_proto::tdf::{Struct, Value};
+use blaze_proto::tdf::{tag_name, Struct, Value};
 
 use crate::client::{self, Client, Reply};
 use crate::conformance::Report;
@@ -301,6 +302,7 @@ pub fn market_only(exe: &Path, out: &Path) -> serde_json::Value {
         report.section("HUT: trades", || trades(&report, &srv, &pg));
         report.section("HUT: refused purchases", || purchases(&report, &srv, &pg));
         report.section("HUT: offers", || offers(&report, &srv, &pg));
+        report.section("HUT: trades keep stats", || trades_keep_stats(&report, &srv, &pg));
         Ok(())
     });
     crate::conformance::finish(report, started, serde_json::json!({}))
@@ -335,6 +337,7 @@ pub fn run(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) {
         report.section("HUT: trades", || trades(report, &srv, pg));
         report.section("HUT: refused purchases", || purchases(report, &srv, pg));
         report.section("HUT: offers", || offers(report, &srv, pg));
+        report.section("HUT: trades keep stats", || trades_keep_stats(report, &srv, pg));
         report.section("HUT: watching", || watching(report, &srv, pg));
         report.section("HUT: tournaments", || tournaments(report, &srv, pg));
         report.section("HUT: ownership", || ownership(report, &srv, pg));
@@ -961,6 +964,144 @@ fn offers(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
             && n(pg, &format!("SELECT trade_state FROM hut_trade_info WHERE trade_id = {tid}")) == 4
             && n(pg, &format!("SELECT offer_state FROM hut_offer_info WHERE offer_id = {o2}")) == 2,
         format!("{} A's card {} B's card {}", err(r.error), card_row(pg, x), card_row(pg, b2)));
+    Ok(())
+}
+
+/// What a card is, by the game's own tags: everything it is sent with but whose it is and where (CDST its state,
+/// OWNR how many clubs have had it). No training is the same as five boosts of 0.
+fn stats_of(x: &Struct) -> BTreeMap<String, String> {
+    let mut m: BTreeMap<String, String> = x.fields.iter().map(|(t, v)| (tag_name(*t), format!("{v:?}"))).collect();
+    m.retain(|t, _| t != "CDST" && t != "OWNR");
+    let mut trng = ints_of(x, "TRNG");
+    trng.resize(5, 0);
+    m.insert("TRNG".into(), format!("{trng:?}"));
+    m
+}
+
+/// The tags whose values differ, with both values (empty: the same card).
+fn changed(a: &Struct, b: &Struct) -> Vec<String> {
+    let (a, b) = (stats_of(a), stats_of(b));
+    let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| format!("{k} {:?} -> {:?}", a.get(k), b.get(k))).collect()
+}
+
+/// A card's whole row but whose it is and where.
+fn stored_stats(pg: &Pg, card: i64) -> String {
+    pg.sql(&format!("SELECT to_jsonb(c) - 'user_id' - 'state_id' - 'deck_type' - 'owners' FROM hut_cards c WHERE card_id = {card}")).unwrap_or_else(|x| x)
+}
+
+/// 5b. A trade changes whose a card is, never what it is (player report 2026-12-25: "after a trade is made, there
+/// stats change"). The ways it could:
+/// - the settlement writes the row's ratings, categories, career or season stats, position, team or training: each
+///   card's whole row is compared, by Buy Now, an auction that ran out and an offer of cards;
+/// - a listing or an offer shows a club the card with another club's head coach on it, so its categories change as
+///   it changes hands: each club's own view of each card is compared before and after, in every screen that shows it
+///   (ISSearch, ISViewTrade, ISGetOffers, the watch list, viewCards, New Items);
+/// - the coach's boosts are saved with the card: its row, again once it is in the collection;
+/// - another card of either club changes with the trade: both clubs' other cards are compared too.
+fn trades_keep_stats(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (mut a, _) = sign(srv.core, ("hut_ka", 4242))?;
+    let (mut b, _) = sign(srv.core, ("hut_kb", 4243))?;
+    club(&mut a, "HUT Keep A")?;
+    club(&mut b, "HUT Keep B")?;
+    // Each club has a head coach of its own: 2000010 is +2 skating, +2 shooting; 2000021 +2, +3, 0, +3, -2.
+    let pick = |c: &mut Client, coach: i64| -> Result<(Vec<i64>, Vec<i64>), String> {
+        let ids = starter(c)?;
+        let cards = view(c, &ids)?;
+        let skaters: Vec<i64> = cards.iter().filter(|x| (0..=4).contains(&sub(x))).map(cid).collect();
+        let manager = bare_card(pg, c.id, coach, 7, "{}", "{}")?;
+        // The players that are traded have played, trained, been hurt and changed position and team.
+        pg.sql(&format!("UPDATE hut_cards SET list_training_cards = '{{4,0,1,0,7}}', list_stats = '{{31,12,19,8,-3,2}}', injury_games = 3, \
+            injury_type = 2, preferred_position_id = 4, team_id = 9, changed_team = 9 WHERE card_id IN ({}, {})", skaters[0], skaters[2]))?;
+        must(c, "squadSave", Struct::new().with("SQID", 0).with("NAME", "Kept").with("FORM", 1u32).with("CHEM", 5u32)
+            .with("LINE", ids_value(&[1])).with("MNGR", manager).with("PLRS", ids_value(&[])).with("RTNG", 3u32)
+            .with("RDEF", 50u8).with("RGK", 60u8).with("ROFF", 70u8).with("COPY", 0u8))?;
+        deck_credits(c)?;
+        Ok((skaters, ids))
+    };
+    let (sa, all_a) = pick(&mut a, 2_000_010)?;
+    let (sb, all_b) = pick(&mut b, 2_000_021)?;
+    let kept_a: Vec<i64> = all_a.iter().copied().filter(|c| !sa[..3].contains(c)).collect();
+    let kept_b: Vec<i64> = all_b.iter().copied().filter(|c| sb[0] != *c).collect();
+    let (a_before, b_before) = (view(&mut a, &sa[..3])?, view_one(&mut b, sb[0])?);
+    let (others_a, others_b) = (view(&mut a, &kept_a)?, view(&mut b, &kept_b)?);
+    let rows: Vec<(i64, String)> = sa[..3].iter().chain(&sb[..1]).map(|c| (*c, stored_stats(pg, *c))).collect();
+    let boosted = |x: &Struct| ints_of(x, "TRNG");
+    report.check("HUT: trades keep stats: each club's players have its own coach's boosts before a trade (the case is a real one)",
+        boosted(&a_before[0]) == [6, 2, 1, 0, 7] && boosted(&b_before) == [6, 3, 1, 3, 5], format!("A {:?} B {:?}", boosted(&a_before[0]), boosted(&b_before)));
+
+    let listed = |found: &[Struct], tid: i64| -> Result<Struct, String> {
+        trade(found, tid).and_then(|t| t.strukt("CDAT")).cloned().ok_or_else(|| format!("trade {tid} with no card"))
+    };
+    let one_trade = |c: &mut Client, tid: i64| -> Result<Struct, String> {
+        let r = must(c, "ISViewTrade", Struct::new().with("TID", tid).with("REM", 0))?;
+        r.body.strukt("INFO").and_then(|t| t.strukt("CDAT")).cloned().ok_or_else(|| format!("ISViewTrade {tid}: no card"))
+    };
+    let watched = |c: &mut Client, tid: i64| -> Result<Struct, String> {
+        let r = must(c, "ISWatchList", Struct::new())?;
+        let l: Vec<Struct> = r.body.list("SRES").unwrap_or(&[]).iter().filter_map(|t| t.as_struct()).cloned().collect();
+        listed(&l, tid)
+    };
+    let unassigned = |c: &mut Client, card: i64| -> Result<Struct, String> {
+        let name = c.name.clone();
+        let r = must(c, "getDeckInfo", Struct::new().with("PERS", name).with("VER", Struct::new()))?;
+        r.body.list("UCDL").unwrap_or(&[]).iter().filter_map(|x| x.as_struct()).find(|x| cid(x) == card).cloned()
+            .ok_or_else(|| format!("card {card} is not in New Items"))
+    };
+
+    // Buy Now, then an auction that runs out with a bid.
+    for (i, how) in [(0usize, "Buy Now"), (1, "a won auction")] {
+        let card = sa[i];
+        let tid = list_card(&mut a, card, 100, 1000, 3600)?;
+        let found = search(&mut b, false)?;
+        let offered = listed(&found, tid)?;
+        must(&mut b, "ISWatchTrade", Struct::new().with("TID", tid))?;
+        let same = [one_trade(&mut b, tid)?, watched(&mut b, tid)?, view_one(&mut b, card)?];
+        report.check(&format!("HUT: trades keep stats: {how}: the card is the same in the buyer's search, trade view, watch list and card view"),
+            same.iter().all(|x| changed(&offered, x).is_empty()), format!("{:?}", same.iter().map(|x| changed(&offered, x)).collect::<Vec<_>>()));
+        let own = [one_trade(&mut a, tid)?, listed(&search(&mut a, true)?, tid)?];
+        report.check(&format!("HUT: trades keep stats: {how}: listing a card does not change it for its seller"),
+            own.iter().all(|x| changed(&a_before[i], x).is_empty()), format!("{:?}", own.iter().map(|x| changed(&a_before[i], x)).collect::<Vec<_>>()));
+        let r = bid(&mut b, tid, if i == 0 { 1000 } else { 150 })?;
+        if i == 1 {
+            pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 9000 WHERE trade_id = {tid}"))?;
+            search(&mut b, false)?;
+        }
+        let bought = [unassigned(&mut b, card)?, view_one(&mut b, card)?];
+        report.check(&format!("HUT: trades keep stats: {how}: the buyer gets the card as he saw it for sale"),
+            r.error == 0 && card_row(pg, card).starts_with(&format!("{}|", b.id)) && bought.iter().all(|x| changed(&offered, x).is_empty()),
+            format!("{} for sale -> bought {:?}", err(r.error), changed(&offered, &bought[0])));
+        let sold = one_trade(&mut a, tid)?;
+        report.check(&format!("HUT: trades keep stats: {how}: the seller's closed trade shows the card he sold"),
+            changed(&a_before[i], &sold).is_empty(), format!("{:?}", changed(&a_before[i], &sold)));
+    }
+
+    // Cards for cards.
+    let (x, y) = (sa[2], sb[0]);
+    let tid = list_card(&mut a, x, 0, 0, 3600)?;
+    let for_sale = listed(&search(&mut b, false)?, tid)?;
+    let r = must(&mut b, "ISOfferTrade", Struct::new().with("TID", tid).with("CRED", 0).with("CARD", ids_value(&[y])))?;
+    let offers = must(&mut a, "ISGetOffers", Struct::new().with("TID", tid).with("NUMR", 50).with("STRT", 0u32).with("NOAC", 0u32).with("MSID", 0u32))?;
+    let offered = offers.body.list("LIST").and_then(|l| l.first()).and_then(|o| o.as_struct()).and_then(|o| o.list("CDAT"))
+        .and_then(|l| l.first()).and_then(|x| x.as_struct()).cloned().ok_or("ISGetOffers: no card")?;
+    must(&mut a, "ISAdminOffer", Struct::new().with("OID", r.body.int("OID").unwrap_or(0)).with("STAT", 2))?;
+    let (got_a, got_b) = (unassigned(&mut a, y)?, unassigned(&mut b, x)?);
+    report.check("HUT: trades keep stats: cards for cards: each club gets the card as it saw it in the offer",
+        changed(&offered, &got_a).is_empty() && changed(&for_sale, &got_b).is_empty(),
+        format!("A's new card {:?}, B's {:?}", changed(&offered, &got_a), changed(&for_sale, &got_b)));
+
+    // Into the collection (the row is saved again), then every row and every other card.
+    to_sticker_book(&mut b, &sa[..3])?;
+    to_sticker_book(&mut a, &[y])?;
+    let moved: Vec<String> = rows.iter().filter(|(c, was)| stored_stats(pg, *c) != *was || was.is_empty())
+        .map(|(c, was)| format!("{c}: {was} -> {}", stored_stats(pg, *c))).collect();
+    report.check("HUT: trades keep stats: the four traded cards' rows are the same but for owner, state, pile and number of owners",
+        moved.is_empty(), format!("{moved:?}"));
+    let diff = |was: &[Struct], now: &[Struct]| -> Vec<String> { was.iter().zip(now).flat_map(|(x, y)| changed(x, y)).collect() };
+    let (now_a, now_b) = (view(&mut a, &kept_a)?, view(&mut b, &kept_b)?);
+    let (da, db) = (diff(&others_a, &now_a), diff(&others_b, &now_b));
+    report.check("HUT: trades keep stats: neither club's other cards change", da.is_empty() && db.is_empty() && others_a.len() + others_b.len() > 40,
+        format!("{} cards, A {da:?} B {db:?}", others_a.len() + others_b.len()));
     Ok(())
 }
 
@@ -1673,9 +1814,9 @@ fn awards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     let slots: [i128; 24] = [1000, 1, 50, 10, 2, 40, 2, 30, 2, 30, 5, 20, 1, 100, 1, 100, -50, 10, -2, 10, -2, 5, -2, 5];
     // The auction house's own values (HutConfig.ClientValueSlots) are at 52-59, 63-79 and 103.
     let auction = |i: usize| (52..=59).contains(&i) || (63..=79).contains(&i) || i == 103;
-    let rest = l.iter().enumerate().filter(|(i, v)| !(27..=50).contains(i) && *i != 138 && *i != 1 && !auction(*i) && **v != 0).count();
-    report.check("HUT: awards: getConfig's CFGL: 144 entries, the online percent at 1 (250), hut-config.yml's Awards at 27-50 (rate, cap) and 138, the auction house's values, every other 0",
-        l.len() == 144 && l[27..=50] == slots && l[138] == 100 && l[1] == 250 && rest == 0, format!("{} entries, 27-50 {:?}, 138 {:?}, {rest} others set",
+    let rest = l.iter().enumerate().filter(|(i, v)| !(27..=50).contains(i) && *i != 138 && *i != 1 && *i != 2 && !auction(*i) && **v != 0).count();
+    report.check("HUT: awards: getConfig's CFGL: 144 entries, the online percent at 1 (250), the day's offline coins left and 1 at 2 (15001), hut-config.yml's Awards at 27-50 (rate, cap) and 138, the auction house's values, every other 0",
+        l.len() == 144 && l[27..=50] == slots && l[138] == 100 && l[1] == 250 && l[2] == 15_001 && rest == 0, format!("{} entries, 27-50 {:?}, 138 {:?}, {rest} others set",
             l.len(), l.get(27..=50), l.get(138)));
     let before = pucks(pg, id);
     must(&mut c, "playGame", play(1, 0, 0, &[]))?;
@@ -1691,7 +1832,8 @@ fn awards(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
 
 /// Three games of 4 minutes (run beside the other sections): an offline one ends with the Game
 /// Awards total it sends, one with more than every award at its cap, and an online one with the
-/// online amount the client sends (its rates x hut-config.yml Values[1] %, 250), paid as sent.
+/// online amount the client sends (its rates x hut-config.yml Values[1] %, 250), paid as sent. And the day's
+/// offline limit (15,000): a club 200 under it, one at it, one at it yesterday, and the online one at it.
 fn long_game(core: std::net::SocketAddr, pg: &Pg) -> Result<Vec<(String, bool, String)>, String> {
     let (mut a, _) = sign(core, ("hut_lg", 4370))?;
     let (mut b, _) = sign(core, ("hut_lg2", 4371))?;
@@ -1699,16 +1841,31 @@ fn long_game(core: std::net::SocketAddr, pg: &Pg) -> Result<Vec<(String, bool, S
     club(&mut a, "HUT Long A")?;
     club(&mut b, "HUT Long B")?;
     club(&mut o, "HUT Long Online")?;
+    let mut limited = Vec::new();
+    let day = n(pg, "SELECT extract(epoch FROM now())::bigint / 86400");
+    let paid = |id: i64, day: i64, coins: i64| pg.sql(&format!("INSERT INTO hut_tournaments (user_id, tournament_type, tournament_data) \
+        VALUES ({id}, 12, convert_to('{day}:{coins}', 'UTF8'))")).map(drop);
+    for (i, (name, row, pays)) in [("200 coins under the day's offline limit is paid 200", (day, 14_800), 200), ("at the day's offline limit is paid 0", (day, 15_000), 0),
+        ("at the limit yesterday is paid whole", (day - 1, 15_000), 466)].into_iter().enumerate() {
+        let (mut c, _) = sign(core, (["hut_lm1", "hut_lm2", "hut_lm3"][i], 4373 + i as u64))?;
+        club(&mut c, &format!("HUT Limit {i}"))?;
+        paid(c.id, row.0, row.1)?;
+        limited.push((c, name, pays));
+    }
+    paid(o.id, day, 15_000)?;
     // As the game does before each game: offline (ONL 0) and online (ONL 1, a game id no season knows).
     must(&mut a, "matchRegisterStart", Struct::new().with("GMID", 0).with("ONL", 0))?;
     must(&mut o, "matchRegisterStart", Struct::new().with("GMID", 987_654).with("ONL", 1))?;
     must(&mut a, "playGame", play(1, 0, 0, &[]))?;
     must(&mut b, "playGame", play(1, 0, 0, &[]))?;
     must(&mut o, "playGame", play(1, 0, 0, &[]))?;
+    for (c, ..) in &mut limited {
+        must(c, "playGame", play(1, 0, 0, &[]))?;
+    }
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(245) {
         std::thread::sleep((Duration::from_secs(245).saturating_sub(started.elapsed())).min(20 * S));
-        for c in [&mut a, &mut b, &mut o] {
+        for c in [&mut a, &mut b, &mut o].into_iter().chain(limited.iter_mut().map(|l| &mut l.0)) {
             c.call("UtilComponent.ping", &Struct::new()).map_err(e)?;
         }
     }
@@ -1717,14 +1874,25 @@ fn long_game(core: std::net::SocketAddr, pg: &Pg) -> Result<Vec<(String, bool, S
     let rb = must(&mut b, "playGame", play(2, 2, 1_000_000, &[]))?;
     let ro = must(&mut o, "playGame", play(2, 1, 1165, &[]))?;
     let (after_a, after_b, after_o) = (pucks(pg, a.id), pucks(pg, b.id), pucks(pg, o.id));
-    Ok(vec![
+    let mut checks = Vec::new();
+    for (c, name, pays) in &mut limited {
+        let before = pucks(pg, c.id);
+        let left = |c: &mut Client| must(c, "getConfig", Struct::new()).map(|r| ints_of(&r.body, "CFGL").get(2).copied().unwrap_or(-1));
+        let had = left(c)?;
+        let r = must(c, "playGame", play(2, 1, 466, &[]))?;
+        let (after, has) = (pucks(pg, c.id), left(c)?);
+        checks.push((format!("HUT: awards: a club {name}, and getConfig says what is left"), after == before + *pays
+            && r.body.int("CRED") == Some(after as i128) && had - has == *pays as i128 && has >= 1, format!("coins {before} -> {after}, slot 2 {had} -> {has}")));
+    }
+    checks.extend([
         ("HUT: awards: a game of 4 minutes pays the Game Awards total the client sends (CRED 466)".into(),
             after_a == before_a + 466 && ra.body.int("CRED") == Some(after_a as i128), format!("coins {before_a} -> {after_a}")),
         (format!("HUT: awards: a total above every award at its cap pays the cap ({MAX_GAME_CREDITS})"),
             after_b == before_b + MAX_GAME_CREDITS && rb.body.int("CRED") == Some(after_b as i128), format!("coins {before_b} -> {after_b}")),
-        ("HUT: awards: an online game (matchRegisterStart ONL 1) pays its CRED as sent, the client's online amount (466 x 250% = 1165)".into(),
+        ("HUT: awards: an online game (matchRegisterStart ONL 1) pays its CRED as sent, the client's online amount (466 x 250% = 1165), over the day's offline limit too".into(),
             after_o == before_o + 1165 && ro.body.int("CRED") == Some(after_o as i128), format!("coins {before_o} -> {after_o}")),
-    ])
+    ]);
+    Ok(checks)
 }
 
 // 10. Online seasons and cups.

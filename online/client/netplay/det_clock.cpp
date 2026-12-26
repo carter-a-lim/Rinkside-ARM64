@@ -55,6 +55,8 @@ constexpr uint64_t kNsPerTick = 16666667;
 constexpr uint64_t kNsPerRecord = 33333333;  // online stream record = two 60 Hz sim frames
 
 constexpr uint64_t kBaseAlign = 1ull << 40;
+// The guest's script timeline clamps a wall-clock delta to 5 frames (5 / 6e-8 ns).
+constexpr uint64_t kScriptClampNs = 83333333;
 
 std::atomic<uint64_t> g_ticks{0};
 std::atomic<uint64_t> g_base_ns{0}, g_base_tick{0};
@@ -275,9 +277,53 @@ REX_HOOK_RAW(sub_834C6388) {
     REXLOG_INFO("[det] script clock domain: {} at stream index {}", stream ? "stream" : "wall",
                 nhl::probe::StreamIndex());
   }
+  // Offline wall clock: the guest clamps the script timeline step to 5 frames and stores
+  // `now` as the last timestamp, so a host hitch longer than that loses the rest of the
+  // delta and the script timeline falls behind the tick-driven faceoff flow. When the
+  // guest stepped by the clamp, put the last timestamp back to last + 5 frames so the
+  // next call sees the remainder and the script catches up over the following ticks.
+  const uint32_t manager = ctx.r3.u32;
+  const bool carry = !stream && !TickClock();
+  uint64_t last_ns = 0;
+  uint32_t ring_before = 0;
+  if (carry) {
+    last_ns = REX_LOAD_U64(manager + 0x580);
+    ring_before = REX_LOAD_U32(manager + 0xD4);
+  }
   g_scripts_clock_read = stream;
   __imp__sub_834C6388(ctx, base);
   g_scripts_clock_read = was_scripts_clock_read;
+  if (carry) {
+    static uint32_t calls = 0, big = 0;
+    ++calls;
+    const uint64_t now_ns = REX_LOAD_U64(manager + 0x580);
+    const uint32_t ring_after = REX_LOAD_U32(manager + 0xD4);
+    const uint32_t step_bits = REX_LOAD_U32(manager + 0xAC + 4 * ring_before);
+    float step = 0.f;
+    std::memcpy(&step, &step_bits, sizeof(step));
+    const uint64_t delta = now_ns > last_ns ? now_ns - last_ns : 0;
+    if (calls <= 3 || calls % 600 == 0 || (delta > 50000000ull && big < 20)) {
+      if (delta > 50000000ull) ++big;
+      REXLOG_INFO("[det] script clock call {}: delta_ms={:.1f} ring {}->{} step={:.3f} (big {})",
+                  calls, double(delta) / 1e6, ring_before, ring_after, step, big);
+    }
+    if (calls >= 4 && calls <= 14) {
+      float ring[10];
+      for (int i = 0; i < 10; ++i) {
+        const uint32_t bits = REX_LOAD_U32(manager + 0xAC + 4 * i);
+        std::memcpy(&ring[i], &bits, sizeof(float));
+      }
+      REXLOG_INFO("[det] ring dump call {}: {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}",
+                  calls, ring[0], ring[1], ring[2], ring[3], ring[4], ring[5], ring[6], ring[7], ring[8], ring[9]);
+    }
+    if (ring_after != ring_before && delta > kScriptClampNs && step >= 4.99f) {
+      REX_STORE_U64(manager + 0x580, last_ns + kScriptClampNs);
+      static uint32_t carried = 0;
+      if (++carried <= 12 || carried % 50 == 0)
+        REXLOG_INFO("[det] script clamp carried: delta_ms={:.1f} remainder_ms={:.1f} step={:.2f} (carry {})",
+                    double(delta) / 1e6, double(delta - kScriptClampNs) / 1e6, step, carried);
+    }
+  }
 }
 
 // The netcode StartMatch installed the match's input queue and the stream index is 0 again

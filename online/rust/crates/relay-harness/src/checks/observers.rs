@@ -123,6 +123,62 @@ pub fn stream(t: &mut T, exe: &Exe) -> R {
     Ok(())
 }
 
+/// A long match for who comes late: the relay keeps the newest 256 KB of it and the rest in a file. What can go wrong:
+/// a round missing, twice or out of order where file and memory meet; a block moved while an observer reads it; two
+/// observers reading the file in turn getting each other's place; the relay growing with the match anyway; the file
+/// left behind. Large inputs make 30 s as long as 15 minutes of a 1v1; each is different, so a wrong block shows.
+pub fn late_join(t: &mut T, exe: &Exe) -> R {
+    const PLAYERS: usize = 8;
+    let dir = scratch(t, "obs-late-join");
+    let mut l = Lobby::open(t, exe, 12, PLAYERS, GAME, &env(&dir))?;
+    let (port, pid) = (l.relay.port, l.relay.pid());
+    let anon = || -> u64 {
+        std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default().lines()
+            .find_map(|l| l.strip_prefix("RssAnon:")?.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+    };
+    l.start()?;
+    let mut late: Vec<Frames> = Vec::new();
+    let mut early_kb = 0; // once the 256 KB are full
+    let (t0, mut next, mut n) = (Instant::now(), Instant::now(), 0u32);
+    while t0.elapsed() < Duration::from_secs(30) {
+        l.pump();
+        for (i, g) in l.games.iter_mut().enumerate() {
+            let p: Vec<u8> = (0..60u32).flat_map(|k| (n.wrapping_mul(2_654_435_761) ^ (k << 8) ^ i as u32).to_le_bytes()).collect();
+            g.input(GUARANTEED, &p);
+        }
+        n += 1;
+        if n == 240 {
+            early_kb = anon();
+        }
+        // One while blocks go to the file, two at once near the end.
+        for _ in 0..[(300, 1), (800, 2)].iter().find(|w| w.0 == n).map_or(0, |w| w.1) {
+            let (ok, s) = open(addr(100 + late.len() as u8), port, GAME, &format!("@Observer{}", late.len() + 1));
+            t.check(ok == "OK", format!("an observer joins after {} s", n / 30))?;
+            late.push(Frames::read(s.unwrap()));
+        }
+        next += Duration::from_micros(33_333);
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    let end_kb = anon();
+    for g in &l.games {
+        g.leave();
+    }
+    t.check(l.relay.wait_exit(Duration::from_secs(8)).is_some(), "the relay ends when its players leave")?;
+    t.check(until(4000, || late.iter().all(|f| f.ended())), "the streams end with the relay")?;
+    let ticks = log_rounds(&read_until_end(&dir, GAME)?);
+    let kb = ticks.iter().map(|r| 12 + r.3.iter().map(|e| 4 + e.2.len()).sum::<usize>()).sum::<usize>() as u64 / 1024;
+    t.check(kb > 800, format!("the match is longer than what stays in memory ({kb} KB, {} rounds)", ticks.len()))?;
+    for (i, f) in late.iter().enumerate() {
+        let got: Vec<Round> = f.of(TICK).iter().map(frame_round).collect();
+        t.check(got == ticks, format!("late observer {}: every round from the first, once and in order ({}/{})", i + 1, got.len(), ticks.len()))?;
+    }
+    let left = std::fs::read_dir(std::env::temp_dir()).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("rinkside-observers-{GAME}-{port}-"))).count());
+    t.check(left.unwrap_or(0) == 0, "the file is gone with the relay")?;
+    // Read from /proc: Linux only.
+    t.check(end_kb.saturating_sub(early_kb) < (kb - kb * 240 / ticks.len() as u64) / 2, format!("the relay does not grow with the match ({early_kb} KB after 8 s, {end_kb} KB at the end of {kb} KB)"))?;
+    Ok(())
+}
+
 /// LobbyAndLimits: the pre-match lobby replay to an observer's game, what it sends, the cap.
 pub fn limits(t: &mut T, exe: &Exe) -> R {
     let dir = scratch(t, "obs-limits");

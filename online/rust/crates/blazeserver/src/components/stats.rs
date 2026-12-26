@@ -11,7 +11,7 @@ use blaze_proto::types::*;
 use blaze_proto::tdf::ObjectType;
 use blaze_proto::{Message, Struct};
 
-use crate::components::eashl_stats::{self, BoardPlayer};
+use crate::components::eashl_stats::{self, BoardPlayer, Period};
 use crate::links::matchserver::{self, PlayerRecord};
 use crate::log::log_warn;
 use crate::net::dispatch::{Answer, Fail, ERR_COMMAND_NOT_FOUND};
@@ -26,6 +26,28 @@ const LATER: Duration = Duration::from_millis(50);
 
 const FOLDER: &str = "main";
 const BOARD: &str = "RinkSide_Elo";
+/// A period's board is the all-time one's name with this at the end: RinkSide_Elo_week (the rating
+/// gained in it), ClubPlayerPointsLB_month.
+fn suffix(p: Period) -> &'static str {
+    match p {
+        Period::All => "",
+        Period::Month => "_month",
+        Period::Week => "_week",
+    }
+}
+
+fn period_name(p: Period) -> &'static str {
+    match p {
+        Period::All => "All-Time",
+        Period::Month => "This Month",
+        Period::Week => "This Week",
+    }
+}
+
+/// A board's all-time name and its period.
+fn period_of(name: &str) -> (&str, Period) {
+    [Period::Month, Period::Week].into_iter().find_map(|p| name.strip_suffix(suffix(p)).map(|n| (n, p))).unwrap_or((name, Period::All))
+}
 /// EASHL's club boards, in the "Club" folder: every club by all-time points, and by its Online
 /// Season (division, then points). The EASHL Seasons hub's Leaderboards asks for its own folder:
 /// the season board. A region's board (ClubRank_region_<name>) is the season one with the clubs of
@@ -115,7 +137,7 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Arc<Conn>, command: u16, req: &S
             let board = r.board_name.as_deref().unwrap_or("");
             let all = entries(srv, board).await;
             // A player with no game on a Player Stats board has the row under everyone's, not the leader's.
-            if let Some(b) = player_board(board).filter(|_| r.center != 0 && all.iter().all(|e| e.id != r.center)) {
+            if let Some((b, _)) = player_board(board).filter(|_| r.center != 0 && all.iter().all(|e| e.id != r.center)) {
                 let name = srv.player_by_id(r.center).and_then(|p| p.user.name.clone()).unwrap_or_default();
                 let me = player_row(b, BoardPlayer { id: r.center, name, ..Default::default() });
                 return Ok(LeaderboardStatValues { rows: Some(vec![row(&me, all.len() as i32 + 1)]) }.to_struct());
@@ -145,10 +167,12 @@ fn tree(conn: &Arc<Conn>, folder: String) {
     if folder == CLUB_FOLDER {
         return send_tree(conn, club_tree());
     }
+    if folder != CLUB_SEASON_FOLDER && !is_hut_folder(&folder) {
+        return send_tree(conn, main_tree());
+    }
     let (folder, boards, desc): (&str, &[&str], &[&str]) = match folder.as_str() {
         CLUB_SEASON_FOLDER => (CLUB_SEASON_FOLDER, &[CLUB_SEASON_BOARD], &["Online Seasons"]),
-        f if is_hut_folder(f) => (if f == HUT_FOLDER { HUT_FOLDER } else { HUT_STATS_FOLDER }, &[HUT_BOARD], &["Online Seasons"]),
-        _ => (FOLDER, &[BOARD], &["Elo rating"]),
+        f => (if f == HUT_FOLDER { HUT_FOLDER } else { HUT_STATS_FOLDER }, &[HUT_BOARD], &["Online Seasons"]),
     };
     let s = |v: &str| Some(v.to_string());
     let mut nodes = vec![LeaderboardTreeNode { node_id: 1, node_name: s(folder), root_name: s(folder), short_desc: s("RinkSide"),
@@ -170,27 +194,41 @@ fn send_tree(conn: &Arc<Conn>, nodes: Vec<LeaderboardTreeNode>) {
     });
 }
 
+/// A board of a real tree: its name, and its indices (the first dropdown) with their variations (the
+/// second), each a board's name and the text shown.
+type TreeBoard = (&'static str, Vec<(String, Vec<(String, &'static str)>)>);
+
+/// The main folder: Ranked Versus by rating, or by the rating gained this month or week.
+fn main_tree() -> Vec<LeaderboardTreeNode> {
+    real_tree(FOLDER, &[("Ranked Versus", Period::ALL.map(|p| (period_name(p).to_string(), vec![(format!("{BOARD}{}", suffix(p)), "Elo rating")])).to_vec())])
+}
+
 /// The "Club" folder: the club screens load a board by its place in the tree (guest
 /// OSDK_LeaderboardAdaptor: LoadLeaderboard(board, index, variation)), the indices and variations
 /// being the screen's two dropdowns. Board 0 is Club Standings', 1 Player Stats'; the scripts know
-/// index 0 of the first as the season and 2 as the countries.
+/// index 0 of the first as the season and 2 as the countries. Player Stats' index is the position
+/// and the period.
 fn club_tree() -> Vec<LeaderboardTreeNode> {
     let regions: Vec<(String, &str)> = REGIONS.iter().zip(REGION_NAMES).map(|(r, n)| (format!("{REGION_BOARD}{r}"), n)).collect();
     let one = |board: &str, name: &'static str| vec![(board.to_string(), name)];
-    let players = |goalies: bool| PLAYER_BOARDS.iter().filter(|b| b.goalies == goalies).map(|b| (b.board.to_string(), b.name)).collect::<Vec<_>>();
-    let boards = [
-        ("ClubStandings", vec![("Season", one(CLUB_SEASON_BOARD, "This Season")), ("All-Time", one(CLUB_BOARDS[0], "All-Time")), ("Region", regions)]),
-        ("PlayerStats", vec![("Skaters", players(false)), ("Goalies", players(true))]),
-    ];
+    let players = |goalies: bool, p: Period| (format!("{} {}", if goalies { "Goalies" } else { "Skaters" }, period_name(p)),
+        PLAYER_BOARDS.iter().filter(|b| b.goalies == goalies).map(|b| (format!("{}{}", b.board, suffix(p)), b.name)).collect::<Vec<_>>());
+    real_tree(CLUB_FOLDER, &[
+        ("ClubStandings", vec![("Season".into(), one(CLUB_SEASON_BOARD, "This Season")), ("All-Time".into(), one(CLUB_BOARDS[0], "All-Time")), ("Region".into(), regions)]),
+        ("PlayerStats", [false, true].into_iter().flat_map(|g| Period::ALL.map(|p| players(g, p))).collect()),
+    ])
+}
+
+fn real_tree(folder: &str, boards: &[TreeBoard]) -> Vec<LeaderboardTreeNode> {
     // Breadth first: a node's children are the ids from first_child up to next2_last, not included
-    // (the other folders' trees above count it in: the game finds no board of theirs by its place
+    // (the season folders' trees above count it in: the game finds no board of theirs by its place
     // and asks for the default group, which their screens are answered by).
     let node = |id: u32, name: &str, desc: &str, first: u32, n: usize| LeaderboardTreeNode { node_id: id, node_name: Some(name.into()),
-        root_name: Some(CLUB_FOLDER.into()), short_desc: Some(desc.into()), first_child: if n > 0 { first } else { 0 },
+        root_name: Some(folder.into()), short_desc: Some(desc.into()), first_child: if n > 0 { first } else { 0 },
         next2_last: if n > 0 { first + n as u32 } else { 0 }, last_node: false };
-    let mut nodes = vec![node(1, CLUB_FOLDER, "RinkSide", 2, boards.len())];
+    let mut nodes = vec![node(1, folder, "RinkSide", 2, boards.len())];
     let mut next = 2 + boards.len() as u32;
-    for (name, indices) in &boards {
+    for (name, indices) in boards {
         nodes.push(node(nodes.len() as u32 + 1, name, name, next, indices.len()));
         next += indices.len() as u32;
     }
@@ -206,14 +244,14 @@ fn club_tree() -> Vec<LeaderboardTreeNode> {
 }
 
 /// A Player Stats board: every pro with an EASHL game, by one of their totals.
-struct PlayerBoard {
-    board: &'static str,
-    name: &'static str,
-    goalies: bool,
+pub struct PlayerBoard {
+    pub board: &'static str,
+    pub name: &'static str,
+    pub goalies: bool,
     by: fn(&BoardPlayer) -> i64,
 }
 
-const PLAYER_BOARDS: [PlayerBoard; 7] = [
+pub const PLAYER_BOARDS: [PlayerBoard; 7] = [
     PlayerBoard { board: "ClubPlayerPointsLB", name: "Points", goalies: false, by: |p| p.goals + p.assists },
     PlayerBoard { board: "ClubPlayerGoalsLB", name: "Goals", goalies: false, by: |p| p.goals },
     PlayerBoard { board: "ClubPlayerAssistsLB", name: "Assists", goalies: false, by: |p| p.assists },
@@ -223,8 +261,22 @@ const PLAYER_BOARDS: [PlayerBoard; 7] = [
     PlayerBoard { board: "ClubGoalieShutoutsLB", name: "Shutouts", goalies: true, by: |p| p.shutouts },
 ];
 
-fn player_board(name: &str) -> Option<&'static PlayerBoard> {
-    PLAYER_BOARDS.iter().find(|b| b.board == name)
+const SAVES_BOARD: &str = "ClubGoalieSavesLB";
+
+fn player_board(name: &str) -> Option<(&'static PlayerBoard, Period)> {
+    let (name, period) = period_of(name);
+    PLAYER_BOARDS.iter().find(|b| b.board == name).map(|b| (b, period))
+}
+
+/// The games it takes to lead a board: a save percentage of one game says nothing. Those with
+/// fewer are listed under everyone who has them.
+fn qualifying_games(b: &PlayerBoard, p: Period) -> i64 {
+    match p {
+        _ if b.board != SAVES_BOARD => 1,
+        Period::Week => 3,
+        Period::Month => 5,
+        Period::All => 10,
+    }
 }
 
 /// A save percentage in thousandths, rounded; 0 without a shot.
@@ -234,14 +286,14 @@ fn per_mille(saves: i64, shots: i64) -> i64 {
 
 /// Everyone on the skaters' or the goalies' boards. Counting them all reads every report, so one
 /// count is kept a minute; one at a time, and a failed one keeps the last list.
-async fn board_players(srv: &Server, goalies: bool) -> Arc<Vec<BoardPlayer>> {
+async fn board_players(srv: &Server, goalies: bool, period: Period) -> Arc<Vec<BoardPlayer>> {
     type Kept = tokio::sync::Mutex<Option<(Instant, Arc<Vec<BoardPlayer>>)>>;
-    static CACHE: OnceLock<[Kept; 2]> = OnceLock::new();
-    let mut c = CACHE.get_or_init(Default::default)[goalies as usize].lock().await;
+    static CACHE: OnceLock<[Kept; 6]> = OnceLock::new();
+    let mut c = CACHE.get_or_init(Default::default)[period as usize * 2 + goalies as usize].lock().await;
     if let Some((_, list)) = c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(60)) {
         return list.clone();
     }
-    let list = match eashl_stats::board_players(srv, goalies).await {
+    let list = match eashl_stats::board_players(srv, goalies, period).await {
         Ok(l) => Arc::new(l),
         Err(e) => {
             log_warn!("StatsComponent", "player boards: {e}");
@@ -252,22 +304,55 @@ async fn board_players(srv: &Server, goalies: bool) -> Arc<Vec<BoardPlayer>> {
     list
 }
 
-/// A Player Stats board's rows: by its total, then points (a goalie's wins), fewer games, the name.
-/// The columns are player_columns'.
-async fn player_entries(srv: &Server, b: &PlayerBoard) -> Vec<Entry> {
-    let mut all: Vec<BoardPlayer> = board_players(srv, b.goalies).await.to_vec();
+/// A Player Stats board's players: by its total, then points (a goalie's wins), fewer games, the name.
+async fn ranked_players(srv: &Server, b: &PlayerBoard, period: Period) -> Vec<BoardPlayer> {
+    let mut all: Vec<BoardPlayer> = board_players(srv, b.goalies, period).await.to_vec();
     let then = |p: &BoardPlayer| if b.goalies { p.wins } else { p.goals + p.assists };
-    all.sort_by(|x, y| (b.by)(y).cmp(&(b.by)(x)).then(then(y).cmp(&then(x))).then(x.games.cmp(&y.games)).then(x.name.cmp(&y.name)));
-    all.into_iter().map(|p| player_row(b, p)).collect()
+    let least = qualifying_games(b, period);
+    all.sort_by(|x, y| (y.games >= least).cmp(&(x.games >= least)).then((b.by)(y).cmp(&(b.by)(x))).then(then(y).cmp(&then(x)))
+        .then(x.games.cmp(&y.games)).then(x.name.cmp(&y.name)));
+    all
 }
 
-fn player_row(b: &PlayerBoard, p: BoardPlayer) -> Entry {
-    let n = |v: i64| v.to_string();
+/// The same as rows; the columns are player_columns'.
+async fn player_entries(srv: &Server, b: &PlayerBoard, period: Period) -> Vec<Entry> {
+    ranked_players(srv, b, period).await.into_iter().map(|p| player_row(b, p)).collect()
+}
+
+/// Every Player Stats board's first `limit` rows, for the match server (`GET /<id>/boards`: the website's
+/// boards and the leaders' name colours). `leaders`: how many of the first three lead it (a
+/// total of 0 or too few games leads nothing).
+pub async fn boards_json(srv: &Server, limit: usize) -> serde_json::Value {
+    let mut out = Vec::new();
+    for period in Period::ALL {
+        for b in &PLAYER_BOARDS {
+            let all = ranked_players(srv, b, period).await;
+            let least = qualifying_games(b, period);
+            let leaders = all.iter().take(3).take_while(|p| p.games >= least && (b.by)(p) > 0).count();
+            let rows: Vec<_> = all.iter().take(limit).map(|p| {
+                let (save, gaa) = goalie_averages(p);
+                serde_json::json!({"name": p.name, "club": p.club, "games": p.games, "wins": p.wins, "losses": p.losses, "otl": p.otl, "goals": p.goals,
+                    "assists": p.assists, "points": p.goals + p.assists, "plus_minus": p.plus_minus, "save_pct": save, "gaa": gaa, "shutouts": p.shutouts})
+            }).collect();
+            out.push(serde_json::json!({"period": suffix(period).trim_start_matches('_'), "board": b.board, "name": b.name, "goalies": b.goalies,
+                "min_games": least, "leaders": leaders, "rows": rows}));
+        }
+    }
+    serde_json::json!({"boards": out})
+}
+
+/// A goalie's save percentage and goals against average as shown.
+fn goalie_averages(p: &BoardPlayer) -> (String, String) {
     let sv = per_mille(p.saves, p.shots_against);
     let save = if sv >= 1000 { "1.000".into() } else { format!(".{sv:03}") };
     // Goals against a 60 minutes game, in hundredths, rounded.
     let gaa = if p.minutes > 0 { (12000 * (p.shots_against - p.saves) + p.minutes) / (2 * p.minutes) } else { 0 };
-    let gaa = format!("{}.{:02}", gaa / 100, gaa % 100);
+    (save, format!("{}.{:02}", gaa / 100, gaa % 100))
+}
+
+fn player_row(b: &PlayerBoard, p: BoardPlayer) -> Entry {
+    let n = |v: i64| v.to_string();
+    let (save, gaa) = goalie_averages(&p);
     let mut stats = if b.goalies { vec![n(p.games), n(p.wins), n(p.losses), n(p.otl), save, gaa, n(p.shutouts)] }
         else { vec![n(p.games), n(p.goals), n(p.assists), n(p.goals + p.assists), n(p.plus_minus), n(p.wins)] };
     stats.push(p.club.clone());
@@ -320,7 +405,7 @@ fn num(name: &str, desc: &str, width: u32) -> StatDescSummary {
 
 fn group(board: &str, name: &str, desc: &str, size: usize, entity: ObjectType, columns: Vec<StatDescSummary>) -> Answer {
     let s = |v: &str| Some(v.to_string());
-    Ok(LeaderboardGroupResponse { board_name: s(board), name: s(name), desc: s(desc), metadata: s(""), stat_name: s(if board == BOARD { "rating" } else { "points" }),
+    Ok(LeaderboardGroupResponse { board_name: s(board), name: s(name), desc: s(desc), metadata: s(""), stat_name: s(if period_of(board).0 == BOARD { "rating" } else { "points" }),
         ascending: false, leaderboard_size: size as i32, entity_type: entity, key_scope_name_value_list_map: Some(vec![]),
         stat_key_columns: Some(columns) }.to_struct())
 }
@@ -375,8 +460,8 @@ async fn leaderboard_group(srv: &Arc<Server>, conn: &Conn, r: LeaderboardGroupRe
         let size = crate::hut::seasons::standings(srv).await.len();
         return group(HUT_BOARD, "Online Seasons", "HUT Online Seasons", size, USER, season_columns("Team"));
     }
-    if let Some(b) = player_board(&board) {
-        let size = board_players(srv, b.goalies).await.len();
+    if let Some((b, period)) = player_board(&board) {
+        let size = board_players(srv, b.goalies, period).await.len();
         return group(&board, b.name, "EASHL player stats", size, USER, player_columns(b));
     }
     if is_player_board(&board) {
@@ -384,26 +469,36 @@ async fn leaderboard_group(srv: &Arc<Server>, conn: &Conn, r: LeaderboardGroupRe
             column("name", "Player", "~nam", 200, "left"), num("games", "GP", 62), num("goals", "G", 62), num("assists", "A", 62),
             num("points", "PTS", 62), num("plusminus", "+/-", 62)]);
     }
-    let size = players(srv).await.len();
-    // The board shows at most 8 columns: no draws (rare; on the website).
-    group(BOARD, "RinkSide Elo", "Elo rating", size, USER, vec![column("rank", "#", "~rnk", 44, "center"),
-        column("name", "Player", "~nam", 140, "left"), column("status", "Status", "~nam", 130, "left"),
+    // The board shows at most 8 columns: no draws (rare; on the website). The player card reads them
+    // by position, so a period's board has what was gained in the status' place.
+    let (name, period) = period_of(&board);
+    let period = if name == BOARD { period } else { Period::All };
+    let size = players(srv, period).await.len();
+    let third = if period == Period::All { column("status", "Status", "~nam", 130, "left") } else { column("change", "Gained", "~nam", 130, "center") };
+    group(if period == Period::All { BOARD } else { &board }, "RinkSide Elo", if period == Period::All { "Elo rating" } else { period_name(period) },
+        size, USER, vec![column("rank", "#", "~rnk", 44, "center"), column("name", "Player", "~nam", 140, "left"), third,
         column("tier", "Rank", "~nam", 110, "left"), num("rating", "Elo", 56), num("wins", "W", 52), num("losses", "L", 52),
         num("games", "GP", 56)])
 }
 
-/// The match server's accounts, best rating first; asked for at most every 30 s (a screen paging
-/// through rows asks once). One fetch at a time; a failed one keeps the last list.
-async fn players(srv: &Server) -> Arc<Vec<PlayerRecord>> {
-    static CACHE: OnceLock<tokio::sync::Mutex<Option<(Instant, Arc<Vec<PlayerRecord>>)>>> = OnceLock::new();
-    let mut c = CACHE.get_or_init(Default::default).lock().await;
+/// The match server's accounts, best rating first, or a period's by the rating gained in it;
+/// asked for at most every 30 s (a screen paging through rows asks once). One fetch at a time; a
+/// failed one keeps the last list.
+async fn players(srv: &Server, period: Period) -> Arc<Vec<PlayerRecord>> {
+    type Kept = tokio::sync::Mutex<Option<(Instant, Arc<Vec<PlayerRecord>>)>>;
+    static CACHE: OnceLock<[Kept; 3]> = OnceLock::new();
+    let mut c = CACHE.get_or_init(Default::default)[period as usize].lock().await;
     if let Some((_, list)) = c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(30)) {
         return list.clone();
     }
     let list = if srv.cfg.match_server_url.is_empty() {
         Arc::new(vec![])
     } else {
-        match matchserver::players(&srv.cfg).await {
+        let got = match period {
+            Period::All => matchserver::players(&srv.cfg).await,
+            p => matchserver::ranked_period(&srv.cfg, suffix(p).trim_start_matches('_')).await,
+        };
+        match got {
             Ok(l) => Arc::new(l),
             Err(e) => {
                 log_warn!("MatchServerClient", "match server players: {e}");
@@ -439,8 +534,8 @@ async fn entries(srv: &Server, board: &str) -> Vec<Entry> {
             Entry { id: s.user, name: s.name, ranked, stats }
         }).collect();
     }
-    if let Some(b) = player_board(board) {
-        return player_entries(srv, b).await;
+    if let Some((b, period)) = player_board(board) {
+        return player_entries(srv, b, period).await;
     }
     if is_club_board(board) && board != CLUB_BOARDS[0] {
         return club_seasons(srv, board).await.into_iter().map(|c| {
@@ -465,14 +560,18 @@ async fn entries(srv: &Server, board: &str) -> Vec<Entry> {
     // The leaderboard's player card (HUT's board as well: Standing::board) (shared/frontend/branding_assets.cpp, WithRankCard) reads the Elo board's
     // cells by position: rank, player, then these. Keep this order. Status: what a signed-in
     // player is doing now (presence), else the match server's (RinkSide open), else Offline.
-    let list = players(srv).await;
+    let period = match period_of(board) {
+        (BOARD, p) => p,
+        _ => Period::All,
+    };
+    let list = players(srv, period).await;
     let online: Vec<_> = list.iter().map(|p| srv.player_by_name(&p.name)).collect();
     let gm = srv.gm.lock().unwrap();
     list.iter().zip(online).map(|(p, me)| {
-        let status = me.as_ref().map(|me| crate::state::presence::status_of(&gm, me))
-            .or_else(|| p.status.clone()).unwrap_or_else(|| "Offline".into());
-        Entry { id: me.map_or_else(|| entity_id(&p.name), |me| me.user.blaze_id), name: p.name.clone(), ranked: p.rating.to_string(),
-            stats: vec![status, p.rank.clone(), p.rating.to_string(), p.wins.to_string(), p.losses.to_string(), p.games.to_string()] }
+        let third = if let Some(c) = p.change { format!("{c:+}") } else { me.as_ref().map(|me| crate::state::presence::status_of(&gm, me))
+            .or_else(|| p.status.clone()).unwrap_or_else(|| "Offline".into()) };
+        Entry { id: me.map_or_else(|| entity_id(&p.name), |me| me.user.blaze_id), name: p.name.clone(), ranked: p.change.unwrap_or(p.rating).to_string(),
+            stats: vec![third, p.rank.clone(), p.rating.to_string(), p.wins.to_string(), p.losses.to_string(), p.games.to_string()] }
     }).collect()
 }
 

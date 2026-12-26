@@ -125,7 +125,7 @@ u32 NhlXamInputGetCapabilities(u32 user_index, u32 flags,
       return X_ERROR_SUCCESS;
     }
     const u32 result = SystemGetCapabilities(user_index, flags, caps);
-    // Keyboard and mouse in the menus (shared/input/menu_kbm.h): with no controller 1, the keyboard is one.
+    // The keyboard fills only an empty controller 1 slot, in menus and in matches.
     const bool gamepad = !(flags & 0xFF) || (flags & kXInputFlagGamepad);
     if (result != X_ERROR_SUCCESS && caps && gamepad && nhl::menu_kbm::StandsIn(any ? 0 : (user_index & 0xFF))) {
       FullGamepad(caps);
@@ -236,6 +236,8 @@ namespace nhl {
 void ThreadProbeOnFrame();  // shared/diagnostics/thread_probe.cpp
 void ThreadProbeMark(const PPCContext& ctx, const char* what);
 void ScoreProbeOnFrame();  // online/client/diagnostics/score_probe.cpp
+namespace visual_integrity_diag { void OnFrame(); }
+namespace faceoff_diag { void OnFrame(); }  // shared/diagnostics/faceoff_diag.cpp
 }
 
 // Input-manager update: reads all four pads (XamInputGetState) and folds them
@@ -269,6 +271,8 @@ REX_HOOK_RAW(__imp__VdSwap) {
   nhl::netplay::OnFrame();
 #ifndef __APPLE__
   nhl::ScoreProbeOnFrame();
+  nhl::visual_integrity_diag::OnFrame();
+  nhl::faceoff_diag::OnFrame();
 #endif
   nhl::probe::OnPresent();
   if (nhl::netplay::Active()) {

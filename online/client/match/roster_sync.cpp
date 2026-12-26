@@ -1,4 +1,5 @@
 #include <atomic>
+#include "offline/franchise/live_start.h"
 #include <fstream>
 #include <filesystem>
 #include <vector>
@@ -139,6 +140,7 @@ extern "C" REX_FUNC(sub_82A14F40) {
   static bool upgraded = false;
   if (!upgraded && from == 0x829CD73C) {
     upgraded = true;
+    nhl::live::RememberRoster(ctx, base);
     nhl::saves::UpgradeOldRosterSaves(ctx, base);
     nhl::saves::ConvertSavesForPwhl(ctx, base);
     nhl::saves::RefitRosterSaves(ctx, base);
