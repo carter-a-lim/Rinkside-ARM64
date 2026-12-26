@@ -189,7 +189,8 @@ minutes; test rigs only). Units also set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=
 `game-server-provider-config.yml` is read by `online/zamboni/ZamboniGameServerProvider` (not by this
 project) from the same working directory. Keys: `MatchmakingServers` (IPs allowed to call the provider; the
 C# default is a hardcoded external IP plus 127.0.0.1, the setup scripts write `127.0.0.1`), `PublicIp`
-(`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `MatchServerUrl`/
+(`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `RelayHosts` (relay processes the matches share; default one for each CPU
+on Linux, 0 = a process for each match, the default elsewhere), `MatchServerUrl`/
 `MatchServerKey` (provider telemetry). Production slots: a 17700-22700, b 22700-27700 (ZProtocol 3737/3738);
 staging uses 17600-17610 and 17610-17620 (see `tools/deploy/staging/compose.yml`). More in [zamboni.md](zamboni.md).
 Two classes are both called `GameServerProviderConfig`: `online/blazeserver/GameServerProviderConfig.cs` (a

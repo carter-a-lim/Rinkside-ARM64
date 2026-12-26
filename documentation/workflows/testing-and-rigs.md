@@ -601,7 +601,12 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
   round trips and loss counted against the profile with a tolerance), `ctrlc` (a standalone relay in its own process
   group gets CTRL_BREAK on Windows, SIGINT elsewhere: exit 0, `Shutting down...`, `Server stopped`, Disconnect to the
   player, tick log `end` line),
+  `observer-late-join` (a 30 s match watched from its first round and joined late twice: every round arrives, and the
+  relay keeps only the newest 256 KB in memory),
   `deadlines` (30 s silent before the match, 60 s load deadline, 5 s stall in the match, 60 s never in the match).
+- `--hosted` (conformance and bench): the matches run in `rinkside-relay --host` processes, as Blaze runs them on Linux.
+  Bench sizes: `--hosts n`, `--players 2,6`, `--pump-ms n` (the harness wakes its players that often, one thread for
+  many: 5,000 matches need `--pump-ms 8` and about 13 of this PC's cores for the harness alone).
 - `bench --exe <relay> [--runs 3] [--seconds 20] [--matches 4] [--same-phase] [--baseline <json>]`: 4 concurrent
   matches of 2, 3 and 6 synthetic players (ZamboniSynth's input pattern), one managed relay process per match as the
   node runs them; samples every relay's CPU time, working set and private bytes every 100 ms, the machine's busy time
@@ -835,7 +840,8 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
   result): pairs make a lobby (createGame, joinGame, the host starts it), both leave, then every client searches for a
   Versus match at once and waits for its game; latency per step (`steps_ms`: create_game, join_game, join_to_setup,
   advance_game_state, remove_player, start_matchmaking, search_to_game, the last bound by the 5 s matchmaking tick)
-  and the phase's CPU and memory (`games.phase`). `--relayed`: `--games` with every game on an H2H relay (the
+  and the phase's CPU and memory (`games.phase`). `--dedicated`: `--games` with every game on `rinkside-relay`, as in
+  production (`--clients 10000` makes 5,000 matches). `--relayed`: `--games` with every game on an H2H relay (the
   provider in the server's process, ZamboniTopology Relayed), so each create and join also goes through ZProtocol.
   `--db`: the server on a PostgreSQL container emptied before each run
   and seeded with 50 clubs; after sign-in each client saves and loads a user setting and lists clubs (`findClubs`),

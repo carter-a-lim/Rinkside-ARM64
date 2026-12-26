@@ -770,8 +770,9 @@ made at once (429 ms at 50, 8.3 s at 200); Rust's stays near the relay's own sta
 
 | Rust | C# | Why |
 |---|---|---|
-| Dedicated games of the in-process provider run as `rinkside-relay` children (`RelayCommand`, default beside the binary) | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
+| Dedicated games of the in-process provider run in `rinkside-relay` children (`RelayCommand`, default beside the binary): on Linux many in one `--host` process (`RelayHosts`), else one each | ZamboniDedicated in the server process | the Rust relay is a separate binary; a relay crash no longer takes Blaze down |
 | An abnormal relay end in the in-process provider is a server failure (match void) | cannot happen apart from the server | follows from the line above |
+| The provider in this process is called directly | over its ZProtocol port | thousands of games at once overflowed that listener's queue |
 | ZProtocol calls time out after 10 s | no limit | a hung provider held a game's creation forever |
 | A provider host that is not an IPv4 address: the game is peer hosted | GetIPAddressAsUInt throws, ERR_SYSTEM | an error is worse than C#'s own fallback |
 | The provider's port alerts are logged only | also posted as `port_alert` telemetry | rinkside-node's log line carries it; not wired to the telemetry queue |
