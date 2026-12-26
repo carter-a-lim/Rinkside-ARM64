@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include "online/client/social/discord_presence.h"
 #endif
+#include "online/client/match/match_rules.h"
 #include "online/client/network/online.h"
 
 namespace nhl::live_score {
@@ -123,7 +124,8 @@ bool Wanted() {
   static const bool wanted = LogOn() || std::getenv("NHL_RINK_FEED") || account::Available() ||
                              discord_presence::Enabled();
 #endif
-  return wanted;
+  // An online HUT match also reads it to tell play from the rest (online/client/hut/hut_afk.cpp).
+  return wanted || online::OnlineGameMode() == 6;
 }
 
 std::optional<Board> Shown() { return Current(); }

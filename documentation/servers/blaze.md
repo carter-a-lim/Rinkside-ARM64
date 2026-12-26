@@ -709,6 +709,8 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
   (`MessagingComponent.Notice`, Rust `messaging::notice`): "You are muted by an admin: your messages are not sent.",
   at most every 30 s, logged as `<name>: game chat not sent, muted by an admin` (never the text). Conformance:
   `game details` (mute, told once, lifted) and `banned` (sign-out) in `crates/blaze-harness/src/conformance.rs`.
+- `components/hut_afk.rs` (Rust only): type `'hafk'`, a HUT player whose own game found them away from the controller
+  ([zamboni-hut.md](zamboni-hut.md), "Away in an online match"): a loss without coins, then out of the match.
 - `components/forfeit_vote.rs` (Rust only): forfeit votes in team games (`OSDK_gameMode` 3 or 5 on a dedicated relay).
   Lines (`'frft'`, attribute `0xFF02`): game -> server `side	<0|1>`, `start	<own score>	<other score>	<period>`,
   `yes`, `no`; server -> game `vote	<starter>	<yes>	<needed>	<s left>	<your vote 0/1/2>` (the starter's side only),

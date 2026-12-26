@@ -458,7 +458,16 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   Measured over games of three 100 s periods: an AFK team tried 0 passes and took 0 shots (its hits were 3, the AI
   checks by itself; the CPU's team tried 24 and took 4), but AFK with the position locked to goalie the AI tried 14
   and took 3, which is why the controller counts too. A game without goals still pays. Online games, tournaments among
-  them, are not checked. Test: `tools/e2e/hut_afk_coins.ps1`.
+  them, have their own rule (below). Test: `tools/e2e/hut_afk_coins.ps1`.
+
+  **Away in an online match** (2026-12-26): a player who does nothing on the controller for 120 s of play is taken out
+  with a loss and no coins; at 90 s a notice warns them. Their own game counts (`online/client/hut/hut_afk.cpp`:
+  `pad_activity.h` actions, so a held stick or the same press again and again is nothing; only while the scoreboard
+  shows, so not in loading, intermissions, replays or pauses) and sends chat type `'hafk'` "afk". The server
+  (`components/hut_afk.rs`, Rust only; C# ignores it) ends their game as `playGame` ENDING, lost, `CRED` 0 would: club
+  record, season or tournament. That takes the game's start, so what their game sends later counts for nothing. Then the relay
+  drops them, and the opponent's game ends as after any player leaving. An older client is not checked, an older server
+  does nothing. Test: `tools/e2e/hut_afk_disconnect.ps1`.
 
   **Daily limit on offline coins** (2026-12-25, `OfflineCoinsPerDay` in `hut-config.yml`, 15,000; 0: none): offline games
   pay a club at most this a UTC day, whatever the client says, so a macro the client misses, or an older client, stops
