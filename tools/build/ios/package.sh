@@ -11,6 +11,18 @@ trap 'rm -rf "$stage"' EXIT
 contents="$stage/RinkSide.app"
 mkdir -p "$contents"
 cp launcher/ios/Info.plist "$contents/"
+# The SDK/Xcode keys Xcode would stamp into the bundle; App Store validation
+# requires DTPlatformName (static in Info.plist) and reads the rest.
+sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
+xcode_version=$(xcodebuild -version | awk 'NR==1 {print $2}')
+xcode_build=$(printf '%s' "$xcode_version" | awk -F. '{printf "%d%d0", $1, $2}')
+set_plist() {
+    plutil -replace "$1" -string "$2" "$contents/Info.plist" 2>/dev/null ||
+        plutil -insert "$1" -string "$2" "$contents/Info.plist"
+}
+set_plist DTSDKName "iphoneos$sdk_version"
+set_plist DTPlatformVersion "$sdk_version"
+set_plist DTXcode "$xcode_build"
 cp launcher/ios/PrivacyInfo.xcprivacy "$contents/PrivacyInfo.xcprivacy"
 cp "$build/nhllegacy" "$contents/nhllegacy"
 # The installer manifest (pins default.xex and names the port exe); the app

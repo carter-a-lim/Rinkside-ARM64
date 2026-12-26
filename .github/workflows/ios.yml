@@ -17,6 +17,10 @@
 #      repository variable MAC_INPUTS_SHA256 and secret MAC_INPUTS_URL (the
 #      same private zip the Mac release uses: default.xex, the Metal Shader
 #      Converter headers and dylibs, the DXC headers and libdxilconv).
+# preflight validates the bundle metadata Apple checks at upload time
+#      (Info.plist keys and the app's entitlements) on ubuntu-latest before any
+#      macOS job starts; the testflight job repeats it against the
+#      provisioning profile.
 #
 # testflight signs the unsigned bundle for distribution and uploads it to
 #      App Store Connect (TestFlight). Only runs on workflow_dispatch with
@@ -65,7 +69,18 @@ env:
   OBJCXXFLAGS: -Xclang -fno-pch-timestamp
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate the iOS bundle metadata
+        run: bash tools/build/ios/validate_bundle.sh
+
   sdk:
+    needs: [preflight]
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -139,6 +154,7 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   dxilconv:
+    needs: [preflight]
     runs-on: macos-26
     timeout-minutes: 180
     env:
@@ -217,6 +233,7 @@ jobs:
           path: out/dxilconv/lib/libdxilconv.dylib
 
   builder:
+    needs: [preflight]
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -402,6 +419,8 @@ jobs:
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
           cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/rinkside.mobileprovision"
           security find-identity -v -p codesigning
+      - name: Validate the bundle metadata against the provisioning profile
+        run: bash tools/build/ios/validate_bundle.sh "$RUNNER_TEMP/profile.mobileprovision"
       - name: Sign and package the IPA
         env:
           RINKSIDE_IOS_SIGN_IDENTITY: ${{ vars.IOS_SIGN_IDENTITY }}

@@ -11,6 +11,8 @@
     <key>CFBundleShortVersionString</key><string>0.33.14</string>
     <key>CFBundleIconName</key><string>AppIcon</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>DTPlatformName</key><string>iphoneos</string>
+    <key>UIDeviceFamily</key><array><integer>1</integer></array>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>MinimumOSVersion</key><string>18.0</string>
     <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
