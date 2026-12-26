@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sign the assembled RinkSide.app for distribution and package RinkSide.ipa.
 # Needs a distribution identity in the keychain (RINKSIDE_IOS_SIGN_IDENTITY, or
-# the first "Apple Distribution" identity) and a provisioning profile
+# the first "Apple Distribution" / legacy "iPhone Distribution" identity) and a provisioning profile
 # (RINKSIDE_IOS_PROVISIONING_PROFILE). The unsigned bundle comes from
 # package.sh (out/ios-arm64/RinkSide.app).
 set -euo pipefail
@@ -16,10 +16,10 @@ if [[ ! -d "$app" ]]; then
     exit 1
 fi
 if [[ -z "$identity" ]]; then
-    identity=$(security find-identity -v -p codesigning | awk '/"Apple Distribution/ {print $2; exit}')
+    identity=$(security find-identity -v -p codesigning | awk '/"(Apple|iPhone) Distribution/ {print $2; exit}')
 fi
 if [[ -z "$identity" ]]; then
-    echo "No Apple Distribution signing identity in the keychain" >&2
+    echo "No Apple or iPhone Distribution signing identity in the keychain" >&2
     exit 1
 fi
 if [[ -z "$profile" || ! -f "$profile" ]]; then
