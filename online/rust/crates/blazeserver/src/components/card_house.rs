@@ -27,7 +27,7 @@ pub(super) fn fail(command: u16, e: HutError) -> Fail {
     }
 }
 
-/// A player taken out of an online game for being away (hut_afk.rs): their game ends as a loss without
+/// A player taken out of an online game for being away (afk_kick.rs): their game ends as a loss without
 /// coins. False: no game of theirs is being played. It takes the start, so their own end counts for nothing.
 pub(super) async fn afk_loss(srv: &Arc<Server>, p: &crate::state::Player) -> Result<bool, String> {
     let Some(hut) = srv.hut.get() else { return Ok(false) };

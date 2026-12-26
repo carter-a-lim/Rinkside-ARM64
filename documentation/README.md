@@ -235,7 +235,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Text chat / voice chat | game/frontend-and-assets.md | `online/client/social/chat.cpp`, `online/client/social/chat_hooks.cpp`; `online/client/social/voice.cpp` |
 | Vote kick (Online Team Play) | game/frontend-and-assets.md, servers/blaze.md | `online/client/match/vote_kick.cpp`; `online/blazeserver/Components/Blaze/VoteKick.cs`; relay `Dedicated.KickByVote` |
 | Waiting list (who has not skipped a cutscene / resumed) | game/frontend-and-assets.md | `online/client/match/waiting_players.cpp`; fed from `online/client/netplay/story_barrier.cpp`; drawn in `online/client/ui/nhl_chat_overlay.cpp` |
-| Online HUT: away from the controller, a loss and out | servers/zamboni-hut.md | `online/client/hut/hut_afk.cpp`; Rust `components/hut_afk.rs` |
+| Away from the controller in an online match: a loss and out | servers/blaze.md | `online/client/match/afk_kick.cpp`; Rust `components/afk_kick.rs` |
 | Forfeit (team games) | game/frontend-and-assets.md, servers/blaze.md | `online/client/match/forfeit.cpp`; Rust `components/forfeit_vote.rs`; stats `eashl_stats.rs` |
 | Pad input hook (overlay block, netplay/dev priority) | game/frontend-and-assets.md | `shared/input/input_block.cpp` `NhlXamInputGetState` |
 | Advanced controller settings (stick curves, remap, rumble, extra pads) | game/frontend-and-assets.md | `shared/input/pad_tuning.h`; launcher Settings > Controller |

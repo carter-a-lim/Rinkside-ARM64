@@ -180,11 +180,11 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         }
         return Ok(response);
     }
-    // A player away from the controller in online HUT (hut_afk.rs): for the server only too.
-    if r.r#type == crate::components::hut_afk::AFK_TYPE {
+    // A player away from the controller in an online match (afk_kick.rs): for the server only too.
+    if r.r#type == crate::components::afk_kick::AFK_TYPE {
         if !observer {
             let text = attrs.iter().find(|(k, _)| *k == TEXT).map(|(_, v)| v.as_str());
-            crate::components::hut_afk::received(srv, &sender, text);
+            crate::components::afk_kick::received(srv, &sender, text);
         }
         return Ok(response);
     }

@@ -124,8 +124,8 @@ bool Wanted() {
   static const bool wanted = LogOn() || std::getenv("NHL_RINK_FEED") || account::Available() ||
                              discord_presence::Enabled();
 #endif
-  // An online HUT match also reads it to tell play from the rest (online/client/hut/hut_afk.cpp).
-  return wanted || online::OnlineGameMode() == 6;
+  // An online match also reads it to tell play from the rest (online/client/match/afk_kick.cpp).
+  return wanted || online::AfkRules();
 }
 
 std::optional<Board> Shown() { return Current(); }

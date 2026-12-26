@@ -1,5 +1,5 @@
 # A player away from the controller in an online HUT match is taken out of it, with a loss and no coins
-# (online/client/hut/hut_afk.cpp, online/rust/crates/blazeserver/src/components/hut_afk.rs). End to end on this PC:
+# (online/client/match/afk_kick.cpp, online/rust/crates/blazeserver/src/components/afk_kick.rs). End to end on this PC:
 # a throwaway PostgreSQL cluster, the local servers and two light copies; each makes its HUT club, both go to HUT
 # Online Seasons and are matched. In play Player1 lets go of the controller and Player2 plays.
 # Fails unless Player1 is warned and taken out, loses the match in the club record and the season, and is paid nothing;
@@ -108,7 +108,7 @@ try {
     $pgStarted = $true
     for ($i = 0; $i -lt 60; $i++) { & (Join-Path $PgBin "pg_isready.exe") -h 127.0.0.1 -p $PgPort *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500 }
     & (Join-Path $PgBin "createdb.exe") -h 127.0.0.1 -p $PgPort -U postgres rinkside
-    $env:RINKSIDE_SERVERS = "rust"; $env:NHL_TEST_LIGHT = "1"; $env:NHL_MUTE = "1"; $env:NHL_HUT_AFK_SECONDS = "$AfkSeconds"
+    $env:RINKSIDE_SERVERS = "rust"; $env:NHL_TEST_LIGHT = "1"; $env:NHL_MUTE = "1"; $env:NHL_AFK_SECONDS = "$AfkSeconds"
     $env:RINKSIDE_RIG_ARGS = "--window_width 640 --window_height 360 --audio_mute"
     Remove-Item (Join-Path $ol "p[12]\nhllegacy_p*.log") -ErrorAction SilentlyContinue
     & (Join-Path $PSScriptRoot "online_test.ps1") -Exe $Exe -GameRoot $GameRoot -Count 2 -Otp -VersusRelay `
@@ -137,17 +137,17 @@ try {
     Send 1 "A"; Send 2 "A", "wait 1000", "stick chase"
     Check "Player1 is warned" (WaitLog { LogText 1 } "\[match-notice\] Are you still there" ($AfkSeconds + 180))
     WindowShot 1 "9_warned"
-    Check "Player1 is taken out" (WaitLog { LogText 1 } "\[hut-afk\] server: out" ($AfkSeconds + 60))
+    Check "Player1 is taken out" (WaitLog { LogText 1 } "\[afk\] server: out" ($AfkSeconds + 60))
     Start-Sleep 4
     foreach ($n in 1, 2) { WindowShot $n "10_out" }
-    Check "Player2 is told" ((LogText 2) -match "\[match-notice\] Opponent removed")
+    Check "Player2 is told" ((LogText 2) -match "\[match-notice\] Player removed")
     Check "Player2, who plays, is never warned" ((LogText 2) -notmatch "Are you still there")
     # The end screens of both, then what the server counted.
     foreach ($k in 1..6) { Start-Sleep 7; foreach ($n in 1, 2) { WindowShot $n "11_after$k" }; foreach ($n in 1, 2) { Send $n "A" } }
     Start-Sleep 8
     $after = @{ 1 = (Club "1"); 2 = (Club "2") }
     foreach ($n in 1, 2) { Say "  Player${n}: $($before[$n]) -> $($after[$n])" }
-    Say "the server: $(([regex]::Matches((ReadShared $blazeLog), 'HUT: \d+ (?:game ended|game awards)[^\r\n]*|HUT season: [^\r\n]*|HutAfk[^\r\n]*') | ForEach-Object { $_.Value }) -join '; ')"
+    Say "the server: $(([regex]::Matches((ReadShared $blazeLog), 'HUT: \d+ (?:game ended|game awards)[^\r\n]*|HUT season: [^\r\n]*|AfkKick[^\r\n]*') | ForEach-Object { $_.Value }) -join '; ')"
     $away = [regex]::Match((ReadShared $blazeLog), "game \d+: (\S+) was away from the controller").Groups[1].Value
     Check "the server took out Player1 ($away)" ($away -eq "Player1")
     Check "Player1 has one more loss, once" ($after[1].Losses -eq $before[1].Losses + 1 -and $after[1].Wins -eq $before[1].Wins)
@@ -162,7 +162,7 @@ try {
     Copy-Item $blazeLog $Out -ErrorAction SilentlyContinue
     & (Join-Path $PSScriptRoot "online_test.ps1") -Stop *> $null
     if ($pgStarted) { & (Join-Path $PgBin "pg_ctl.exe") stop -D $pg -m immediate *> $null }
-    Remove-Item Env:NHL_HUT_AFK_SECONDS -ErrorAction SilentlyContinue
+    Remove-Item Env:NHL_AFK_SECONDS -ErrorAction SilentlyContinue
 }
 Say $(if ($failed) { "FAILED: $failed" } else { "ALL PASS" })
 exit [int]($failed -gt 0)
