@@ -22,6 +22,13 @@ use std::sync::{Arc, Condvar, Mutex};
 const LEVELS: [&str; 7] = ["Trace", "Debug", "Info", "Warn", "Error", "Fatal", "Off"];
 
 fn main() {
+    // glibc gives each thread a heap of its own (up to 8 a core) that keeps what the thread freed: a relay has about
+    // ten threads, a server hundreds of relays, and no thread allocates enough to wait for another.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: called before any other thread exists; it only sets a glibc malloc parameter.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a.as_str()) == Some("--managed") {
         let code = managed::run(&args);

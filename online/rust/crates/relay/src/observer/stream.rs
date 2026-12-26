@@ -8,7 +8,7 @@
 //! Players' games upload checkpoints on the same port ("RSC1 1" store, "RSC1 2" agreement).
 //!
 //! The tick thread appends each frame once to a shared log of 64 KB blocks (the oldest spill to a
-//! temp file past 32 MB) and wakes one fan-out thread at most once a tick; that thread sends each
+//! temp file past 256 KB) and wakes one fan-out thread at most once a tick; that thread sends each
 //! observer what is new without blocking (a full socket waits for the next wake, an observer that
 //! stays behind is dropped).
 
@@ -37,7 +37,8 @@ const BACKLOG_MS: i64 = 300000;
 const HELLOS_PER_MINUTE: i32 = 20;
 const BLOCK_SHIFT: u32 = 16;
 const BLOCK: usize = 1 << BLOCK_SHIFT;
-const MEMORY_BLOCKS: usize = (32 << 20) / BLOCK;
+/// A 1v1 fills a block in about half a minute, so a match kept growing until its end (32 MB before 2026-12-26).
+const MEMORY_BLOCKS: usize = (256 << 10) / BLOCK;
 // At most this much of one observer's log per send, so one joiner's catch-up cannot hold the others.
 const SEND_CHUNK: u64 = 256 * 1024;
 const SNAP_LIMIT: i32 = 64 * 1024;
@@ -1286,6 +1287,9 @@ impl ObserverStream {
             let r = (|| -> std::io::Result<()> {
                 if spill.is_none() {
                     *spill = Some(std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&self.spill_path)?);
+                    // Gone from the directory at once: the open file stays usable, and a killed relay leaves nothing.
+                    #[cfg(unix)]
+                    let _ = std::fs::remove_file(&self.spill_path);
                 }
                 let f = spill.as_mut().unwrap();
                 f.seek(SeekFrom::Start((b as u64) << BLOCK_SHIFT))?;

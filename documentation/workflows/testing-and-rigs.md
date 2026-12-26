@@ -621,8 +621,7 @@ traffic is on 127.0.0.x. Build: `cargo build --release -p rinkside-relay-harness
 - `machine`: the machine info both reports carry (CPU, cores, RAM, OS, .NET and rustc versions, git commit; no host or
   user names).
 
-Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); the 32 MB observer spill to disk (inputs are now
-capped at 252 bytes, so filling it through a relay takes about 12 minutes of play); NAT port changes beyond one stray
+Not covered (and why): LagSim beyond delay, jitter, loss and start time (burst, hitch, every and length are not measured); NAT port changes beyond one stray
 endpoint; the Blaze side of the node link (`test_node_link.cs`, Blaze code); `test_observers.cs` (Blaze's observer
 tickets); timing equality with and without observers (too noisy on a shared machine).
 
