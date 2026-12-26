@@ -190,7 +190,7 @@ minutes; test rigs only). Units also set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=
 project) from the same working directory. Keys: `MatchmakingServers` (IPs allowed to call the provider; the
 C# default is a hardcoded external IP plus 127.0.0.1, the setup scripts write `127.0.0.1`), `PublicIp`
 (`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `MatchServerUrl`/
-`MatchServerKey` (provider telemetry). Production slots: a 17600-17650, b 17650-17700 (ZProtocol 3737/3738);
+`MatchServerKey` (provider telemetry). Production slots: a 17700-22700, b 22700-27700 (ZProtocol 3737/3738);
 staging uses 17600-17610 and 17610-17620 (see `tools/deploy/staging/compose.yml`). More in [zamboni.md](zamboni.md).
 Two classes are both called `GameServerProviderConfig`: `online/blazeserver/GameServerProviderConfig.cs` (a
 ping-site entry inside `zamboni-config.yml`) and the provider project's (the separate YAML file).
@@ -810,9 +810,9 @@ PostgreSQL's log (`CachedPlanSource` and `CachedPlanQuery` are these texts).
 ## Production and staging layout
 
 Production (Linux VM, `/opt/nhl`, systemd; `tools/deploy/setup.sh`): services `nhl-redirector` (TCP 42124),
-`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17600-17700), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
+`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17700-27699), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
 are loopback-only (the firewall drops other interfaces); an operator reaches them through an SSH tunnel. The relay port
-range 17600-17700 is open for UDP and TCP (TCP carries the spectator streams). Each slot
+range 17600-27699 is open for UDP and TCP (TCP carries the spectator streams). Each slot
 folder `/opt/nhl/slots/<a|b>/` holds `zamboni-config.yml`, `game-server-provider-config.yml`, `build/` (self-contained
 `blazeserver`), `result-queue/`, `logs/`, `drain`, and the HUT yml files; `/opt/nhl/slots/active` names the active port.
 Secrets (not in the repo): `/opt/nhl/server.key` (match server key), `db.key`, `observer.key`. `setup.sh` creates the

@@ -73,7 +73,7 @@ Windows x86-64 process; **SDK** = the ReXGlue SDK (source pinned and patched und
  |                         ZProtocol v3 (TCP 3737 / 3939)|      |
  |                                     or NodeLink 3940  |      |
  |                                                       v      |
- |             ZamboniDedicated relays (UDP 17600-17699),       |
+ |             ZamboniDedicated relays (UDP 17700-27699),       |
  |             in-process in Blaze, or per match under          |
  |             rinkside-node (Rust)                             |
  +-------------------------------------------------------------+
@@ -93,7 +93,7 @@ Windows x86-64 process; **SDK** = the ReXGlue SDK (source pinned and patched und
 | Redirector -> active Blaze slot | TCP `42124` answers with the core address read from `RedirectTargetFile` on every sign-in | blue/green slots | `online/blazeserver/Slots.cs`, `ZamboniConfig.RedirectTargetFile`; see [servers/blaze.md](servers/blaze.md) |
 
 Production layout (from `tools/deploy/README.md`): `nhl-redirector` (TCP 42124), `nhl-blaze@a` and
-`nhl-blaze@b` (TCP 16767/16768, UDP 17600-17700), `nhl-match` (TCP 8470), `nhl-tunnel` (UDP 47801),
+`nhl-blaze@b` (TCP 16767/16768, UDP 17700-27699), `nhl-match` (TCP 8470), `nhl-tunnel` (UDP 47801),
 `nhl-bot` (Discord bot) under `/opt/nhl`, with Caddy in front of the HTTP side. The staging stack
 (`tools/deploy/staging/`) runs the same pieces under Docker Compose on a VPS behind its own Caddy at
 `rinksidestaging.customrl.dev`. Deploy and operations detail is in
