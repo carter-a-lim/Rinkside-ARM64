@@ -9,6 +9,18 @@ use std::net::SocketAddr;
 
 impl Dedicated {
     pub(super) fn process_incoming(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(d) = self.drain.as_mut() {
+            let now = self.clock.ms_f();
+            let mut batch = self.incoming.lock().unwrap();
+            d.read(&self.sock, super::MAX_DATAGRAMS_PER_TICK, |from, bytes, age_ms| match crate::protocol::packet::decode(bytes) {
+                Ok(p) => batch.push((from, p, now - age_ms)),
+                Err(e) => {
+                    self.undecodable.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    crate::log!(Level::Debug, "Undecodable datagram from {from} ({} bytes): {e}", bytes.len());
+                }
+            });
+        }
         let batch = std::mem::take(&mut *self.incoming.lock().unwrap());
         for (sender, packet, received) in batch {
             self.process_one(sender, packet, received);

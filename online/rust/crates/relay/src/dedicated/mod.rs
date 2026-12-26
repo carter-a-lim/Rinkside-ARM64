@@ -1,7 +1,9 @@
 //! Dedicated.cs: the per-match relay. Construction binds the UDP port (a taken one is an
-//! error before anything starts). `start` runs a receive thread (decode, queue) and the tick
-//! thread, which owns every player and does the work of each tick in a fixed order.
+//! error before anything starts). `start` runs a receive thread (decode, queue; on Linux the tick reads the
+//! socket itself, drain.rs) and the tick thread, which owns every player and does the work of each tick in a fixed order.
 
+#[cfg(target_os = "linux")]
+mod drain;
 mod incoming;
 mod kicks;
 mod observers;
@@ -42,6 +44,9 @@ const CATCH_UP_REFILL_TICKS: f64 = 6.0;
 // The game copies each CombinedInputs entry into a 252-byte buffer; framing has 4-bit kinds.
 const MAX_INPUT_BYTES: usize = 252;
 const MAX_PENDING_INPUTS: usize = 1024;
+/// Datagrams one tick takes from the socket, at most: a flood waits (and overflows) in the kernel, not here.
+#[cfg(target_os = "linux")]
+const MAX_DATAGRAMS_PER_TICK: usize = 4096;
 pub const LOAD_LIMIT_MS: i64 = 60000;
 
 fn env(name: &str) -> Option<String> {
@@ -171,6 +176,8 @@ pub struct Dedicated {
     observer_addresses: HashSet<IpAddr>,
     incoming: Incoming,
     undecodable: Arc<AtomicI64>,
+    #[cfg(target_os = "linux")]
+    drain: Option<drain::Drain>,
     play_started: bool,
     head_to_head_over: bool,
     last_stats_ms: i64,
@@ -235,6 +242,8 @@ impl Dedicated {
             observer_addresses: HashSet::new(),
             incoming: Arc::default(),
             undecodable: Arc::new(AtomicI64::new(0)),
+            #[cfg(target_os = "linux")]
+            drain: None,
             play_started: false,
             head_to_head_over: false,
             last_stats_ms: 0,
@@ -254,8 +263,19 @@ impl Dedicated {
     /// Starts the receive and tick threads; the tick thread raises `events.stopped` at the end.
     pub fn start(mut self, events: Events) -> thread::JoinHandle<()> {
         self.events = Some(events);
+        // The simulated network needs each packet as it comes.
+        #[cfg(target_os = "linux")]
+        if crate::lagsim::get().is_none() && self.sock.local_addr().is_ok_and(|a| a.is_ipv4()) {
+            self.drain = drain::Drain::new(&self.sock);
+        }
+        #[cfg(target_os = "linux")]
+        let reads_itself = self.drain.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let reads_itself = false;
         let (sock, incoming, undecodable, stop, clock) = (self.sock.clone(), self.incoming.clone(), self.undecodable.clone(), self.h.stop.clone(), self.clock);
-        let net = thread::Builder::new().name("NetworkThread".into()).spawn(move || receive_loop(sock, incoming, undecodable, stop, clock)).unwrap();
+        let net = (!reads_itself).then(|| {
+            thread::Builder::new().name("NetworkThread".into()).spawn(move || receive_loop(sock, incoming, undecodable, stop, clock)).unwrap()
+        });
         if let Some(s) = &self.stream {
             s.start();
         }
@@ -387,7 +407,7 @@ impl Dedicated {
         p.conn.reset_stats();
     }
 
-    fn cleanup(&mut self, net: thread::JoinHandle<()>) {
+    fn cleanup(&mut self, net: Option<thread::JoinHandle<()>>) {
         for i in 0..self.players.len() {
             if let Some(p) = &self.players[i] {
                 p.conn.send_signal(DISCONNECT, 0);
@@ -419,7 +439,7 @@ impl Dedicated {
             s.close();
         }
         let deadline = Instant::now() + Duration::from_secs(1);
-        while !net.is_finished() && Instant::now() < deadline {
+        while net.as_ref().is_some_and(|n| !n.is_finished()) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
         crate::log!(Level::Info, "Server stopped");
