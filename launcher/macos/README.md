@@ -58,7 +58,7 @@ Use Xbox button names for the controller shortcuts below.
 | Invite or accept | A | Return |
 | Refresh friends | X | R |
 | Decline or close | B | Esc |
-| Open chat | Hold View/Back and press X | Return, or T in menus |
+| Open chat | Hold View/Back and press X | Return by default, configurable in Controller Settings → Keyboard settings. T also works in menus with the default layout. |
 | Switch Game / Global | LB or RB | Tab |
 | Type | D-pad or left stick, A to type, X to delete, Y for space | Type normally, Backspace to delete, ⌘V to paste |
 | Send | Menu/Start | Return |

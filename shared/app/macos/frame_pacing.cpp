@@ -9,9 +9,13 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/logging.h>
 #include "shared/app/macos/frame_trace.h"
+#include "shared/input/menu_kbm.h"
 #include "shared/app/macos/netplay.h"
 
 namespace {
+// A simulation tick can be the last one before pausing. The presentation
+// interval keeps updating in pause menus and during faceoffs, as on PC.
+std::atomic<bool> match_keys_active{false};
 int RenderCap() {
   static const int cap = [] {
     const char* option = std::getenv("RINKSIDE_FPS_CAP");
@@ -31,6 +35,7 @@ REX_EXTERN(__imp__sub_827F0D88);
 REX_HOOK_RAW(sub_827F0D88) {
   constexpr uint32_t kIntervalMask = 0xF00;
   const uint32_t descriptor = ctx.r3.u32;
+  match_keys_active.store((descriptor & kIntervalMask) == 0x100, std::memory_order_relaxed);
   if (RenderCap() == -1 && ((descriptor & kIntervalMask) >> 8) > 1) {
     ctx.r3.u64 = (descriptor & ~kIntervalMask) | (7u << 8);
   }
@@ -143,6 +148,10 @@ REX_HOOK_RAW(sub_826FE828) {
     rex::kernel::KernelThread::CheckStop();
   }
   __imp__sub_826FE828(ctx, base);
+}
+
+namespace nhl::menu_kbm {
+bool MatchKeysActive() { return match_keys_active.load(std::memory_order_relaxed) && !ControllerSettings(); }
 }
 
 namespace nhl::frame_pacing {

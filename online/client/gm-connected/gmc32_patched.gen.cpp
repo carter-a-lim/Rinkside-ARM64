@@ -13606,6 +13606,179 @@ loc_82A1F094:
 	return;
 }
 
+extern "C" REX_FUNC(sub_82A32440) {
+	REX_FUNC_PROLOGUE();
+	uint32_t ea{};
+	// mflr r12
+	ctx.r12.u64 = ctx.lr;
+	// bl 0x8289d8b4
+	ctx.lr = 0x82A32448;
+	__savegprlr_27(ctx, base);
+	// stwu r1,-1280(r1)
+	ea = -1280 + ctx.r1.u32;
+	REX_STORE_U32(ea, ctx.r1.u32);
+	ctx.r1.u32 = ea;
+	// mr r30,r4
+	ctx.r30.u64 = ctx.r4.u64;
+	// bl 0x8289f5b0
+	ctx.lr = 0x82A32454;
+	sub_8289F5B0(ctx, base);
+	// lis r11,-31807
+	ctx.r11.s64 = -2084503552;
+	// lwz r31,19664(r11)
+	ctx.r31.u64 = REX_LOAD_U32(ctx.r11.u32 + 19664);
+	// bl 0x8315a200
+	ctx.lr = 0x82A32460;
+	sub_8315A200(ctx, base);
+	// lis r11,-32250
+	ctx.r11.s64 = -2113536000;
+	// mr r6,r3
+	ctx.r6.u64 = ctx.r3.u64;
+	// addi r5,r11,-22252
+	ctx.r5.s64 = ctx.r11.s64 + -22252;
+	// li r4,1024
+	ctx.r4.s64 = 1024;
+	// addi r3,r1,208
+	ctx.r3.s64 = ctx.r1.s64 + 208;
+	// mr r7,r31
+	ctx.r7.u64 = ctx.r31.u64;
+	// bl 0x82659a98
+	ctx.lr = 0x82A3247C;
+	sub_82659A98(ctx, base);
+	// li r4,250
+	ctx.r4.s64 = 250;
+	// addi r3,r1,144
+	ctx.r3.s64 = ctx.r1.s64 + 144;
+	// bl 0x82a32398
+	ctx.lr = 0x82A32488;
+	sub_82A32398(ctx, base);
+	// li r6,1
+	ctx.r6.s64 = 1;
+	// li r5,1024
+	ctx.r5.s64 = 1024;
+	// lis r11,-32205
+	ctx.r11.s64 = -2110586880;
+	// stb r6,111(r1)
+	REX_STORE_U8(ctx.r1.u32 + 111, ctx.r6.u8);
+	// lis r9,-32250
+	ctx.r9.s64 = -2113536000;
+	// stw r5,84(r1)
+	REX_STORE_U32(ctx.r1.u32 + 84, ctx.r5.u32);
+	// lis r8,-32025
+	ctx.r8.s64 = -2098790400;
+	// lis r7,-32055
+	ctx.r7.s64 = -2100756480;
+	// lis r10,3
+	// [gmc32] rookies/list: 0x82000 bytes with the following ori
+	ctx.r10.s64 = (524288);
+	// addi r11,r11,-8150
+	ctx.r11.s64 = ctx.r11.s64 + -8150;
+	// li r29,0
+	ctx.r29.s64 = 0;
+	// addi r9,r9,-22280
+	ctx.r9.s64 = ctx.r9.s64 + -22280;
+	// stw r11,92(r1)
+	REX_STORE_U32(ctx.r1.u32 + 92, ctx.r11.u32);
+	// ori r10,r10,8192
+	ctx.r10.u64 = ctx.r10.u64 | 8192;
+	// stw r29,100(r1)
+	REX_STORE_U32(ctx.r1.u32 + 100, ctx.r29.u32);
+	// addi r8,r8,-28896
+	ctx.r8.s64 = ctx.r8.s64 + -28896;
+	// addi r7,r7,-18536
+	ctx.r7.s64 = ctx.r7.s64 + -18536;
+	// addi r6,r1,112
+	ctx.r6.s64 = ctx.r1.s64 + 112;
+	// li r5,0
+	ctx.r5.s64 = 0;
+	// addi r4,r1,144
+	ctx.r4.s64 = ctx.r1.s64 + 144;
+	// addi r3,r1,208
+	ctx.r3.s64 = ctx.r1.s64 + 208;
+	// bl 0x82b084d0
+	ctx.lr = 0x82A324E0;
+	sub_82B084D0(ctx, base);
+	// clrlwi. r11,r3,24
+	ctx.r11.u64 = ctx.r3.u32 & 0xFF;
+	ctx.cr0.compare<int32_t>(ctx.r11.s32, 0, ctx.xer);
+	// beq 0x82a32554
+	if (ctx.cr0.eq) goto loc_82A32554;
+	// addi r4,r1,168
+	ctx.r4.s64 = ctx.r1.s64 + 168;
+	// addi r3,r1,128
+	ctx.r3.s64 = ctx.r1.s64 + 128;
+	// bl 0x82a31c88
+	ctx.lr = 0x82A324F4;
+	sub_82A31C88(ctx, base);
+	// lwz r27,128(r1)
+	ctx.r27.u64 = REX_LOAD_U32(ctx.r1.u32 + 128);
+	// lwz r28,132(r1)
+	ctx.r28.u64 = REX_LOAD_U32(ctx.r1.u32 + 132);
+	// mr r31,r27
+	ctx.r31.u64 = ctx.r27.u64;
+	// cmplw cr6,r27,r28
+	ctx.cr6.compare<uint32_t>(ctx.r27.u32, ctx.r28.u32, ctx.xer);
+	// beq cr6,0x82a3252c
+	if (ctx.cr6.eq) goto loc_82A3252C;
+loc_82A32508:
+	// li r5,22
+	ctx.r5.s64 = 22;
+	// mr r4,r31
+	ctx.r4.u64 = ctx.r31.u64;
+	// mr r3,r30
+	ctx.r3.u64 = ctx.r30.u64;
+	// bl 0x8289ea40
+	ctx.lr = 0x82A32518;
+	sub_8289EA40(ctx, base);
+	// addi r31,r31,22
+	ctx.r31.s64 = ctx.r31.s64 + 22;
+	// addi r29,r29,1
+	ctx.r29.s64 = ctx.r29.s64 + 1;
+	// addi r30,r30,22
+	ctx.r30.s64 = ctx.r30.s64 + 22;
+	// cmplw cr6,r31,r28
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, ctx.r28.u32, ctx.xer);
+	// [gmc32] rookies/list: keep the copy within 1,500 records of 22 bytes
+	if (ctx.r29.u32 >= 1500) goto loc_82A3252C;
+	// bne cr6,0x82a32508
+	if (!ctx.cr6.eq) goto loc_82A32508;
+loc_82A3252C:
+	// cmplwi cr6,r27,0
+	ctx.cr6.compare<uint32_t>(ctx.r27.u32, 0, ctx.xer);
+	// beq cr6,0x82a32554
+	if (ctx.cr6.eq) goto loc_82A32554;
+	// lwz r11,136(r1)
+	ctx.r11.u64 = REX_LOAD_U32(ctx.r1.u32 + 136);
+	// li r10,22
+	ctx.r10.s64 = 22;
+	// mr r4,r27
+	ctx.r4.u64 = ctx.r27.u64;
+	// subf r11,r27,r11
+	ctx.r11.u64 = ctx.r11.u64 - ctx.r27.u64;
+	// addi r3,r1,140
+	ctx.r3.s64 = ctx.r1.s64 + 140;
+	// divw r11,r11,r10
+	ctx.r11.u64 = uint32_t((ctx.r10.s32 && !(ctx.r11.s32 == INT32_MIN && ctx.r10.s32 == -1)) ? ctx.r11.s32 / ctx.r10.s32 : 0);
+	// mulli r5,r11,22
+	ctx.r5.s64 = int64_t(ctx.r11.u64 * static_cast<uint64_t>(22));
+	// bl 0x82e53e10
+	ctx.lr = 0x82A32554;
+	sub_82E53E10(ctx, base);
+loc_82A32554:
+	// addi r3,r1,144
+	ctx.r3.s64 = ctx.r1.s64 + 144;
+	// bl 0x82a306f0
+	ctx.lr = 0x82A3255C;
+	sub_82A306F0(ctx, base);
+	// mr r3,r29
+	ctx.r3.u64 = ctx.r29.u64;
+	// addi r1,r1,1280
+	ctx.r1.s64 = ctx.r1.s64 + 1280;
+	// b 0x8289d904
+	__restgprlr_27(ctx, base);
+	return;
+}
+
 extern "C" REX_FUNC(sub_82A356F0) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
@@ -34932,6 +35105,8 @@ loc_82B4D0FC:
 	// bl 0x82a2d710
 	ctx.lr = 0x82B4D134;
 	sub_82A2D710(ctx, base);
+	// [gmc32] remember a complete set of picks before the board clears playerIndex
+	nhl::gmc::draftAlreadyMade = nhl::gmc::DraftComplete(base, ctx.r1.u32 + 80, ctx.r3.u32);
 	// lis r11,4095
 	ctx.r11.s64 = 268369920;
 	// mr r27,r3
@@ -39716,6 +39891,8 @@ extern "C" REX_FUNC(sub_82B6F488) {
 	ctx.r3.u64 = ctx.r31.u64;
 	// lwz r30,-15332(r11)
 	ctx.r30.u64 = REX_LOAD_U32(ctx.r11.u32 + -15332);
+	// [gmc32] only consider picks read in this board rebuild
+	nhl::gmc::draftAlreadyMade = false;
 	// bl 0x82b57038
 	ctx.lr = 0x82B6F4C0;
 	sub_82B57038(ctx, base);
@@ -39751,6 +39928,8 @@ loc_82B6F4EC:
 	// [gmc32] CPU draft: 7 x 32 picks
 	ctx.r28.s64 = (GMC32(210, 224));
 loc_82B6F4F0:
+	// [gmc32] a league already drafted by the service must not award a second class
+	if (ctx.r29.u32 && nhl::gmc::draftAlreadyMade) goto draft_done;
 	// cmplwi cr6,r29,0
 	ctx.cr6.compare<uint32_t>(ctx.r29.u32, 0, ctx.xer);
 	// mr r3,r31
@@ -39773,6 +39952,8 @@ loc_82B6F508:
 	ctx.cr0.compare<int32_t>(ctx.r28.s32, 0, ctx.xer);
 	// bne 0x82b6f4f0
 	if (!ctx.cr0.eq) goto loc_82B6F4F0;
+	// [gmc32] run normal post-draft processing
+	draft_done:
 	// bl 0x8289f270
 	ctx.lr = 0x82B6F514;
 	sub_8289F270(ctx, base);
@@ -52275,6 +52456,8 @@ loc_83139BDC:
 	// mr r3,r26
 	ctx.r3.u64 = ctx.r26.u64;
 loc_83139BE0:
+	// [gmc32] draft priorities: load missing prospects in pages before resolving the board
+	nhl::gmc::LoadDraftProspects(ctx, base);
 	// addi r1,r1,208
 	ctx.r1.s64 = ctx.r1.s64 + 208;
 	// b 0x8289d8f8

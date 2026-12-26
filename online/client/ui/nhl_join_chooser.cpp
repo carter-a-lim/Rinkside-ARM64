@@ -122,6 +122,7 @@ void DrawJoinChooser(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const ImGuiIO&
   const Page p{d, drawer, s, (io.DisplaySize.x - 1900 * s) / 2, (io.DisplaySize.y - 1013 * s) / 2};
   const bool board = !c.away.empty() && !c.home.empty();
   const bool sony = nhl::ps_buttons::PlayStationPad();
+  const bool switch_pad = nhl::ps_buttons::SwitchPad();
   const bool three = nhl::online::ThreeOnThree();
   d->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(0, 0, 0, 200));
 
@@ -201,7 +202,10 @@ void DrawJoinChooser(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const ImGuiIO&
   d->AddRectFilled({0, p.At(0, 948).y}, {io.DisplaySize.x, p.At(0, 950).y}, IM_COL32(60, 60, 64, 255));
   float x = 150;
   for (const auto& [icon, caption] : {std::pair{"dpad_lr", "Team"}, std::pair{"dpad_ud", "Position"}, std::pair{"a", "Join"}, std::pair{"b", "Cancel"}}) {
-    p.Picture(std::string("external/ion_sports07/platform/proxy/art/") + icon + ".big", x, 920, 40, 255, sony);
+    // Switch: the pad's own labels (bottom B, right A), so the swapped pictures.
+    const std::string_view art = switch_pad && std::string_view(icon) == "a" ? "b"
+                               : switch_pad && std::string_view(icon) == "b" ? "a" : icon;
+    p.Picture(std::string("external/ion_sports07/platform/proxy/art/") + std::string(art) + ".big", x, 920, 40, 255, sony);
     x += 30 + p.Text(x + 30, 920, 31, kText, caption) + 62;
   }
   if (!c.self.empty()) {

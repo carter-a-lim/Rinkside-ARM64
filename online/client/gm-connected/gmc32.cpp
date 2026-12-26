@@ -15,6 +15,7 @@
 #endif
 
 #include <cstdlib>
+#include "offline/franchise/live_start.h"
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -133,6 +134,7 @@ extern "C" uint32_t nhl_gmc32_room(uint32_t table, uint32_t rows) {
 REX_EXTERN(__imp__sub_82B1B9D8);
 extern "C" REX_FUNC(sub_82B1B9D8) {
   const uint32_t league = ctx.r3.u32;
+  nhl::live::BeforeLeagueLoad(ctx, base);
   __imp__sub_82B1B9D8(ctx, base);
   if (nhl_gmc32 && !nhl_gmc32_offline) return;  // GM Connected: the service's teams
   const uint32_t count = REX_LOAD_U32(league + 16), first = count ? REX_LOAD_U32(league + 20) : 1;

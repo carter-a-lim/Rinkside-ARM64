@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use crate::config::Config;
+use crate::game_settings::GameSettings;
+use crate::pad::{layout_view, pad_kind, PadKind};
 #[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
 #[cfg(not(target_os = "macos"))]
@@ -45,7 +47,36 @@ pub fn game_env(cfg: &Config) -> BTreeMap<String, String> {
     // times on 2026-11-09/10), while a player with the same card, driver and settings and no
     // layer never had one. A trainer has no place in an online game anyway.
     env.insert("DISABLE_CH_LAYER".into(), "1".into());
+    // Controller layout (Settings > Controller): PlayStation forces the PlayStation button
+    // icons, Switch maps the face buttons by label (the game's own Xbox icons with the
+    // A/B and X/Y swap in pad_remap), Xbox the Xbox art. Auto leaves the icons to the
+    // game's own detection, except a Switch pad, which maps by label like the Switch
+    // layout. Custom (and unset) leaves the icons to the game's own detection.
+    let layout = if cfg.install_dir.is_empty() {
+        String::new()
+    } else {
+        let gs = GameSettings::load(Path::new(&cfg.install_dir));
+        layout_view(&gs.str("pad_layout", ""), &gs.str("pad_remap", "")).to_string()
+    };
+    if let Some((key, value)) = layout_env(&layout, pad_kind()) {
+        env.insert(key.into(), value.into());
+    }
     env
+}
+
+/// The environment a controller layout adds: (variable, value), or None to leave
+/// the game's own detection (shared/input/ps_buttons.h). The Switch layout maps the
+/// face buttons by label the way Steam does: the game's own Xbox icons, with the
+/// A/B and X/Y swap in pad_remap (written by the launcher). Auto does the same for a
+/// Switch pad and otherwise leaves the icons to the game's own Sony detection.
+fn layout_env(layout: &str, kind: PadKind) -> Option<(&'static str, &'static str)> {
+    match layout {
+        "playstation" => Some(("NHL_BUTTON_ICONS", "playstation")),
+        "switch" => Some(("NHL_BUTTON_ICONS", "switch")),
+        "xbox" => Some(("NHL_BUTTON_ICONS", "xbox")),
+        "auto" if kind == PadKind::Switch => Some(("NHL_BUTTON_ICONS", "switch")),
+        _ => None,
+    }
 }
 
 /// Starts the installed game with `env` added: directly on Windows, through
@@ -165,6 +196,44 @@ mod env_tests {
         // Offline, no account: the game's own default.
         assert!(!game_env(&Config::default()).contains_key("NHL_PROFILE_ID"));
         assert_eq!(game_env(&Config::default())["DISABLE_CH_LAYER"], "1");
+    }
+
+    #[test]
+    fn controller_layout_sets_the_button_icons() {
+        // The layout's environment, by layout and connected pad.
+        assert_eq!(layout_env("playstation", PadKind::Xbox), Some(("NHL_BUTTON_ICONS", "playstation")));
+        assert_eq!(layout_env("switch", PadKind::Xbox), Some(("NHL_BUTTON_ICONS", "switch")));
+        assert_eq!(layout_env("switch", PadKind::Switch), Some(("NHL_BUTTON_ICONS", "switch")));
+        assert_eq!(layout_env("xbox", PadKind::PlayStation), Some(("NHL_BUTTON_ICONS", "xbox")));
+        assert_eq!(layout_env("auto", PadKind::Switch), Some(("NHL_BUTTON_ICONS", "switch")));
+        assert_eq!(layout_env("auto", PadKind::PlayStation), None);
+        assert_eq!(layout_env("auto", PadKind::Xbox), None);
+        assert_eq!(layout_env("custom", PadKind::Switch), None);
+        assert_eq!(layout_env("", PadKind::Switch), None);
+        let dir = std::env::temp_dir().join(format!("rinkside-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.install_dir = dir.to_string_lossy().into();
+        let ini = dir.join("nhl_enhancements.ini");
+        // Default (no key): Auto, which leaves a Sony pad to the game's own detection.
+        let auto = layout_env("auto", pad_kind());
+        assert_eq!(game_env(&cfg).get("NHL_BUTTON_ICONS").map(String::as_str), auto.map(|(_, v)| v));
+        std::fs::write(&ini, "pad_layout=playstation\n").unwrap();
+        assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "playstation");
+        // Switch: the game's own Switch icon set (the Xbox art with A/B and X/Y swapped: the
+        // bottom prompt is the Switch's B); a Switch pad is read positionally.
+        std::fs::write(&ini, "pad_layout=switch\n").unwrap();
+        assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "switch");
+        // An explicit Xbox forces the Xbox icons even on a Sony pad.
+        std::fs::write(&ini, "pad_layout=xbox\n").unwrap();
+        assert_eq!(game_env(&cfg)["NHL_BUTTON_ICONS"], "xbox");
+        // Custom (the manual remap) leaves the icons to the game's own detection.
+        std::fs::write(&ini, "pad_layout=custom\n").unwrap();
+        assert!(!game_env(&cfg).contains_key("NHL_BUTTON_ICONS"));
+        // Unset with a manual remap is Custom too.
+        std::fs::write(&ini, "pad_remap=B,A,Y,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT\n").unwrap();
+        assert!(!game_env(&cfg).contains_key("NHL_BUTTON_ICONS"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -80,12 +80,13 @@ public:
   }
   // Appends an Action item running `code` (assembled at `at`, see Begin) to root frame
   // `frame`; with `only`, it becomes the frame's one item.
-  void AddAction(unsigned frame, size_t at, const Bytes &code, bool only = false) {
-    if (frame >= FrameCount() || at != Aligned())
+  void AddAction(unsigned frame, size_t at, const Bytes &code, bool only = false, uint32_t clip = 0) {
+    if (!clip) clip = Movie();
+    if (frame >= Word(d_, clip + 16) || at != Aligned())
       throw std::runtime_error("Apt action placed out of order");
     d_.insert(d_.end(), code.begin(), code.end());
     const uint32_t item = Append({1, uint32_t(at)});
-    const uint32_t entry = Word(d_, Movie() + 20) + 8 * frame;
+    const uint32_t entry = Word(d_, clip + 20) + 8 * frame;
     std::vector<uint32_t> list;
     if (!only)
       for (uint32_t k = 0, n = Word(d_, entry), items = Word(d_, entry + 4); k < n; ++k)

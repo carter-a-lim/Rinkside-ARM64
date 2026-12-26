@@ -258,7 +258,20 @@ pub struct View {
     pub pad_values: BTreeMap<String, i32>,
     pub pad_remap: String,
     pub pad_mute_p2: bool,
-    /// Keyboard and mouse in the game's menus (the game's `menu_kbm`, shared/input/menu_kbm.h).
+    /// Controller layout: "auto" (default: the game's own detection), "xbox", "switch"
+    /// (Switch labels: the Xbox art with A/B and X/Y swapped), "playstation" or "custom"
+    /// (the manual pad_remap).
+    pub pad_layout: String,
+    /// A Sony pad is connected: the Auto layout's picture shows the PlayStation icons
+    /// the game will auto-detect.
+    pub pad_sony: bool,
+    /// A Switch-style pad is connected: the Auto layout's picture shows the Switch art
+    /// and maps the face buttons by label.
+    pub pad_switch: bool,
+    /// A raw HID pad's browser buttons 0..3 as game inputs (before pad_remap), so the
+    /// live picture lights what the game will do.
+    pub pad_raw: Vec<String>,
+    /// Keyboard controls and menu mouse input (the game's `menu_kbm`, shared/input/menu_kbm.h).
     pub menu_kbm: bool,
 
     // --- Settings: Linux, how the game starts ---

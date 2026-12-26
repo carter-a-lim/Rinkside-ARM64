@@ -414,6 +414,21 @@ controller itself through `rex::input::InputSystem` (the `poll_pad` lambda in `O
 
 ---
 
+## Keyboard settings
+
+The native Controller Settings title bar has a **Keyboard settings** button in Customize and
+in the pause menu. `menu_kbm::OnMenuTrace` recognizes the shared `mcControllerSettings`
+list in the transition manager and the Customize screen's named callbacks. Leaving the
+screen or resuming play clears it. The standalone editor consumes clicks before `FeedKeys`.
+Back or Esc closes it. It has no shortcut or F1 tab and disappears when the native screen closes.
+
+`shared/renderer/core/nhl_keyboard.h` draws the key selectors and resolves gameplay input
+from the same layout. Each selection takes effect immediately and saves `keyboard_bindings`
+in `nhl_enhancements.ini` as comma-separated ImGui key names in `match_keys::Action` order.
+The last entry is **Open chat (online)**. Older layouts keep their bindings and use Enter for chat.
+Assigning a key in use swaps bindings. Missing, invalid or duplicate entries restore the
+[default layout](../README.md#keyboard-controls) on load. Reset leaves controller remaps alone.
+
 ## 5. F1 menu: `shared/renderer/core/nhl_overlay.{h,cpp}` (`nhl::ui::NhlEnhancementsDialog`)
 
 `NhlEnhancementsDialog` derives from `rex::ui::ImGuiDialog`. It is registered with the SDK `ImGuiDrawer` at all
@@ -520,7 +535,7 @@ Switching it off restores the original menus and compact F1 panel after closing 
   "Choose a side" while the controller is neutral) and Select Jerseys as Drop-In's kit picker. The
   controller's side comes from the screen's Apt trace (`online::ControllerSide`). Jerseys use the
   shirt-only kit art (`jersey_0_<team>_<kit>`) in place of the full-player art the page loads
-  (`jersey_1_...`); `menu_kbm::OnJerseyTrace` reads the kit from the trace on every change. The
+  (`jersey_1_...`); `menu_kbm::OnMenuTrace` reads the kit from the trace on every change. The
   pre-game options popup (options at x 218 with no message) is drawn as an OPTIONS list.
 * Play Now's match: the loading hub waits for START once loaded ("Press START"). The rink loading
   page stays up, `menu_kbm` pulses START on controller 1 until the game reports
@@ -647,9 +662,9 @@ While the menu is open the game keeps running but ignores the pad (`g_block_gues
 
 ### 5.3 Pages (tabs)
 
-`enum Page { kPageGraphics = 0, kPageFriends = 1, kPageProfile = 2, kPageVoice = 3, kPageDeveloper = 4, kPageMatch = 5 }`;
-`tab_` holds a page id, not a position. Shown pages: Graphics, Friends, Profile, Voice always;
-Match only while `nhl::voice::GetStatus().in_match`; Developer only when env `NHL_DEV_OVERLAYS=1`. The Friends tab label becomes
+`tab_` holds a stable page ID. Graphics, Friends, Lobbies, Profile and Voice
+are always available. General appears in full-screen settings.
+Match appears in the compact menu during online matches. Developer appears with `NHL_DEV_OVERLAYS=1`. The Friends tab label becomes
 "Friends (invite)" while an invite is pending. The header (`DrawHeader`) shows the page
 segmented control, the theme picker (in the header if it fits, else on the Graphics page: `theme_in_header_`), the signed-in
 user's picture (click opens Profile), a hint line, and "N players online" (from `nhl::account::GetFriends().online`).
@@ -767,7 +782,7 @@ Local helpers in `nhl_overlay.cpp` (anonymous namespace): `RowBegin/RowEnd`, `Pe
 Gotchas:
 * Static state in `nhl_overlay.cpp` (`DrawInvitePrompt`, `DrawInvitePicker`, `g_menu_scale`, font pointers, `cap_index`): single dialog instance assumed.
 * Keys `F3` and `F4` are used as invite answers in a match; the SDK's own F3/F4 developer binds are unregistered unless `NHL_DEV_OVERLAYS=1`.
-* Enter is the chat's open key, so invite acceptance in a match uses F3, not Enter.
+* F3 accepts an invite in a match. Enter opens chat by default.
 
 ---
 
@@ -779,8 +794,8 @@ Draws the text chat box, voice indicators and the update/restart notice. Message
 
 * Rooms: `Room::kGame` and `Room::kGlobal` (and `kNone`). In an online session the box has GAME and GLOBAL tabs.
   Tab (or a click) switches; unread counts per room show on the tab.
-* Open chat with T in menus. Enter also opens chat outside interactive full-screen menus (gameplay is checked with
-  `nhl::frame_pacing::InGameplay()`). Enter sends, Esc cancels. An empty box closes itself after `kIdleCloseSeconds` (8 s). While open,
+* **Open chat (online)** defaults to Enter. T also works in menus with the default binding
+  and serves as the fallback when a menu action needs the configured key. Enter sends, Esc cancels. An empty box closes itself after `kIdleCloseSeconds` (8 s). While open,
   `g_chat_typing` is true (the game gets no pad input). Max length `nhl::chat::kMaxLength` shown as "n/max".
 * Pop-ups: with the box closed, recent lines of both rooms show at the lower left for `kHoldSeconds` 5 s plus `kFadeSeconds` 1.5 s (up to `kShownClosed` 5 lines;
   8 when open). F6 or the HIDE button toggles pop-ups (`chat_hidden`).
@@ -1253,7 +1268,7 @@ Usage `plume_smoke.exe [--vulkan] [--frames N]` (N=0 runs until closed); prints 
 | F11 | `bind_nhl_fullscreen` | windowed / last fullscreen kind (the D3D12 beta-live F11 raw-RT dump is a separate `GetAsyncKeyState` poll in the D3D12 CP only) |
 | F6 | `bind_nhl_chat_hide` | hide/show chat pop-ups |
 | F7 | `bind_nhl_voice_mic` | mute/unmute microphone (saved as `voice_mic_muted`) |
-| T in menus, Enter in play / Tab / Esc | `NhlChatDialog` | open box / switch room / cancel |
+| Open chat (default Enter, also T in menus) / Tab / Esc | `NhlChatDialog` | open box / switch room / cancel |
 | F3 / F4 | invite card in a match | accept (leaves game) / decline; F3/F4 also SDK debug/settings overlay when `NHL_DEV_OVERLAYS=1` |
 | F9 | `NHL_HOTKEY_CAPTURE` in both CPs | start/stop `.xtr` GPU trace capture |
 | F10 | D3D12 beta live only (`NHL_BETA_LIVE_HOTKEY`) | arm the takeover |
@@ -1283,7 +1298,7 @@ Sections 6, 7 and 8 describe behaviour from the `.cpp` files; this section recor
 * Private state: `open_`, `focus_pending_`, `closed_frame_` (the frame the box closed; its Enter must not reopen it), `last_typed_` (ImGui time of last keystroke, for idle close),
   `buffer_[128]` (input buffer, so at most 127 characters here; `nhl::chat::kMaxLength` is the send limit), `messages_` cache keyed by `messages_revision_`,
   `messages_limit_`, `messages_room_`, `seen_[3]` (per-room count when last shown in the open box, for the unread numbers), `game_was_open_`.
-* The header comment is the user-facing summary: Enter (T in menus) opens, Enter sends, Esc cancels, controller ignored while open, GAME/GLOBAL tabs online,
+* The header comment is the user-facing summary: the configured chat key opens, Enter sends, Esc cancels, controller ignored while open, GAME/GLOBAL tabs online,
   pop-ups hide a few seconds after arriving, styled after the game's menus (navy panels, orange accent, white input bar, Bahnschrift).
 
 ### `shared/renderer/core/nhl_graphics_system.h`

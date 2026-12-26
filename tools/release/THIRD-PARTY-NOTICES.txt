@@ -65,6 +65,20 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 -------------------------------------------------------------------------------
+Launcher controller art
+-------------------------------------------------------------------------------
+
+The launcher's Controller layout picture uses the "8th Gen Console Vector
+Gamepad Collection" (Xbox One, Dualshock 4 and Switch Joycon) by TheHoodieGuy02,
+released under CC0 1.0 (public domain dedication):
+
+  https://opengameart.org/content/8th-gen-console-vector-gamepad-collection
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+The SVGs were cropped and given button groups for the interactive picture; the
+artwork itself is unchanged.
+
+-------------------------------------------------------------------------------
 Other bundled components
 -------------------------------------------------------------------------------
 

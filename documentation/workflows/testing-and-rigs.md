@@ -1060,6 +1060,36 @@ normal launch behavior. The November 26 runner uses 2000 ms.
 `-PlaySeconds`. Faceoff countdown time is excluded from the gameplay period.
 
 
+## Keyboard gameplay check
+
+On Windows or Proton, enable **Settings → Controller → Keyboard controls** and launch the Vulkan
+game with `NHL_MENU_KBM_LOG=1` and no scripted pad. Save the game log and a screenshot of
+Side Select for each run.
+
+1. With no pad attached, start Play Now using the keyboard. Move the single player icon to a
+   team. Once play starts, hold W+D and J+K together. The latest `[menu-kbm] player 1 in play`
+   line should show `ls=(23170,23170) rs=(-23170,-23170)` with `buttons=0000`.
+2. Release all four keys. Check that both sticks center. Press 3 and check that `rt` goes
+   to 255 and back to 0. Press Tab to pause and use the arrows and Space to resume.
+3. Open F1 while skating. Check that the sticks center and stay centered when closing F1
+   until the held keys are released. Repeat after switching windows.
+4. Repeat with one physical controller connected. Side Select should still have one player.
+   Hold the physical right stick off center, then press W. Only the left stick should switch to
+   keyboard control. Release W and check that the physical left stick controls skating again.
+5. In **Customize → Settings → Controller Settings**, press K and confirm the screen stays
+   on the controller preset. Click **Keyboard settings** and bind A to Backspace. Its former
+   Space binding should move to the alternate B row. Return to the game without changing
+   the native preset. Check that Space still confirms in menus, Backspace sends A on the ice
+   and K moves the skill stick down without opening settings.
+6. Check that F1 has no Controller tab. Restart the same profile and check the bindings
+   again in **Controller Settings → Keyboard settings**. Restore keyboard
+   defaults and check that Space sends A immediately. Save a copy of `nhl_enhancements.ini`
+   before and after restoring defaults and check that `pad_remap` stays unchanged.
+7. From a paused game, open Controller Settings and click Keyboard settings. Set **Open chat
+   (online)** to G. Back out and resume play. Check that the button disappears and G opens
+   nothing offline. With an online chat room available, G should open an empty draft and Enter
+   should no longer open one. Verify Enter still sends, Esc cancels and Tab switches rooms.
+
 ## Controller lobby checks
 
 With `RINKSIDE_SERVERS=rust` and matching client and server builds, run

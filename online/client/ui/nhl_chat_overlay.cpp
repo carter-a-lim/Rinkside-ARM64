@@ -18,6 +18,7 @@
 #include <rex/ui/keybinds.h>
 
 #include "shared/renderer/core/nhl_input_gate.h"
+#include "shared/renderer/core/nhl_keyboard.h"
 #include "online/client/ui/nhl_lobby_pictures.h"
 #include "online/client/lobby/lobby_pictures.h"
 #include "shared/renderer/core/nhl_settings.h"
@@ -25,7 +26,6 @@
 #include "online/client/social/chat.h"
 #include "online/client/network/online.h"
 #include "online/client/social/chat_filter.h"
-#include "shared/performance/frame_pacing.h"
 #include "online/client/profile/name_tags.h"
 #include "online/client/spectating/spectate_ui.h"
 #include "online/client/ui/nhl_join_chooser.h"
@@ -727,13 +727,14 @@ void NhlChatDialog::OnDraw(ImGuiIO& io) {
   if (game_open && !game_was_open_)
     for (auto r : {nhl::chat::Room::kGame, nhl::chat::Room::kGlobal}) seen_[int(r)] = nhl::chat::Count(r);
   game_was_open_ = game_open;
-  // Enter opens the box in menus and gameplay; in the menus T does too (it's a game key in play).
-  const bool menus = !nhl::frame_pacing::InGameplay();
-  const bool open_key = (!g_menu_enter.load() && !g_block_guest_input.load() &&
-                         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) ||
-                        (menus && !g_block_guest_input.load() && ImGui::IsKeyPressed(ImGuiKey_T, false));
-  if (!open_ && frame != closed_frame_ && !io.WantTextInput && open_key && online::CurrentRoomForm() == online::RoomForm::None) {
+  const bool opening = !open_ && frame != closed_frame_ && !io.WantTextInput &&
+      !g_block_guest_input.load() && !io.KeyAlt && !io.KeySuper &&
+      online::CurrentRoomForm() == online::RoomForm::None &&
+      match_keys::ChatPressed(menu_kbm::MatchKeysActive(), g_menu_enter.load(),
+                              [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); });
+  if (opening) {
+    // Don't type the shortcut into a new draft.
+    io.InputQueueCharacters.resize(0);
     open_ = true;
     focus_pending_ = true;
     buffer_[0] = 0;
@@ -744,7 +745,7 @@ void NhlChatDialog::OnDraw(ImGuiIO& io) {
     closed_frame_ = frame;
   }
   // Tab switches rooms while the box is open (both are open in a session).
-  if (open_ && game_open && nhl::chat::GlobalOpen() && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+  if (open_ && !opening && game_open && nhl::chat::GlobalOpen() && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
     nhl::chat::Select(room == nhl::chat::Room::kGame ? nhl::chat::Room::kGlobal : nhl::chat::Room::kGame);
     focus_pending_ = true;
     last_typed_ = ImGui::GetTime();
@@ -759,7 +760,8 @@ void NhlChatDialog::OnDraw(ImGuiIO& io) {
   // Open: the card's padding, the input row and the gap above it under the messages.
   const float pad = kCardPad * scale, input_height = kInputHeight * scale;
   DrawMessages(io, scale, x, open_ ? bottom - pad - input_height - 12.0f * scale : bottom, width);
-  if (open_) DrawInput(io, scale, x + pad, bottom - pad, width - 2 * pad);
+  // An Escape or Enter chosen to open chat must not also cancel or send it.
+  if (open_ && !opening) DrawInput(io, scale, x + pad, bottom - pad, width - 2 * pad);
 }
 
 void NhlChatDialog::DrawMessages(ImGuiIO& io, float scale, float x, float bottom, float width) {
