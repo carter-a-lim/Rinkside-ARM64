@@ -8,6 +8,7 @@
 // kernel module, never through the executable's own interposed symbol.
 #include "shared/app/macos/netplay.h"
 #include "shared/app/macos/social.h"
+#include "offline/franchise/live_start.h"
 #include "shared/input/pad_activity.h"
 #include "shared/input/menu_kbm.h"
 #include "shared/input/pad_tuning.h"
@@ -48,6 +49,7 @@ REX_HOOK_RAW(__imp__XamInputGetState) {
       nhl::menu_kbm::Apply(user, &result, state);
       ctx.r3.u64 = result;
       if (result) return;
+      if (nhl::live::FilterPad(user, state->gamepad.buttons)) state->gamepad = {};
       if (nhl::social::Capturing() || nhl::level_card::HoldsInput() || nhl::menu_kbm::editing_keys)
         state->gamepad = {};
       if (user == 0) TapSpectatorConfirm(*state);

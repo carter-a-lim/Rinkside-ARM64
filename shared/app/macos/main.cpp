@@ -91,6 +91,7 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     const auto fe = guest_path.rfind("\\fe\\");
     if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
+    if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
     nhl::chat::OnAssetOpen(guest_path);

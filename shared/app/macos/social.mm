@@ -9,6 +9,7 @@
 #include <map>
 #include <vector>
 #include "shared/app/macos/social.h"
+#include "offline/franchise/live_start.h"
 #include "shared/performance/perf_mode.h"
 #include "shared/renderer/core/nhl_settings.h"
 #include "shared/renderer/core/nhl_keyboard.h"
@@ -199,6 +200,7 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   std::optional<level_card::Card> level;
   spectate_ui::JoinCard join;
   std::vector<lobby_pictures::Label> pictures;
+  nhl::live::Card liveStart;
   Uint64 nextPerformanceRefresh;
   Uint64 nextRefresh, nextLobby, lastRevision, nextToast;
   std::vector<Hit> hits;
@@ -452,6 +454,9 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   }
 }
 - (void)tick {
+  const bool hadLiveStart = !liveStart.title.empty();
+  liveStart = nhl::live::Current();
+  if (hadLiveStart || !liveStart.title.empty()) self.needsDisplay = YES;
   const auto now = SDL_GetTicks();
   const bool playing = socialEnabled && chat::InMatch();
   // Read the shared Windows/Mac presentation state without guest work on the AppKit thread.
@@ -646,6 +651,20 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
     if (b.level > 0) Label([NSString stringWithFormat:@"LVL  %d",b.level],NSMakeRect(x+175,y+42,96,20),14,ice,NSFontWeightBold,NSTextAlignmentRight);
     if (b.goals >= 0 && b.assists >= 0) Label([NSString stringWithFormat:@"%d G     %d A     %d PTS     %d GP",
          b.goals,b.assists,b.points,b.games],NSMakeRect(x+18,y+62,255,23),13,muted);
+  }
+  if (panel == Panel::None && !liveStart.title.empty()) {
+    const bool busy = liveStart.progress >= 0;
+    const CGFloat width = std::min<CGFloat>(w-24, busy ? 540 : 454);
+    const CGFloat x = busy ? (w-width)/2 : w-width-12, y = busy ? (h-144)/2 : 6;
+    if (busy) Fill(NSMakeRect(0,0,w,h),dark,.94,0);
+    card(NSMakeRect(x,y,width,busy ? 144 : 60),Text(liveStart.title));
+    Label(Text(liveStart.detail),NSMakeRect(x+18,y+(busy ? 36 : 30),width-36,26),14,ice,NSFontWeightMedium);
+    if (busy) {
+      Fill(NSMakeRect(x+18,y+86,width-36,6),0x213b55);
+      Fill(NSMakeRect(x+18,y+86,(width-36)*liveStart.progress/100,6),ice);
+      Label(@"Official AHL statistics provided by the American Hockey League / HockeyTech",
+            NSMakeRect(x+18,y+103,width-36,24),11,white);
+    }
   }
   if (panel == Panel::Performance) {
     constexpr CGFloat footer = 79 + 38 * resetRow, height = footer + 75;
