@@ -1,0 +1,35 @@
+name: iOS shell smoke
+
+# Fast feedback for the UIKit installer / controller shell. This deliberately
+# does not invoke codegen, Metal shader precompilation, or the 154 MB title
+# link; those belong to ios.yml once a shell change has passed compilation.
+on:
+  pull_request:
+    branches: [ios]
+    paths:
+      - 'shared/app/ios/**'
+      - 'launcher/ios/**'
+      - 'launcher/builder/include/**'
+      - '.github/workflows/ios-shell.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-installer:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile the UIKit install shell for iPhone
+        run: |
+          set -euo pipefail
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 \
+            -isysroot "$sdk" -fobjc-arc -fsyntax-only -std=c++23 \
+            -Ilauncher/builder/include shared/app/ios/install_shell.mm
+      - name: Check the bundle setup contract
+        run: bash tools/build/ios/validate_bundle.sh
