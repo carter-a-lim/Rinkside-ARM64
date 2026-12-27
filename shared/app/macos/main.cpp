@@ -480,13 +480,20 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
 #if REX_PLATFORM_IOS
 namespace {
 int RunIosTitleApp(NhlLegacyMetalApp& app, const rex::CLIArgList& args) {
-  // The game data lives in the app container: show the install screen first
-  // when it is missing, then set the Mac launcher's environment defaults and
-  // REX_* settings before the engine starts.
-  if (!nhl::ios::RunInstallShellIfNeeded()) {
-    return 0;
+  // Initialize ReXGlue/SDL first, so UIKit has an active application window.
+  // The install screen is then driven by RunFrame rather than by a nested
+  // UIKit run loop inside SDL's postFinishLaunch callback (which iOS kills
+  // with its 0x8BADF00D launch watchdog).
+  nhl::ios::PrepareInstallEnvironment();
+  if (!app.Init(args)) {
+    return app.Shutdown();
   }
-  if (app.Init(args) && app.LaunchTitle()) {
+  while (!nhl::ios::RunInstallShellIfNeeded()) {
+    if (!app.RunFrame()) {
+      return app.Shutdown();
+    }
+  }
+  if (app.LaunchTitle()) {
     app.Run();
   }
   return app.Shutdown();

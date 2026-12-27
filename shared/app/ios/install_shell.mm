@@ -588,43 +588,43 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
 
 namespace nhl::ios {
 
+namespace {
+
+// These are deliberately retained for the whole pre-game phase. The caller
+// polls RunInstallShellIfNeeded() once per ReXGlue frame, so it must never
+// run a nested NSRunLoop here: that keeps SDL's postFinishLaunch callback from
+// returning and iOS terminates the app with the 0x8BADF00D launch watchdog.
+UIWindow* gInstallWindow = nil;
+RSInstallViewController* gInstallController = nil;
+
+void DismissInstallShell() {
+  gInstallWindow.hidden = YES;
+  gInstallWindow = nil;
+  gInstallController = nil;
+}
+
+}  // namespace
+
+void PrepareInstallEnvironment() {
+  ApplyGameEnvironment();
+}
+
 bool RunInstallShellIfNeeded() {
   @autoreleasepool {
     if (GameInstalled()) {
+      DismissInstallShell();
       ApplyGameEnvironment();
       return true;
     }
-    NSFileManager* fm = NSFileManager.defaultManager;
-    NSString* profile = ProfileRoot();
-    if (profile) {
-      [fm createDirectoryAtPath:profile withIntermediateDirectories:YES attributes:nil error:nil];
-    }
-    RSInstallViewController* controller = [[RSInstallViewController alloc] init];
-    __block BOOL installed = NO;
-    controller.onInstalled = ^{
-      installed = YES;
-    };
-    UIWindow* window = nil;
-    for (int attempt = 0; attempt < 100 && window == nil; ++attempt) {
-      window = InstallWindow(controller);
-      if (!window) {
-        [[NSRunLoop currentRunLoop] runMode:NSRunLoopCommonModes
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+
+    if (!gInstallWindow) {
+      gInstallController = [[RSInstallViewController alloc] init];
+      gInstallWindow = InstallWindow(gInstallController);
+      if (!gInstallWindow) {
+        std::fprintf(stderr, "RinkSide: could not create the install window\n");
       }
     }
-    if (!window) {
-      std::fprintf(stderr, "RinkSide: no window scene for the install screen\n");
-      return false;
-    }
-    while (!installed) {
-      @autoreleasepool {
-        [[NSRunLoop currentRunLoop] runMode:NSRunLoopCommonModes
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-      }
-    }
-    window.hidden = YES;
-    ApplyGameEnvironment();
-    return true;
+    return false;
   }
 }
 

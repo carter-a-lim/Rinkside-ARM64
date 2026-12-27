@@ -6,11 +6,16 @@
 
 namespace nhl::ios {
 
+// Sets the app/profile and title-root environment before the ReXGlue app
+// creates its SDL window. The title-root directory may not exist yet while
+// the installer is on screen.
+void PrepareInstallEnvironment();
+
 // Returns true when the game data is installed and the environment is ready
-// for the engine to start. Otherwise shows the install screen and runs the
-// install flow until the game data is ready. Sets the Mac launcher's
-// environment defaults and REX_* settings for the installed game before
-// returning true.
+// for the engine to start. Otherwise presents (or continues presenting) the
+// native install screen and returns false immediately. The caller must keep
+// driving its regular frame loop while this is false; blocking UIKit's launch
+// callback causes iOS to kill the application watchdog.
 bool RunInstallShellIfNeeded();
 
 }  // namespace nhl::ios
