@@ -33,6 +33,6 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 \
             -isysroot "$sdk" -fobjc-arc -fsyntax-only -std=c++23 \
-            -Ilauncher/builder/include shared/app/ios/install_shell.mm
+            -I. -Ilauncher/builder/include shared/app/ios/install_shell.mm
       - name: Check the bundle setup contract
         run: bash tools/build/ios/validate_bundle.sh
