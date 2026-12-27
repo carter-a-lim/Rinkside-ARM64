@@ -18,7 +18,10 @@ permissions:
 
 jobs:
   compile-installer:
-    runs-on: macos-26
+    # macos-26 has repeatedly been cancelled before its first step on this
+    # repository. This shell-only check needs only Xcode and the iPhone SDK,
+    # both available on the established macos-15 image.
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
