@@ -138,7 +138,21 @@ UIWindow* InstallWindow(UIViewController* root) {
     [window makeKeyAndVisible];
     return window;
   }
-  return nil;
+
+  // SDL's iOS entry point uses the traditional UIApplication delegate unless
+  // the bundle declares a scene manifest. RinkSide deliberately has no scene
+  // manifest: SDL owns the Metal window and adding one would give UIKit a
+  // second lifecycle owner. In that configuration `connectedScenes` is empty,
+  // even though the application is fully active. A scene-only installer then
+  // returned nullptr and the process left the user on an opaque black SDL
+  // surface. Use the classic application window in that case.
+  UIWindow* window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  window.windowLevel = UIWindowLevelNormal + 2;
+  window.backgroundColor = Color(kDark);
+  window.rootViewController = root;
+  window.hidden = NO;
+  [window makeKeyAndVisible];
+  return window;
 }
 
 }  // namespace
