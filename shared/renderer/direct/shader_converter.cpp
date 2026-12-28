@@ -87,6 +87,8 @@ vec4 Cube(vec4 a) {
 constexpr char kVertexHelpers[] = R"(
 uint Word(uint address, uvec4 fetch) {
   if (address < fetch.x || address >= fetch.y) return 0u;
+  // A fetch range can run past the end of the 512 MiB of guest memory; the single buffer returned 0 there.
+  if (address >= (4u << 25)) return 0u;
   uint v = memory_slices[address >> 25].memory[address & ((1u << 25) - 1u)];
   if (fetch.z == 2u) return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
   if (fetch.z == 1u) return ((v << 8) & 0xFF00FF00u) | ((v >> 8) & 0x00FF00FFu);

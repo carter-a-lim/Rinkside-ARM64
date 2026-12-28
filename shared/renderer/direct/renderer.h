@@ -230,6 +230,7 @@ class Renderer : public CommandReader::Sink {
   void Barrier(VkCommandBuffer commands, Image& image, VkImageLayout to);
 
   void BeginFrame();
+  VkResult WaitFence(VkFence fence);
   void WaitForGpu();
   void DropUnused();
   // Console pixels to ours. Edges that meet still meet.

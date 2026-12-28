@@ -11,6 +11,8 @@
 namespace nhl::direct {
 namespace {
 
+
+
 // The game clears with one shader pair that draws rectangles of a single colour.
 constexpr uint32_t kRectangles = 8, kQuads = 13;
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -476,7 +478,7 @@ void Renderer::BeginFrame() {
   now_ = &frames_[frame_ % kFrames];
   if (now_->submitted) {
     const auto start = std::chrono::steady_clock::now();
-    Check(vkWaitForFences(device_.device, 1, &now_->fence, VK_TRUE, UINT64_MAX), "wait for frame");
+    Check(WaitFence(now_->fence), "wait for frame");
     counts_.waited += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     vkResetFences(device_.device, 1, &now_->fence);
     now_->submitted = false;
@@ -545,9 +547,20 @@ void Renderer::DropUnused() {
   });
 }
 
+// Adreno's vkWaitForFences can stay blocked although the fence has signaled (vkGetFenceStatus already says
+// VK_SUCCESS). Give every wait a time limit and look at the fence status when it runs out.
+VkResult Renderer::WaitFence(VkFence fence) {
+  for (;;) {
+    const VkResult result = vkWaitForFences(device_.device, 1, &fence, VK_TRUE, 1'000'000ull);
+    if (result != VK_TIMEOUT) return result;
+    const VkResult status = vkGetFenceStatus(device_.device, fence);
+    if (status != VK_NOT_READY) return status;
+  }
+}
+
 void Renderer::WaitForGpu() {
   for (Frame& frame : frames_)
-    if (frame.submitted) Check(vkWaitForFences(device_.device, 1, &frame.fence, VK_TRUE, UINT64_MAX), "wait for GPU");
+    if (frame.submitted) Check(WaitFence(frame.fence), "wait for GPU");
 }
 
 void Renderer::Submit() {
