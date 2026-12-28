@@ -1,0 +1,215 @@
+diff --git a/include/rex/ppc/hook.h b/include/rex/ppc/hook.h
+index e5c3edf..3a89f38 100644
+--- a/include/rex/ppc/hook.h
++++ b/include/rex/ppc/hook.h
+@@ -41,18 +41,28 @@
+  * REX_HOOK(ExampleFunction, ExampleHook);
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++// iOS links the SDK statically, so a title's strong __imp__ hook replaces the
++// SDK's weak export. Keep the SDK's own implementation under __rex_sdk_<name>
++// so KernelImport can still reach it.
++#define REX_DETAIL_SDK_EXPORT(subroutine, body) \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##subroutine) body \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) { __rex_sdk_##subroutine(ctx, base); }
++#else
++#define REX_DETAIL_SDK_EXPORT(subroutine, body) \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) body
++#endif
++
+ #ifdef REXGLUE_ENABLE_PROFILING
+ #include <tracy/Tracy.hpp>
+ #define REX_HOOK(subroutine, function)                           \
+-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {      \
++  REX_DETAIL_SDK_EXPORT(subroutine, {                            \
+     ZoneNamedN(___tracy_hook_zone, #subroutine, TracyIsStarted); \
+     rex::ppc::GuestToHostThunk<function>(ctx, base);             \
+-  }
++  })
+ #else
+-#define REX_HOOK(subroutine, function)                      \
+-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) { \
+-    rex::ppc::GuestToHostThunk<function>(ctx, base);        \
+-  }
++#define REX_HOOK(subroutine, function) \
++  REX_DETAIL_SDK_EXPORT(subroutine, { rex::ppc::GuestToHostThunk<function>(ctx, base); })
+ #endif
+ 
+ /**
+@@ -66,7 +76,15 @@
+  * }
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++#define REX_HOOK_RAW(name)                                                                       \
++  static REX_FUNC(__rex_sdk_body_##name);                                                        \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##name) { __rex_sdk_body_##name(ctx, base); }     \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) { __rex_sdk_##name(ctx, base); }             \
++  static REX_FUNC(__rex_sdk_body_##name)
++#else
+ #define REX_HOOK_RAW(name) extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name)
++#endif
+ 
+ /**
+  * Defines a stub that logs a warning on the first call and at Dev level on later calls.
+@@ -78,10 +96,10 @@
+  * @endcode
+  */
+ #define REX_STUB(subroutine)                                                         \
+-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                          \
++  REX_DETAIL_SDK_EXPORT(subroutine, {                                                \
+     static constinit ::std::atomic_flag rex_stub_seen_;                              \
+     ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, #subroutine, {}); \
+-  }
++  })
+ 
+ /**
+  * Defines a stub that logs a message on the first call and at Dev level on later calls.
+@@ -94,10 +112,10 @@
+  * @endcode
+  */
+ #define REX_STUB_LOG(subroutine, msg)                                                 \
+-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                           \
++  REX_DETAIL_SDK_EXPORT(subroutine, {                                                 \
+     static constinit ::std::atomic_flag rex_stub_seen_;                               \
+     ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, #subroutine, msg); \
+-  }
++  })
+ 
+ /**
+  * Defines a stub that returns a fixed value in r3 and logs it like REX_STUB.
+@@ -110,14 +128,14 @@
+  * @endcode
+  */
+ #define REX_STUB_RETURN(subroutine, value)                                           \
+-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                          \
++  REX_DETAIL_SDK_EXPORT(subroutine, {                                                \
+     static constinit ::std::atomic_flag rex_stub_seen_;                              \
+     const auto rex_stub_value_ = (value);                                            \
+     ::rex::log::detail::WriteStub(                                                   \
+         ::rex::log::cpu, rex_stub_seen_, #subroutine,                                \
+         ::std::format("returning {:#x}", static_cast<::rex::u32>(rex_stub_value_))); \
+     ctx.r3.u64 = rex_stub_value_;                                                    \
+-  }
++  })
+ 
+ /**
+  * Defines a hook whose symbol a kernel export table links against.
+diff --git a/src/kernel/argument_check.h b/src/kernel/argument_check.h
+index a4f48a4..60f55b4 100644
+--- a/src/kernel/argument_check.h
++++ b/src/kernel/argument_check.h
+@@ -36,7 +36,17 @@
+  * REX_EXPORT_NO_STOP_CHECK(__imp__KfReleaseSpinLock, KfReleaseSpinLock_entry)
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++#define REX_EXPORT_NO_STOP_CHECK(name, function)            \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##name) {    \
++    rex::ppc::GuestToHostThunk<function, false>(ctx, base); \
++  }                                                         \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {       \
++    __rex_sdk_##name(ctx, base);                            \
++  }
++#else
+ #define REX_EXPORT_NO_STOP_CHECK(name, function)            \
+   extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {       \
+     rex::ppc::GuestToHostThunk<function, false>(ctx, base); \
+   }
++#endif
+diff --git a/src/kernel/xam/forward.h b/src/kernel/xam/forward.h
+index e93778c..64837d3 100644
+--- a/src/kernel/xam/forward.h
++++ b/src/kernel/xam/forward.h
+@@ -71,6 +71,18 @@ void UnbindXAMForwards();
+  * REX_XAM_FORWARD(__imp__XamGetSystemVersion)
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++#define REX_XAM_FORWARD(name)                              \
++  namespace {                                              \
++  ::rex::kernel::XAMForward rex_xam_forward_##name{#name}; \
++  }                                                        \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##name) {   \
++    rex_xam_forward_##name.Call(ctx, base);                \
++  }                                                        \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {      \
++    __rex_sdk_##name(ctx, base);                           \
++  }
++#else
+ #define REX_XAM_FORWARD(name)                              \
+   namespace {                                              \
+   ::rex::kernel::XAMForward rex_xam_forward_##name{#name}; \
+@@ -78,3 +90,4 @@ void UnbindXAMForwards();
+   extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {      \
+     rex_xam_forward_##name.Call(ctx, base);                \
+   }
++#endif
+diff --git a/src/kernel/xbdm/forward.h b/src/kernel/xbdm/forward.h
+index 84471b0..c8e622a 100644
+--- a/src/kernel/xbdm/forward.h
++++ b/src/kernel/xbdm/forward.h
+@@ -75,6 +75,22 @@ void UnbindXBDMForwards();
+  * REX_XBDM_FORWARD(__imp__DmGo)
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++#define REX_XBDM_FORWARD(name)                                                          \
++  namespace {                                                                           \
++  REX_FUNC(rex_xbdm_fallback_##name) {                                                  \
++    static constinit ::std::atomic_flag rex_stub_seen_;                                 \
++    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, #name, {});          \
++  }                                                                                     \
++  ::rex::kernel::XBDMForward rex_xbdm_forward_##name{#name, &rex_xbdm_fallback_##name}; \
++  }                                                                                     \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##name) {                                \
++    rex_xbdm_forward_##name.Call(ctx, base);                                            \
++  }                                                                                     \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {                                   \
++    __rex_sdk_##name(ctx, base);                                                        \
++  }
++#else
+ #define REX_XBDM_FORWARD(name)                                                          \
+   namespace {                                                                           \
+   REX_FUNC(rex_xbdm_fallback_##name) {                                                  \
+@@ -86,6 +102,7 @@ void UnbindXBDMForwards();
+   extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {                                   \
+     rex_xbdm_forward_##name.Call(ctx, base);                                            \
+   }
++#endif
+ 
+ /**
+  * Defines the kernel symbol of an XBDM export whose body returns a fixed value. Without rexxbdm
+@@ -95,6 +112,26 @@ void UnbindXBDMForwards();
+  * REX_XBDM_FORWARD_RETURN(__imp__DmRegisterCommandProcessorEx, 0)
+  * @endcode
+  */
++#if REX_PLATFORM_IOS && defined(REX_BUILDING_KERNEL)
++#define REX_XBDM_FORWARD_RETURN(name, value)                                            \
++  namespace {                                                                           \
++  REX_FUNC(rex_xbdm_fallback_##name) {                                                  \
++    static constinit ::std::atomic_flag rex_stub_seen_;                                 \
++    const auto rex_stub_value_ = (value);                                               \
++    ::rex::log::detail::WriteStub(                                                      \
++        ::rex::log::cpu, rex_stub_seen_, #name,                                         \
++        ::std::format("returning {:#x}", static_cast<::rex::u32>(rex_stub_value_)));    \
++    ctx.r3.u64 = rex_stub_value_;                                                       \
++  }                                                                                     \
++  ::rex::kernel::XBDMForward rex_xbdm_forward_##name{#name, &rex_xbdm_fallback_##name}; \
++  }                                                                                     \
++  extern "C" REX_KERNEL_API REX_FUNC(__rex_sdk_##name) {                                \
++    rex_xbdm_forward_##name.Call(ctx, base);                                            \
++  }                                                                                     \
++  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {                                   \
++    __rex_sdk_##name(ctx, base);                                                        \
++  }
++#else
+ #define REX_XBDM_FORWARD_RETURN(name, value)                                            \
+   namespace {                                                                           \
+   REX_FUNC(rex_xbdm_fallback_##name) {                                                  \
+@@ -110,3 +147,4 @@ void UnbindXBDMForwards();
+   extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name) {                                   \
+     rex_xbdm_forward_##name.Call(ctx, base);                                            \
+   }
++#endif
