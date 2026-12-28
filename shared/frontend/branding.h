@@ -6,6 +6,11 @@
 #include <string_view>
 #include <vector>
 namespace nhl::branding {
+#ifdef __APPLE__
+// The directory holding the numbered branding resources (10202, 10205, ...):
+// RinkSide.app/Contents/Resources/branding on macOS, RinkSide.app/branding on iOS.
+std::filesystem::path BrandingDirectory();
+#endif
 // Decode a menu movie's picture directly from the installed BIG (mods first).
 // The caller schedules this off the presentation thread.
 struct MenuImage {

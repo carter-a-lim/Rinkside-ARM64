@@ -1,13 +1,13 @@
 #pragma once
 
 #include <filesystem>
-#include <mach-o/dyld.h>
 #include <optional>
 #include <SDL3/SDL.h>
 #include <rex/ui/ui_system.h>
 
 #include "online/client/spectating/observer.h"
 #include "shared/app/macos/social.h"
+#include "shared/frontend/branding.h"
 #include "shared/renderer/core/nhl_keyboard.h"
 
 namespace nhl::mac {
@@ -59,11 +59,8 @@ class Keyboard final : public rex::ui::DialogBase {
 
  private:
   static void LoadFonts(ImFontAtlas& atlas) {
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    std::vector<char> path(size);
-    if (_NSGetExecutablePath(path.data(), &size)) return;
-    const auto dir = std::filesystem::path(path.data()).parent_path().parent_path() / "Resources/branding";
+    const auto dir = nhl::branding::BrandingDirectory();
+    if (dir.empty()) return;
     auto load = [&](const char* id, float pixels) -> ImFont* {
       const auto file = dir / id;
       if (!std::filesystem::exists(file)) return nullptr;
