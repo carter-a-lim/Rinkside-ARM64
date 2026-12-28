@@ -123,6 +123,23 @@ void ApplyGameEnvironment() {
   SetEnvIfUnset("REX_UI_WINDOW_HEIGHT", "360");
   SetEnvIfUnset("REX_UI_VIDEO_MODE_WIDTH", "640");
   SetEnvIfUnset("REX_UI_VIDEO_MODE_HEIGHT", "480");
+  // Diagnostics: KEY=VALUE lines in <Profile>/diag.env override the defaults
+  // above (and any SDK switch read with getenv), so a device run can turn on
+  // timing and A/B switches without rebuilding the app.
+  NSString* diag = [profileRoot stringByAppendingPathComponent:@"diag.env"];
+  NSString* text = [NSString stringWithContentsOfFile:diag
+                                             encoding:NSUTF8StringEncoding
+                                                error:nil];
+  NSCharacterSet* ws = NSCharacterSet.whitespaceCharacterSet;
+  for (NSString* line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+    NSString* trimmed = [line stringByTrimmingCharactersInSet:ws];
+    if (trimmed.length == 0 || [trimmed hasPrefix:@"#"]) continue;
+    NSRange eq = [trimmed rangeOfString:@"="];
+    if (eq.location == NSNotFound) continue;
+    NSString* key = [[trimmed substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+    NSString* value = [[trimmed substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+    if (key.length) setenv(key.UTF8String, value.UTF8String, 1);
+  }
 }
 
 UIWindow* InstallWindow(UIViewController* root) {
