@@ -76,7 +76,10 @@ impl Source {
         }
         match DiscImage::open(input) {
             Ok(disc) => Ok(Source::Iso(disc)),
-            Err(OpenError::Io) => Err(Error::new(Code::InputMissing, input.display().to_string())),
+            Err(OpenError::Io(detail)) => Err(Error::new(
+                Code::InputMissing,
+                format!("{}: {detail}", input.display()),
+            )),
             Err(OpenError::NotXdvdfs) => Err(Error::new(Code::NotXdvdfs, input.display().to_string())),
             Err(OpenError::Damaged) => Err(Error::new(Code::Truncated, "the disc's file table is damaged")),
         }

@@ -36,17 +36,20 @@ pub struct DiscImage {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenError {
-    Io,
+    /// Keep the OS error: on iOS an unreadable Files-provider item and a
+    /// failed large-file mapping need different remedies.  Collapsing both
+    /// into "input missing" made the installer impossible to diagnose.
+    Io(String),
     NotXdvdfs,
     Damaged,
 }
 
 impl DiscImage {
     pub fn open(path: &Path) -> Result<Self, OpenError> {
-        let file = File::open(path).map_err(|_| OpenError::Io)?;
+        let file = File::open(path).map_err(|error| OpenError::Io(error.to_string()))?;
         // SAFETY: the image is opened read-only and not expected to change
         // while the install copies from it.
-        let map = unsafe { Mmap::map(&file) }.map_err(|_| OpenError::Io)?;
+        let map = unsafe { Mmap::map(&file) }.map_err(|error| OpenError::Io(error.to_string()))?;
         Self::from_map(map, file)
     }
 
