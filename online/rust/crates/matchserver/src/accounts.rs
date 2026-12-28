@@ -171,6 +171,10 @@ impl Accounts {
                 if !has("card_bg") {
                     g.conn.execute("ALTER TABLE users ADD COLUMN card_bg TEXT NOT NULL DEFAULT 'classic'", [])?;
                 }
+                // The colour picked for their name (name_color.rs).
+                if !has("name_color") {
+                    g.conn.execute("ALTER TABLE users ADD COLUMN name_color TEXT NOT NULL DEFAULT 'auto'", [])?;
+                }
                 if !g.columns("game_tickets")?.iter().any(|c| c == "version") {
                     g.conn.execute("ALTER TABLE game_tickets ADD COLUMN version TEXT", [])?;
                     g.conn.execute("ALTER TABLE game_tickets ADD COLUMN platform TEXT", [])?;
@@ -411,6 +415,13 @@ impl Accounts {
         })
     }
 
+    pub fn set_name_color(&self, user_id: i64, id: &str) -> Result<()> {
+        self.db.lock().tx(|g| {
+            g.conn.execute("UPDATE users SET name_color = ? WHERE id = ?", params![id, user_id])?;
+            Ok(())
+        })
+    }
+
     /// An admin's grant (or revoke) of a scorer card background: the game unlocks a granted one
     /// whatever its challenge (online/client/ui/nhl_scorer_backgrounds.h). Returns the player's name
     /// and every card they hold now.
@@ -528,6 +539,15 @@ impl Accounts {
     pub fn verified_names(&self, names: &[String]) -> Result<HashSet<String>> {
         Ok(self
             .by_names(names, "SELECT username, '' FROM users WHERE verified != 0 AND username IN (%s)")?
+            .into_iter()
+            .map(|(n, _)| py::lower(&n))
+            .collect())
+    }
+
+    /// Those of these accounts that picked a colour for their name (lower case).
+    pub fn picked_color(&self, names: &[String]) -> Result<HashSet<String>> {
+        Ok(self
+            .by_names(names, "SELECT username, '' FROM users WHERE name_color != 'auto' AND username IN (%s)")?
             .into_iter()
             .map(|(n, _)| py::lower(&n))
             .collect())

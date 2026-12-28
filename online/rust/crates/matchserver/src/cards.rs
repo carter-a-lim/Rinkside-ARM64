@@ -107,8 +107,9 @@ impl PlayerCards {
         .iter()
         .map(|k| (k.to_string(), p.get(*k).cloned().unwrap_or(Value::Null)))
         .collect();
-        // A leaderboard leader's name is drawn in their colour: a new place is a new picture.
-        if p.get("leader").and_then(Value::as_array).is_some_and(|l| !l.is_empty()) {
+        // A leaderboard leader's name is drawn in their colour, and a picked colour too: a new one is a new picture.
+        let picked = p.get("name_color").and_then(Value::as_str).is_some_and(|c| c != crate::name_color::AUTO);
+        if picked || p.get("leader").and_then(Value::as_array).is_some_and(|l| !l.is_empty()) {
             keep.insert("tag".into(), p.get("tag").cloned().unwrap_or(Value::Null));
         }
         let raw = crate::pyjson::dumps(&sorted(&Value::Object(keep)));

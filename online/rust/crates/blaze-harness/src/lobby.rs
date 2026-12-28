@@ -80,6 +80,7 @@ fn game_id(n: &Struct) -> i128 {
 
 /// Server A's checks (database off or on, peer hosted, telemetry on).
 pub fn run(report: &Report, core: SocketAddr, fake: &FakeMatch) {
+    report.section("private rosters", || private_rosters(report, core));
     report.section("playgroups", || playgroups(report, core));
     report.section("user-set game lists", || user_set_lists(report, core));
     report.section("menu components", || menus(report, core));
@@ -356,6 +357,42 @@ pub fn club_formats(report: &Report, core: SocketAddr, fake: &FakeMatch) -> Resu
     Ok(())
 }
 
+/// An EASHL practice search (mode 3, ClubRules 1) names its club in ClubIDPractice. How it could fail:
+/// one player alone waits forever, or gets a broken or a second game; a club mate who searches later
+/// gets a game of their own; a practice takes another club's player or a Drop-In's; a Drop-In search
+/// alone (no club, or club "0") gets a game too; the game has 2 places as the search asks (the relay
+/// never starts such a game for one player).
+pub fn practices(report: &Report, core: SocketAddr) -> Result<(), String> {
+    let practice = |club: Option<&str>| {
+        let rule = |name: &str, value: &str| Struct::new().with("NAME", name).with("THLD", "").with("VALU", client::strings(&[value]));
+        let mut rules = vec![rule("OSDK_gameMode", "3"), rule("OSDK_rosterVersion", "practice"), rule("ClubRules", "1")];
+        rules.extend(club.map(|c| rule("ClubIDPractice", c)));
+        Struct::new()
+            .with("CRIT", Struct::new().with("RLST", client::structs(rules)).with("SIZE", Struct::new().with("PCAP", 2u16).with("PMIN", 2u16).with("THLD", "")))
+            .with("GNAM", "").with("GSET", 2u32).with("GVER", PROTOCOL).with("PMAX", 2u16).with("NTOP", 0u8)
+    };
+    let setup = |c: &mut Client, wait: Duration| c.wait_note("GameManager.NotifyGameSetup", wait, |_| true).as_ref().map_or(-1, game_id);
+    let mut all = Vec::new();
+    for i in 0..5 {
+        all.push(sign(core, &format!("user_pr{i}"), 3701 + i)?);
+    }
+    let [a, mate, other, lobby, zero] = &mut all[..] else { unreachable!() };
+    let errors = [search(lobby, &practice(None))?, search(a, &practice(Some("81")))?];
+    let made = a.wait_note("GameManager.NotifyGameSetup", 14 * S, |_| true);
+    let alone = made.as_ref().map_or(-1, game_id);
+    let places: i128 = made.as_ref().and_then(|n| n.strukt("GAME")).and_then(|g| g.list("CAP")).unwrap_or(&[]).iter().filter_map(Value::as_int).sum();
+    report.check("practice search: one player gets a game, of 4 places", errors == [0; 2] && alone > 0 && places == 4, format!("{errors:?} game {alone}, {places} places"));
+    // Two passes of the queue: a Drop-In search alone waits, and no second game is made.
+    let (drop_in, again) = (setup(lobby, 11 * S), setup(a, S));
+    report.check("practice search: a Drop-In search alone gets no game, nor the player a second one", drop_in == -1 && again == -1, format!("Drop-In {drop_in}, second {again}"));
+    let errors = [search(mate, &practice(Some("81")))?, search(other, &practice(Some("82")))?, search(zero, &practice(Some("0")))?];
+    let (m, o, z, d) = (setup(mate, 12 * S), setup(other, 14 * S), setup(zero, 12 * S), setup(lobby, 12 * S));
+    report.check("practice search: a club mate who searches later joins the practice", errors[0] == 0 && m == alone, format!("{} game {m}", error_name(errors[0])));
+    report.check("practice search: another club's player gets their own", errors[1] == 0 && o > 0 && o != alone, format!("{} game {o}", error_name(errors[1])));
+    report.check("practice search: club 0 is a Drop-In: it meets the other one", errors[2] == 0 && z > 0 && z == d && ![alone, o].contains(&z), format!("{} games {z} {d}", error_name(errors[2])));
+    Ok(())
+}
+
 /// A list update naming `gid` among its games (`removed`: among the games that left it).
 fn lists_game(n: &Struct, list: i128, gid: i128, removed: bool) -> bool {
     if n.int("GLID") != Some(list) {
@@ -544,5 +581,72 @@ fn port_alert(report: &Report, exe: &Path, dir: &Path, fake: &FakeMatch, telemet
     report.check(&format!("the provider in Blaze's process: its only relay port taken posts port_alert ({})",
         if telemetry { "through Blaze's telemetry" } else { "straight, Blaze's telemetry off" }), r.error == 0 && gid > 0 && alert.is_some(),
         format!("{} game {gid}", error_name(r.error)));
+    Ok(())
+}
+
+// Drive real Blaze sessions. Check both private modes, public exclusion, ordinary / stale
+// joins, a guest trying to release the lock, and start before and after the load acknowledgement.
+fn private_rosters(report: &Report, core: SocketAddr) -> Result<(), String> {
+    for (i, mode) in ["1", "3"].into_iter().enumerate() {
+        let xuid = 3951 + i as u64 * 2;
+        let mut h = sign(core, &format!("user_rs{i}h"), xuid - 1)?;
+        let mut g = sign(core, &format!("user_rs{i}g"), xuid)?;
+        let create = |h: &mut Client, flags: u32| -> Result<i128, String> {
+            let r = h.call("GameManager.createGame", &client::create_game(mode, if i == 0 { 2 } else { 12 })
+                .with("GSET", flags)).map_err(e)?;
+            r.body.int("GID").ok_or_else(|| error_name(r.error).to_string())
+        };
+        let control = |c: &mut Client, gid: i128, text: &str| -> Result<(), String> {
+            let body = Struct::new()
+                .with("ATTR", Value::Map(Map { key: T_INT, val: T_STRING, items: vec![(Value::Int(0xFF02), Value::from(text))] }))
+                .with("TYPE", 0x72737472u32).with("TIDS", client::ints(&[gid]));
+            c.call("MessagingComponent.sendMessage", &body).map_err(e)?;
+            Ok(())
+        };
+        let changed = |c: &mut Client, v: &str| c.wait_note("GameManager.NotifyGameAttribChange", 2*S,
+            |n| has(&map_strings(n, "ATTR"), "RSRoster", v)).is_some();
+        let public = create(&mut h, 15)?;
+        control(&mut h, public, "set custom1")?;
+        report.check("public lobby refuses custom roster", !changed(&mut h, "custom1"), mode);
+        let gid = create(&mut h, 4)?;
+        control(&mut h, gid, "board")?;
+        let can_choose = |h: &mut Client| h.wait_note("GameManager.NotifyGameAttribChange", 2*S,
+            |n| has(&map_strings(n, "ATTR"), "RSHost", "choose")).is_some();
+        report.check("creator gets the roster menu", can_choose(&mut h), mode);
+        control(&mut h, gid, "set custom1")?;
+        report.check("private host selects roster", changed(&mut h, "custom1"), mode);
+        let start = |h: &mut Client| h.call("GameManager.advanceGameState",
+            &Struct::new().with("GID", gid).with("GSTA", GAME_STATE_IN_GAME)).map(|r| r.error).map_err(e);
+        let join = |g: &mut Client, tag: u64| g.call("GameManager.joinGame",
+            &Struct::new().with("GID", 0u32).with("GVER", PROTOCOL).with("JMET", 4u8)
+                .with("USER", Struct::new().with("EXID", tag))).map(|r| r.error).map_err(e);
+        let settings = |h: &mut Client, flags: u32| h.call("GameManager.setGameSettings",
+            &Struct::new().with("GID", gid).with("GSET", flags)).map(|r| r.error).map_err(e);
+        report.check("custom lobby cannot become public", settings(&mut h, 15)? != 0, mode);
+        let tag = 0x5252_0000_0000_0001u64;
+        control(&mut h, gid, &format!("hold {xuid} {tag}"))?;
+        report.check("download blocks closing the lobby", settings(&mut h, 0)? != 0, mode);
+        control(&mut h, gid, &format!("cancel {xuid} {tag}"))?;
+        report.check("cancellation reopens selection", can_choose(&mut h), mode);
+        control(&mut h, gid, &format!("hold {xuid} {tag}"))?;
+        report.check("download blocks start", start(&mut h)? != 0, mode);
+        report.check("ordinary and stale invites rejected", join(&mut g, xuid-1)? != 0 && join(&mut g, tag+1)? != 0, mode);
+        report.check("matching invite joins", join(&mut g, tag)? == 0, mode);
+        control(&mut g, gid, "off")?;
+        control(&mut g, gid, "ready wrong")?;
+        report.check("loading blocks start, guest cannot disable", start(&mut h)? != 0, mode);
+        if mode == "3" {
+            let mut second = sign(core, "user_rs_second", 3955)?;
+            control(&mut h, gid, &format!("hold 3955 {}", tag+1))?;
+            control(&mut g, gid, "ready custom1")?;
+            report.check("another download keeps start blocked", start(&mut h)? != 0, mode);
+            report.check("second guest loads under lock", join(&mut second, tag+1)? == 0 && start(&mut h)? != 0, mode);
+            let leave = Struct::new().with("GID", gid).with("PID", second.id).with("REAS", REMOVED_PLAYER_LEFT);
+            report.check("loading guest can leave", second.call("GameManager.removePlayer", &leave).map_err(e)?.error == 0, mode);
+        } else {
+            control(&mut g, gid, "ready custom1")?;
+        }
+        report.check("verified join releases start", start(&mut h)? == 0, mode);
+    }
     Ok(())
 }

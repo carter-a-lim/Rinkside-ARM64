@@ -1,4 +1,5 @@
 #include "online/client/network/live_imports.h"
+#include "online/client/match/private_roster.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -171,6 +172,7 @@ void OnTunnelLive(const char* p, int n) {
         if (ch >= 32 && ch < 127) inv.what += ch;
       }
     }
+    if (custom::IsCustom(inv.info)) inv.what = "a custom roster game (direct download)";
     QueueInvite(std::move(inv));
   } else if (kind == 9 && n >= 13) {
     uint32_t id;
@@ -377,6 +379,11 @@ void SendInvite(uint64_t to, uint32_t id = std::random_device{}()) {
     std::lock_guard lock(g_live_mutex);
     if (auto it = g_sessions.find(g_presence_session); it != g_sessions.end()) info = it->second;
   }
+  if (!custom::Offer(to, info)) {
+    std::lock_guard lock(g_live_mutex);
+    SetPickerInvite(to, id, 4);
+    return;
+  }
   std::vector<char> body(13 + info.size());
   std::memcpy(body.data(), &id, 4);
   std::memcpy(body.data() + 4, &to, 8);
@@ -580,13 +587,27 @@ void AnswerInvite(bool accept) {
     if (g_invites.empty()) return;
     chosen = std::move(g_invites.front());
     g_invites.pop_front();
-    if (accept && !chosen->league) g_accepted = chosen;
+    if (accept && !chosen->league && !custom::IsCustom(chosen->info)) g_accepted = chosen;
   }
   REXLOG_INFO("[online] invite from {} {}", chosen->name, accept ? "accepted" : "declined");
   if (accept && !chosen->league) {  // a league invite has no game to join
+    if (custom::IsCustom(chosen->info)) return custom::Accept(chosen->info);
     MarkFriendGame();
     NotifyInviteAccepted();
   }
+}
+
+void custom::JoinedInvite(uint64_t tag, const Bytes& info) {
+  Invite invite;
+  invite.from = tag;  // like a Watch invite, resolved by Blaze for just this reservation
+  invite.info = info;
+  invite.name = "custom roster host";
+  {
+    std::lock_guard lock(g_live_mutex);
+    g_accepted = std::move(invite);
+  }
+  MarkFriendGame();
+  NotifyInviteAccepted();
 }
 
 void AcceptGameInvite(uint32_t game_id) {

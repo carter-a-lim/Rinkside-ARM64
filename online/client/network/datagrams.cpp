@@ -23,6 +23,7 @@
 #include "shared/diagnostics/dev_watch.h"
 #endif
 #include "online/client/social/voice.h"
+#include "online/client/match/private_roster.h"
 #include "online/client/network/direct_path.h"
 #include "online/client/network/peer_address.h"
 #include "online/client/spectating/observer.h"
@@ -388,6 +389,10 @@ void TunnelReceive() {
     std::memcpy(&ip, buf.data() + 8, 4);
     std::memcpy(&port, buf.data() + 12, 2);
     std::memcpy(&dport, buf.data() + 14, 2);
+    if (port == custom::kPort && dport == custom::kPort && n == 25) {
+      custom::Signal(ip, {reinterpret_cast<const uint8_t*>(buf.data() + 16), 9});
+      continue;
+    }
     DeliverTunnelDatagram(ip, port, dport, buf.data() + 16, n - 16);
   }
 }
@@ -608,10 +613,8 @@ int SendDatagram(uint8_t* base, uint32_t socket, SOCKET native, const uint8_t* d
   // address, so 127.0.0.1 is never a peer either.
   const uint32_t loopback = htonl(INADDR_LOOPBACK), peer = g_last_peer.load();
   const uint32_t dest = addr.sin_addr.s_addr;
-  // Ports 17500-17999 are the server's own: QoS and the Online Team Play dedicated
-  // servers (ZamboniGameServerProvider), which really are on the server.
   const uint16_t dport = ntohs(addr.sin_port);
-  const bool server_port = dport >= 17500 && dport < 18000;
+  const bool server_port = nhl::online::IsServerPort(dport);
   if ((dest == loopback || dest == Cfg().server) && dest != LocalAddr() && peer && !server_port) {
     const uint32_t client = t_tunnel_client ? PeerFor(t_tunnel_client) : 0;
     addr.sin_addr.s_addr = client ? client : peer;

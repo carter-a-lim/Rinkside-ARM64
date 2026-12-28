@@ -420,7 +420,7 @@ backlog of 128 and signed 200 clients in at 381/s; `net::bind` now asks for SOMA
   setGameSettings, setPlayerAttributes (rank labels kept, a client's dropped), updateGameSession,
   finalizeGameCreation, updateMeshConnection, removePlayer, startMatchmaking / cancelMatchmaking with the 5 s queue
   (open lobbies first, then pairs agreeing on mode, roster, club rules and practice club; club games of two clubs; a
-  practice takes every searcher of its club), getGameListSubscription / destroyGameList with the 100 ms lobby pass.
+  practice takes every searcher of its club, one alone too, unlike C#), getGameListSubscription / destroyGameList with the 100 ms lobby pass.
   BlazePolicy's roles as the fix pass left them: a call about a game from outside it is refused, a member who is not
   host or admin is refused only with `EnforceGameManagerRoles` (default off), else logged (`gm-auth ...`). The
   outdated-player and drain refusals (`GAMEMANAGER_ERR_GAME_PROTOCOL_VERSION_MISMATCH`), the team select split and its

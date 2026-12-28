@@ -110,6 +110,7 @@ pub enum GameEvent {
 const MAX_EVENTS: usize = 256;
 
 pub struct Game {
+    pub roster_save: super::private_roster::Session,
     pub format_clients: HashSet<u64>,
     pub last_format: Option<Instant>,
     pub data: ReplicatedGameData,
@@ -256,6 +257,11 @@ impl Game {
         self.attr("ClubRules").is_some_and(|r| !r.is_empty() && r != "abstain")
     }
 
+    /// An EASHL club's practice: it has Club Rules on like a match, but is no result.
+    pub fn is_practice(&self) -> bool {
+        !matches!(self.attr("ClubIDPractice"), None | Some("" | "0"))
+    }
+
     pub fn is_ultimate_team(&self) -> bool {
         self.attr("OSDK_gameMode") == Some("6")
     }
@@ -267,6 +273,8 @@ pub struct Queued {
     pub req: StartMatchmakingRequest,
     /// A group's other members who follow the searcher in (playgroups: none until they are ported).
     pub companions: Vec<Arc<Player>>,
+    /// A practice search a queue pass found alone.
+    pub alone: bool,
 }
 
 impl Queued {
@@ -334,7 +342,7 @@ impl Gm {
         self.last_session = self.last_session.wrapping_add(1);
         let id = player.id();
         self.queue.retain(|q| q.player.id() != id);
-        self.queue.push(Queued { player, session: self.last_session, req, companions });
+        self.queue.push(Queued { player, session: self.last_session, req, companions, alone: false });
         self.last_session
     }
 
@@ -379,6 +387,8 @@ fn is_three_on_three_session(a: &Option<Vec<(String, String)>>) -> bool {
 /// (rigs) sets every game's period length.
 fn with_rule_values(a: Option<Vec<(String, String)>>) -> Option<Vec<(String, String)>> {
     let mut a = sorted(a)?;
+    // Only server-issued private roster state may reach a joining client.
+    a.retain(|(k, _)| !matches!(k.as_str(), "RSHost" | "RSRoster" | "RSLoad") && !k.starts_with("RH"));
     for (rule, value) in [("PeriodLength", "5"), ("Rules", "1"), ("Injuries", "1"), ("Fighting", "1"), ("Penalties", "1")] {
         if a.iter().any(|(k, v)| k == rule && v == "abstain") {
             set_attr(&mut a, rule, value.to_string());
@@ -589,6 +599,7 @@ pub fn create(gm: &mut Gm, host: &Arc<Player>, req: CreateGameRequest, asked: To
         ..Default::default()
     };
     gm.games.insert(id, Game {
+        roster_save: Default::default(),
         format_clients: HashSet::new(), last_format: None,
         lobby_settings: data.game_settings,
         data,
@@ -625,9 +636,14 @@ struct Placing {
 /// it is joining. Err: the Blaze error (no game, no slot, the game server refusing).
 pub async fn join(srv: &Arc<Server>, game_id: u64, p: &Arc<Player>, reason: GameSetupReason,
     display: Option<&super::ranked::Display>) -> Result<(), u32> {
+    join_invited(srv, game_id, p, reason, display, 0).await
+}
+
+pub async fn join_invited(srv: &Arc<Server>, game_id: u64, p: &Arc<Player>, reason: GameSetupReason,
+    display: Option<&super::ranked::Display>, tag: u64) -> Result<(), u32> {
     let placing = {
         let mut gm = srv.gm.lock().unwrap();
-        match begin(srv, &mut gm, game_id, p, &reason, display)? {
+        match begin(srv, &mut gm, game_id, p, &reason, display, tag)? {
             None => return Ok(()),
             Some(placing) => placing,
         }
@@ -648,7 +664,11 @@ pub async fn join(srv: &Arc<Server>, game_id: u64, p: &Arc<Player>, reason: Game
 /// The join's first half, under the lock. Ok(None): nothing more to do (already in the game);
 /// Ok(Some(None)): placed, no game server; Ok(Some(Some(_))): the link must place it.
 fn begin(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, p: &Arc<Player>, reason: &GameSetupReason,
-    display: Option<&super::ranked::Display>) -> Result<Option<Option<Placing>>, u32> {
+    display: Option<&super::ranked::Display>, tag: u64) -> Result<Option<Option<Placing>>, u32> {
+    let target = gm.games.get_mut(&game_id).ok_or(GM_ERR_INVALID_GAME_ID)?;
+    if !target.has(p) && !target.roster_save.admit(p.user.external_id, tag) {
+        return Err(GM_ERR_GAME_ENTRY_CRITERIA_FAILED);
+    }
     // One game per player.
     if let Some(other) = gm.game_of(p).filter(|&g| g != game_id) {
         remove(srv, gm, other, p, PlayerRemovedReason::PLAYER_LEFT, false);
@@ -688,6 +708,7 @@ fn begin(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, p: &Arc<Player>, reason: 
     let placing = (game.topology != Topology::PeerHosted)
         .then(|| Placing { uuid: game.uuid().to_string(), site: game.data.ping_site_alias.clone(), instance: game.instance.clone(), slot });
     game.members.push(Member { player: p.clone(), entry });
+    super::private_roster::refresh(game);
     super::results::note_participant(game_id, p.id());
     gm.member_of.insert(p.conn.id, game_id);
     set_user_game(gm, p, game_id, true);
@@ -699,6 +720,7 @@ fn begin(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, p: &Arc<Player>, reason: 
 fn take_back(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, p: &Arc<Player>) {
     let Some(game) = gm.games.get_mut(&game_id) else { return };
     game.members.retain(|m| !Arc::ptr_eq(&m.player, p));
+    super::private_roster::left(game, p.user.external_id);
     let empty = game.members.is_empty();
     if gm.member_of.get(&p.conn.id) == Some(&game_id) {
         gm.member_of.remove(&p.conn.id);
@@ -788,6 +810,7 @@ pub fn remove(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, leaver: &Arc<Player>
         }
     }
     game.members.retain(|m| !Arc::ptr_eq(&m.player, leaver));
+    super::private_roster::left(game, leaver.user.external_id);
     if member {
         super::events::push(srv, serde_json::json!({"kind": "player_left", "game": game_id, "name": leaver.name,
             "mode": super::presence::mode_of(game), "reason": removed_reason_name(reason), "players": game.members.len()}));
@@ -804,7 +827,8 @@ pub fn remove(srv: &Arc<Server>, gm: &mut Gm, game_id: u64, leaver: &Arc<Player>
     if game.topology == Topology::Dedicated {
         // A dedicated game goes on until its last player leaves; a Versus match that lost a player
         // during play is over.
-        if game.humans().next().is_none() || (was_in_match && game.data.max_player_capacity <= 2) {
+        if (game.roster_save.active() && leaver.user.blaze_id == game.data.platform_host_info.player_id)
+            || game.humans().next().is_none() || (was_in_match && game.data.max_player_capacity <= 2) {
             end(srv, gm, game_id);
         } else {
             hand_over_admin(game, leaver);

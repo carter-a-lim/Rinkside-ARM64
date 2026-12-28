@@ -1,0 +1,22 @@
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index a92c4a5f..7cd5093b 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -1442,13 +1442,14 @@ bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_p
+   // theoretically. For safety, check whether the window exists unconditionally.
+   assert_not_null(window_);
+   assert_not_null(surface_);
++  // Even with an invalidation pending: it may be a UI repaint, which waits for the monitor.
++  if (force_ui_thread_paint_tick) {
++    ForceUIThreadPaintTick();
++  }
+   if (ui_thread_paint_requested_.exchange(true, std::memory_order_relaxed)) {
+     // Invalidation pending already, no need to do it twice.
+     return false;
+   }
+-  if (force_ui_thread_paint_tick) {
+-    ForceUIThreadPaintTick();
+-  }
+   window_->RequestPaint();
+   return true;
+ }

@@ -24,6 +24,7 @@
 //   NHL_TEST_JOIN=<team>:<lineup entry>:<gamertag>   on every copy; the copy whose
 //   NHL_PROFILE_NAME is the gamertag is the joiner
 #include "online/client/match/live_score.h"
+#include "online/client/match/match_rules.h"
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/social/chat.h"
 #include "online/client/spectating/midjoin.h"
@@ -256,6 +257,69 @@ void SkaterWatch(uint8_t* base, const char* when) {
               order, slots, owners);
 }
 
+// The roster index of the skater a joiner at `entry` controls if he comes in now.
+uint32_t SkaterNow(uint8_t* base, uint32_t team, uint32_t entry) {
+  static constexpr uint32_t kEntryRoster[6] = {1, 2, 0, 13, 12, 18};
+  uint32_t roster = entry < 6 ? kEntryRoster[entry] : 1;
+  // The goalie who started, also while he is pulled: a team starts either of its two (+38086, lobby_positions.cpp).
+  if (const uint32_t teams = REX_LOAD_U32(0x83C1D610); entry == 5 && teams)
+    if (const uint32_t g = REX_LOAD_U8(teams + 38520 * team + 38086); g == 18 || g == 19) roster = g;
+  // A human holds its position's on-ice slot, and line changes put the roster's players through
+  // it. With another unit on the ice (a power play, the second line) the first-line player sits
+  // on the bench: the joiner's record then got no slot and the joiner watched from the bench
+  // (run 86: LD given skater 12 while 15 played LD). So the skater in the position's slot now
+  // (team object +424 + 4 slot: G, LD, RD, LW, C, RW; the same on every copy at this record),
+  // unless a human's record holds it (+2, SkaterWatch) or it is not this team's. A team killing a
+  // penalty may have a human there or nobody (no RW slot): then, when the first-line player is off the
+  // ice, a CPU at the joiner's end of the rink, else any on the ice (run x1: a LW sat until the next
+  // whistle behind two CPU defenders). HoldFirstLine (team_play_lines.cpp) gives him back his own
+  // position's player at the next whistle.
+  {
+    static constexpr uint32_t kEntrySlot[6] = {4, 5, 3, 2, 1, 0};
+    const uint32_t team_object = team < 2 ? REX_LOAD_U32(0x83C1D26C + 4 * team) : 0;
+    auto in_slot = [&](uint32_t slot) {
+      const uint32_t skater = team_object ? REX_LOAD_U32(team_object + 424 + 4 * slot) : 0;
+      int object = -1;
+      for (int i = 0; i < 40 && skater; ++i)
+        if (REX_LOAD_U32(0x83C1D318 + 4 * i) == skater) object = i;
+      return object >= 0 && uint32_t(object / 20) == team ? object : -1;
+    };
+    auto is_held = [&](int object) {
+      for (uint32_t k = 0; k < 12; ++k) {
+        const uint32_t x = 0x83C86230 + 0xA0 * k;
+        if (int8_t(REX_LOAD_U8(x)) == int8_t(team) && int8_t(REX_LOAD_U8(x + 2)) == object) return true;  // +2: its skater object
+      }
+      return false;
+    };
+    int object = entry < 6 ? in_slot(kEntrySlot[entry]) : -1;
+    bool held = object >= 0 && is_held(object);
+    if (entry < 5 && (object < 0 || held)) {
+      bool on = false;
+      for (uint32_t s = 1; s <= 5; ++s) on |= in_slot(s) == int(team * 20 + roster);
+      static constexpr uint32_t kForward[5] = {3, 5, 4, 1, 2}, kDefence[5] = {1, 2, 3, 5, 4};
+      for (const uint32_t s : entry <= 2 ? kForward : kDefence) {
+        if (on) break;
+        const int other = in_slot(s);
+        if (other < 0 || is_held(other) || REX_LOAD_U8(nhl::skaters::Penalty(int(team), other % 20) + 2)) continue;
+        object = other, held = false, on = true;
+      }
+    }
+    if (object >= 0 && !held) {
+      roster = uint32_t(object % 20);
+    }
+  }
+  return roster;
+}
+
+// The roster place his own player goes into. A skater's in 5 on 5 is his position's first-line player, whom he gets
+// back at the next whistle at the latest (HoldFirstLine). Nobody moves a goalie or a 3 on 3 joiner to another
+// player: theirs is the one they control, `now`. A goalie whose team had started its second one played the
+// match as that one, his own build on the bench (a player's report, 2026-12-26).
+uint32_t ProPlace(uint32_t entry, uint32_t now) {
+  static constexpr uint32_t kFirstLine[5] = {1, 2, 0, 13, 12};
+  return entry < 5 && !nhl::online::ThreeOnThree() ? kFirstLine[entry] : now;
+}
+
 // The position's lineup entry becomes the slot's, on the record every copy does it on.
 void Give(PPCContext& ctx, uint8_t* base) {
   SkaterWatch(base, "before the hand-over");
@@ -329,55 +393,8 @@ void Give(PPCContext& ctx, uint8_t* base) {
   // LW, C, RW triples from 0, the defence pairs LD, RD from 12 and the goalies from 18 (the on-ice
   // slots at a faceoff, run 48); the lineup entries are C, RW, LW, RD, LD, G.
   // NHL_JOIN_SKATER=<n> (rig test) overrides it.
+  uint32_t roster = SkaterNow(base, g_join.team, g_join.entry);
   {
-    static constexpr uint32_t kEntryRoster[6] = {1, 2, 0, 13, 12, 18};
-    uint32_t roster = g_join.entry < 6 ? kEntryRoster[g_join.entry] : 1;
-    // A human holds its position's on-ice slot, and line changes put the roster's players through
-    // it. With another unit on the ice (a power play, the second line) the first-line player sits
-    // on the bench: the joiner's record then got no slot and the joiner watched from the bench
-    // (run 86: LD given skater 12 while 15 played LD). So the skater in the position's slot now
-    // (team object +424 + 4 slot: G, LD, RD, LW, C, RW; the same on every copy at this record),
-    // unless a human's record holds it (+2, SkaterWatch) or it is not this team's. A team killing a
-    // penalty may have a human there or nobody (no RW slot): then, when the first-line player is off the
-    // ice, a CPU at the joiner's end of the rink, else any on the ice (run x1: a LW sat until the next
-    // whistle behind two CPU defenders). HoldFirstLine (team_play_lines.cpp) gives him back his own
-    // position's player at the next whistle.
-    {
-      static constexpr uint32_t kEntrySlot[6] = {4, 5, 3, 2, 1, 0};
-      const uint32_t team_object = g_join.team < 2 ? REX_LOAD_U32(0x83C1D26C + 4 * g_join.team) : 0;
-      auto in_slot = [&](uint32_t slot) {
-        const uint32_t skater = team_object ? REX_LOAD_U32(team_object + 424 + 4 * slot) : 0;
-        int object = -1;
-        for (int i = 0; i < 40 && skater; ++i)
-          if (REX_LOAD_U32(0x83C1D318 + 4 * i) == skater) object = i;
-        return object >= 0 && uint32_t(object / 20) == g_join.team ? object : -1;
-      };
-      auto is_held = [&](int object) {
-        for (uint32_t k = 0; k < 12; ++k) {
-          const uint32_t x = 0x83C86230 + 0xA0 * k;
-          if (int8_t(REX_LOAD_U8(x)) == int8_t(g_join.team) && int8_t(REX_LOAD_U8(x + 2)) == object) return true;  // +2: its skater object
-        }
-        return false;
-      };
-      int object = g_join.entry < 6 ? in_slot(kEntrySlot[g_join.entry]) : -1;
-      bool held = object >= 0 && is_held(object);
-      if (g_join.entry < 5 && (object < 0 || held)) {
-        bool on = false;
-        for (uint32_t s = 1; s <= 5; ++s) on |= in_slot(s) == int(g_join.team * 20 + roster);
-        static constexpr uint32_t kForward[5] = {3, 5, 4, 1, 2}, kDefence[5] = {1, 2, 3, 5, 4};
-        for (const uint32_t s : g_join.entry <= 2 ? kForward : kDefence) {
-          if (on) break;
-          const int other = in_slot(s);
-          if (other < 0 || is_held(other) || REX_LOAD_U8(nhl::skaters::Penalty(int(g_join.team), other % 20) + 2)) continue;
-          object = other, held = false, on = true;
-        }
-      }
-      if (object >= 0 && !held) {
-        if (uint32_t(object % 20) != roster)
-          REXLOG_INFO("[midjoin] the position's slot holds roster skater {} now (first line: {})", object % 20, roster);
-        roster = uint32_t(object % 20);
-      }
-    }
     if (const char* v = std::getenv("NHL_JOIN_SKATER")) roster = uint32_t(std::atoi(v));
     if (g_repeat_roster >= 0) roster = uint32_t(g_repeat_roster);
     REX_STORE_U32(at + 0x28, roster);
@@ -406,7 +423,7 @@ void Give(PPCContext& ctx, uint8_t* base) {
   c = Frame(ctx, base, 0x400);
   sub_8313D6F0(c, base);
   SkaterWatch(base, "after sub_8313D6F0");
-  nhl::midjoin::SeatPro(ctx, base, join_text, g_join.team, g_join.entry);
+  nhl::midjoin::SeatPro(ctx, base, join_text, g_join.team, ProPlace(g_join.entry, roster));
   // A team killing a penalty: its lines take the new human in now (a repeat's come with the restore).
   if (!g_repeat_quiet && g_repeat_roster < 0) {
     c = Frame(ctx, base, 0x400);
@@ -1110,7 +1127,7 @@ extern "C" REX_FUNC(sub_8360E7D8) {
   // The next joiner's looks: on his own copy while it still catches up, else once play has stopped.
   const bool next = g_join.set && !g_given;
   nhl::midjoin::DressPro(ctx, base, next ? fmt::format("{}:{}:{}", g_join.team, g_join.entry, g_join.name) : "", g_join.team,
-                         g_join.entry, g_join.self || REX_LOAD_U32(0x83C1D220) != 4);
+                         next ? ProPlace(g_join.entry, SkaterNow(base, g_join.team, g_join.entry)) : 0, g_join.self || REX_LOAD_U32(0x83C1D220) != 4);
   if (g_join.set && (g_slot >= 0 || g_row_set) && REX_LOAD_U32(0x83C1D220) == 2) SkipGateLog(ctx, base);
   if (g_given && g_after_give >= 0 && ++g_after_give % 600 == 0) ControllerDump(base);
   // The joiner's copy: a timed EASHL screen left open while it spectated shows as 0x4000 (its timer

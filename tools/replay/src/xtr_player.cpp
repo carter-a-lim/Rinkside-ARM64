@@ -1,3 +1,9 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include "xtr_player.h"
 
 #include <algorithm>
@@ -9,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/graphics/command_processor.h>
@@ -99,6 +106,36 @@ std::vector<uint8_t> Decode(gfx::MemoryEncodingFormat enc, const uint8_t* src, u
   return buf;
 }
 
+// For BenchmarkReplay: keeps unpacked payloads between runs, and times only the stretches in which
+// packets run back to back, without the reading of memory and registers in between.
+struct BenchClock {
+  std::unordered_map<const uint8_t*, std::vector<uint8_t>> payloads;
+  std::chrono::steady_clock::time_point started;
+  bool running = false;
+  double packets_ms = 0;
+  void Run(bool on) {
+    if (on == running) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (running) packets_ms += std::chrono::duration<double, std::milli>(now - started).count();
+    running = on;
+    started = now;
+  }
+};
+BenchClock* g_bench = nullptr;
+
+std::vector<uint8_t> DecodeOnce(gfx::MemoryEncodingFormat enc, const uint8_t* src, uint32_t enc_len,
+                                uint32_t dec_hint, const std::vector<uint8_t>*& out) {
+  std::vector<uint8_t> own;
+  if (!g_bench) {
+    own = Decode(enc, src, enc_len, dec_hint);
+    return own;
+  }
+  auto [it, added] = g_bench->payloads.try_emplace(src);
+  if (added) it->second = Decode(enc, src, enc_len, dec_hint);
+  out = &it->second;
+  return own;
+}
+
 // Walks the trace command stream and drives the command processor. MUST run on
 // the command processor's worker thread (via CallInThread): RestoreEdramSnapshot
 // and ExecutePacket/IssueDraw touch the D3D12 command list + submission state
@@ -175,6 +212,10 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
 
   while (c.CanRead(4)) {
     const auto type = static_cast<gfx::TraceCommandType>(c.U32());
+    if (g_bench) {
+      g_bench->Run(type != gfx::TraceCommandType::kMemoryRead && type != gfx::TraceCommandType::kMemoryWrite &&
+                   type != gfx::TraceCommandType::kEdramSnapshot && type != gfx::TraceCommandType::kRegisters);
+    }
     switch (type) {
       case gfx::TraceCommandType::kPrimaryBufferStart:
       case gfx::TraceCommandType::kIndirectBufferStart: {
@@ -270,7 +311,9 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         const uint32_t dec_len = c.U32();
         const uint8_t* payload = c.Bytes(enc_len);
         if (!payload) break;  // truncated: reported after the switch
-        std::vector<uint8_t> buf = Decode(enc, payload, enc_len, dec_len);
+        const std::vector<uint8_t>* kept = nullptr;
+        const std::vector<uint8_t> own = DecodeOnce(enc, payload, enc_len, dec_len, kept);
+        const std::vector<uint8_t>& buf = kept ? *kept : own;
         if (buf.size() != dec_len) {
           fprintf(stderr,
                   "[replay] DECODE MISMATCH base=%08X enc=%u enc_len=%u dec_len=%u got=%zu\n",
@@ -295,7 +338,9 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         const uint32_t enc_len = c.U32();
         const uint8_t* payload = c.Bytes(enc_len);
         if (!payload) break;
-        std::vector<uint8_t> buf = Decode(enc, payload, enc_len, /*dec_hint=*/0);
+        const std::vector<uint8_t>* kept = nullptr;
+        const std::vector<uint8_t> own = DecodeOnce(enc, payload, enc_len, /*dec_hint=*/0, kept);
+        const std::vector<uint8_t>& buf = kept ? *kept : own;
         // RestoreEdramSnapshot reads a fixed kEdramSizeBytes from the pointer.
         if (buf.size() >= gfx::xenos::kEdramSizeBytes) {
           trace_once(did_edram, "RestoreEdramSnapshot");
@@ -315,8 +360,10 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         if (!payload) break;
         const uint64_t reg_bytes = uint64_t(reg_count) * 4;
         // RestoreRegisters reads up to the register file size, so a short block is rejected.
-        std::vector<uint8_t> buf =
-            Decode(enc, payload, enc_len, reg_bytes > 0x20000000u ? 0u : uint32_t(reg_bytes));
+        const std::vector<uint8_t>* kept = nullptr;
+        const std::vector<uint8_t> own = DecodeOnce(
+            enc, payload, enc_len, reg_bytes > 0x20000000u ? 0u : uint32_t(reg_bytes), kept);
+        const std::vector<uint8_t>& buf = kept ? *kept : own;
         if (reg_bytes <= buf.size()) {
           trace_once(did_regs, "RestoreRegisters");
           cp.RestoreRegisters(first, reinterpret_cast<const uint32_t*>(buf.data()), reg_count,
@@ -393,6 +440,25 @@ ReplayStats ReplayTrace(gfx::GraphicsSystem& graphics_system, const std::string&
   return stats;
 }
 
+namespace {
+struct CpuTimes {
+  double thread = 0, process = 0;  // Milliseconds since the start.
+};
+CpuTimes ReadCpuTimes() {
+  CpuTimes times;
+#ifdef _WIN32
+  FILETIME created, ended, kernel, user;
+  auto sum = [&] {
+    return double((uint64_t(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) +
+                  (uint64_t(user.dwHighDateTime) << 32 | user.dwLowDateTime)) / 1e4;
+  };
+  if (GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) times.thread = sum();
+  if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) times.process = sum();
+#endif
+  return times;
+}
+}  // namespace
+
 ReplayStats BenchmarkReplay(gfx::GraphicsSystem& graphics_system,
                             const std::string& trace_path, int iterations,
                             int warmup) {
@@ -430,14 +496,29 @@ ReplayStats BenchmarkReplay(gfx::GraphicsSystem& graphics_system,
   std::promise<void> done;
   std::future<void> fut = done.get_future();
   cp->CallInThread([&]() {
+    std::chrono::steady_clock::time_point warm_start;
+    CpuTimes cpu_start;
+    BenchClock clock;
+    g_bench = &clock;
     for (int i = 0; i < iterations; ++i) {
       ReplayStats it;
       const auto t0 = std::chrono::steady_clock::now();
+      if (i == std::min(warmup, iterations - 1)) warm_start = t0, cpu_start = ReadCpuTimes(), clock.packets_ms = 0;
       DriveStream(data, *memory, *cp, it);
+      clock.Run(false);
       const auto t1 = std::chrono::steady_clock::now();
       times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
       stats = it;  // keep the last iteration's counts
     }
+    // Processor time, which leaves out waiting for the GPU. Compare with a run under
+    // NHL_REPLAY_LOAD_ONLY=1 to take out the cost of reading the recording.
+    const CpuTimes cpu = ReadCpuTimes();
+    g_bench = nullptr;
+    const double runs = iterations - std::min(warmup, iterations - 1);
+    std::fprintf(stderr, "[nhl-bench] per run ms: packets=%.3f thread cpu=%.3f process cpu=%.3f wall=%.3f (%u swaps per run)\n",
+                 clock.packets_ms / runs, (cpu.thread - cpu_start.thread) / runs, (cpu.process - cpu_start.process) / runs,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - warm_start).count() / runs,
+                 uint32_t(stats.frames));
     done.set_value();
   });
   fut.wait();

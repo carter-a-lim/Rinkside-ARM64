@@ -1,0 +1,70 @@
+diff --git a/include/rex/ui/vulkan/presenter.h b/include/rex/ui/vulkan/presenter.h
+index 5fcdda81..d55effc6 100644
+--- a/include/rex/ui/vulkan/presenter.h
++++ b/include/rex/ui/vulkan/presenter.h
+@@ -65,6 +65,10 @@ class VulkanUIDrawContext final : public UIDrawContext {
+ // is refused or not possible (for instance a display on another GPU), it stays
+ // borderless until RetryFullscreenExclusive. Without the extension it does
+ // nothing.
++// Only after AllowFullscreenExclusive, called before the window is created: a
++// driver may show the frames in a slower way for an app that may go exclusive,
++// and refuse exclusive mode to a window it showed the faster way.
++void AllowFullscreenExclusive();
+ void SetFullscreenExclusive(bool want);
+ // Lets the next exclusive request try again after a refusal (the player picked
+ // fullscreen again).
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index aaedc57a..33fd94ba 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -66,6 +66,8 @@ namespace vulkan {
+ 
+ namespace {
+ std::atomic<bool> g_fullscreen_exclusive_wanted{false};
++// Set before the first swapchain, if at all (AllowFullscreenExclusive).
++std::atomic<bool> g_fullscreen_exclusive_allowed{false};
+ std::atomic<bool> g_fullscreen_exclusive_active{false};
+ // Exclusive mode was refused or is not possible (seen on an RTX 2050 laptop:
+ // vkAcquireFullScreenExclusiveModeEXT returns VK_ERROR_INITIALIZATION_FAILED).
+@@ -76,7 +78,8 @@ std::atomic<bool> g_fullscreen_exclusive_active{false};
+ std::atomic<bool> g_fullscreen_exclusive_refused{false};
+ 
+ bool FullscreenExclusiveToTry() {
+-  return g_fullscreen_exclusive_wanted.load(std::memory_order_relaxed) &&
++  return g_fullscreen_exclusive_allowed.load(std::memory_order_relaxed) &&
++         g_fullscreen_exclusive_wanted.load(std::memory_order_relaxed) &&
+          !g_fullscreen_exclusive_refused.load(std::memory_order_relaxed);
+ }
+ 
+@@ -101,6 +104,10 @@ bool FullscreenExclusiveToTryFor([[maybe_unused]] void* hwnd) {
+ }
+ }  // namespace
+ 
++void AllowFullscreenExclusive() {
++  g_fullscreen_exclusive_allowed.store(true, std::memory_order_relaxed);
++}
++
+ void SetFullscreenExclusive(bool want) {
+   g_fullscreen_exclusive_wanted.store(want, std::memory_order_relaxed);
+ }
+@@ -1510,6 +1517,11 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+   // Exclusive fullscreen only when the app asks for it (application
+   // controlled, acquired below); otherwise never, so a borderless window stays
+   // a window (alt-tab, overlays) instead of the driver's own heuristic.
++  // Unless the app allowed it, nothing is said about it at all: given this
++  // structure, even DISALLOWED, NVIDIA's driver (610.88) shows the frames
++  // through a Direct3D 12 device of its own, and every submission waits for it
++  // (147 instead of 206 fps on an RTX 4090). A window that was shown without
++  // it is refused exclusive mode for good (VK_ERROR_INITIALIZATION_FAILED).
+   VkSurfaceFullScreenExclusiveInfoEXT exclusive_info = {};
+   VkSurfaceFullScreenExclusiveWin32InfoEXT exclusive_win32_info = {};
+   const bool exclusive_supported = vulkan_device->extensions().ext_EXT_full_screen_exclusive;
+@@ -1553,7 +1565,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+       }
+     }
+   }
+-  if (exclusive_supported) {
++  if (exclusive_supported && g_fullscreen_exclusive_allowed.load(std::memory_order_relaxed)) {
+     exclusive_info.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+     exclusive_info.fullScreenExclusive = exclusive && monitor
+                                              ? VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT

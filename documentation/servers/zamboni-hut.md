@@ -26,6 +26,7 @@ Blaze host: `documentation/servers/blaze.md`.
 | Auction (trades, offers, watch list, expiry) | `HutTradeManager.cs` |
 | Tournament save data | `HutTournamentManager.cs` |
 | Tournament brackets (trnmnt 906/908/913/914), names, round multipliers | `HutTournamentRuns.cs` (Rust `components/card_house_trnmnt.rs`) |
+| Equip Best Team; the Logos, Jerseys and Arena tabs | Rust `hut/best.rs`; `online/client/hut/hut_lineup_assets.inc`, `hut_collection_assets.inc` |
 | Daily reward (login `DLRW` and `COND`, 817) | `HutDailyReward.cs` (Rust `hut/daily.rs`) |
 | Coins earned in other modes (410) | `HutOutsideCoins.cs` (Rust `hut/outside.rs`) |
 | Auction price bounds, coin-transfer limits, Auction Assistant prices | `HutTradeManager.cs` `PriceCeiling`, `InsertOffer`, `AuctionHistory` (Rust `hut/trade.rs`) |
@@ -273,18 +274,23 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   `COIN`: nothing paid. Most of these games are offline, so the server cannot check the amount. There is no daily
   limit (the owner's choice, 2026-12-22): a claim pays the whole balance, at most the 2,500 a game can hold
   (`MaxBalance`, against forged amounts). A lost answer leaves the balance in the game, which can then be sent again.
+  The main menu's X (Redeem Coins, shown with coins to redeem) opens a screen whose Redeem Coins button only entered
+  HUT; since 2026-12-26 HUT's menu then redeems by itself (`tools/content/ui_patch.py` `PUCK_REDEMPTION`,
+  `redeem_on_menu`; roster pack). The game saves the balance on leaving the match for the menu and after a claim.
+  The game's own rates are low: a whole game pays 10 for completing it and a few per stat (13 to 15 measured, about 100
+  at most) against about 1,000 for a HUT game. The rates are `EOGB_*` client config keys (`sub_829FE888`), which the
+  servers do not send. Test: `tools/e2e/hut_redeem_coins.ps1`.
 - **Auction coin transfers**: a player could move coins to a second account by listing a junk card at a huge buy-out
   and buying it from the other account. `HutTradeManager.PriceCeiling` is the most a card may cost, by rating (under
   70: 1,500; 70-74: 3,000; 75-79: 7,500; 80-84: 25,000; 85-89: 60,000; 90+: 150,000; non-players 5,000; rares half
   again), above what packs make such a card worth. A dearer listing goes up at the ceiling; a bid or offer over it is
-  refused. There is no lowest price (0 is a listing without a start). A club cannot bid on its own listing and buys at
-  most 3 cards from one seller in 24 hours (`PairBuysPerDay`, counted in `hut_sales`).
+  refused. There is no lowest price (0 is a listing without a start). A club cannot bid on its own listing. Until
+  2026-12-26 it could also buy only 3 cards from one seller in 24 hours; too few clubs sell for that.
 - **Auction refusals** (`InsertOffer`, 704; #540): the auction screens show the text of the server's error code (guest
   `sub_82F95520` maps code to key), so the code is the message. Until 2026-12-23 every refusal but missing coins was
   `TRADE_MISMATCH`, "An error has occurred. Please try again.". `NOT_ENOUGH_CREDITS` and `TRADE_CLOSED` (bought, ended,
   or its time ran out) have the game's own texts; the others get theirs from `tools/content/roster_default.py`
-  `HUT_TRADE_ERRORS`, in the roster pack (with an older pack they stay generic): `PERMISSION_DENIED` 3 buys from the
-  seller in 24 hours, `CARD_MISMATCH` over the price ceiling, `TRADE_YOUR_CARD`, `TRADE_CARD_ALREADY_OFFERED` (25) an
+  `HUT_TRADE_ERRORS`, in the roster pack (with an older pack they stay generic): `CARD_MISMATCH` over the price ceiling, `TRADE_YOUR_CARD`, `TRADE_CARD_ALREADY_OFFERED` (25) an
   offered card that is not free, `TRADE_MISMATCH` not over the standing bid. Deploy the servers before that pack: an
   older server answers `TRADE_MISMATCH` for all of them.
   A listing's own prices are always payable: a new card set re-rates owned cards, and a buy-out over the new, lower
@@ -374,10 +380,22 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   manager card. `GetSquadList` is the light list (`SquadSmall`: id, name, chemistry, formation, rating; active
   first). `SaveSquadInfo` inserts with `SQID` 0 (first squad becomes active), updates the caller's own squad
   otherwise, and `mCopyCurrent` copies the active squad under a new name.
-- **Collection search** (`HutManager.GetCardList(userId, StickerBookSearchRequest)`): inner joins `fcc_leagues`
-  on team id, so a card whose team is not in `fcc_leagues` is never returned (inferred from the SQL); ordered by
+- **Collection search** (`HutManager.GetCardList(userId, StickerBookSearchRequest)`): inner joins (Rust: left joins) `fcc_leagues`
+  on team id, so in C# a card whose team is not in `fcc_leagues` is never returned; ordered by
   rating descending. The client sends its own league and team (Bakersfield `LEAG` 1 `TEAM` 33), so `fcc_leagues` must
   hold the game's leagues: the NHL 12 table it had filed 73 teams elsewhere, and their search came back empty.
+- **Gear tabs** (Rust only): My Collection has a Logos and a Jerseys tab after its own ones, My Team has Home Jersey,
+  Away Jersey, Logos and Arena after Head Coach (one page each: the lines' small slots only draw player cards). The scripts are added at launch: `online/client/hut/hut_collection_assets.inc` opens a tab
+  as the game's Arenas tab with card search 101 or 102, and writes its
+  cover (`myclubsfacecards_101.big`, `_102.big`: the Trophies cover with our emblem; without the file My Collection hangs); `online/client/hut/hut_lineup_assets.inc` asks for the active cards
+  (search 0, state 255), shows them, and equips with `activateCard` (803). Searches 101, 102 and 103 include cards of teams that
+  are in no league (`LEFT JOIN fcc_leagues`).
+- **Equip Best Team** (Rust `hut/best.rs`; My Team, LB, where Line Assistant was): the game's Line Assistant only orders the 30
+  players already in the squad. Now the game first sends card search 900. The server fills the active squad from the whole
+  collection: 12 forwards, 6 defensemen, 2 goalies and 10 reserves by rating, one card of a player, those without contracts
+  or injured last, none that is up for trade, and the head coach whose boosts add up to the most. The game then loads the
+  squad and its own Line Assistant orders the lines. Jerseys, logo and arena stay. Only cards the club owns, in its collection or squad, are considered. The
+  salary cap of some tournaments is not. Check: `rinkside-blaze-harness hutcards`; in the game `tools/e2e/hut_gear_tabs.ps1`.
 - **Game end** (`PlayGameAsync`): trophies only for tournaments present in `tournaments.yml`; a second cup
   increments `mUsesRemaining` of the existing trophy card.
 - **Account reset** (`HutManager.HardDelete(userId)`): one transaction, refuses if the user has active trades
@@ -458,7 +476,13 @@ NHL Legacy's record copies STAT without a bound, so more would overwrite the jer
   Measured over games of three 100 s periods: an AFK team tried 0 passes and took 0 shots (its hits were 3, the AI
   checks by itself; the CPU's team tried 24 and took 4), but AFK with the position locked to goalie the AI tried 14
   and took 3, which is why the controller counts too. A game without goals still pays. Online games, tournaments among
-  them, are not checked. Test: `tools/e2e/hut_afk_coins.ps1`.
+  them, have their own rule (below). Test: `tools/e2e/hut_afk_coins.ps1`.
+
+  **Away in an online match** (2026-12-26): a player who does nothing on the controller for 120 s of play is taken out
+  with a loss and no coins, as in every online mode ([blaze.md](blaze.md), `components/afk_kick.rs`). In HUT the server
+  first ends their game as `playGame` ENDING, lost, `CRED` 0 would: club record, season or tournament. That takes the
+  game's start, so what their game sends later counts for nothing. Then the relay drops them, and the opponent's game
+  ends as after any player leaving. Test: `tools/e2e/hut_afk_disconnect.ps1`.
 
   **Daily limit on offline coins** (2026-12-25, `OfflineCoinsPerDay` in `hut-config.yml`, 15,000; 0: none): offline games
   pay a club at most this a UTC day, whatever the client says, so a macro the client misses, or an older client, stops

@@ -108,12 +108,13 @@ final class RinkSideService {
         switch method {
         case "GET":
             allowed = ["/api/me", "/api/chat", "/api/online", "/api/friends", "/api/lobbies",
-                       "/api/release", "/api/card-backgrounds", "/api/spectate/pending",
+                       "/api/release", "/api/card-backgrounds", "/api/name-colors", "/api/spectate/pending",
                        "/api/discord/app"].contains(path) ||
                       path.range(of: #"^/api/players/[A-Za-z0-9_]{1,15}$"#, options: .regularExpression) != nil
         case "POST":
             allowed = ["/api/chat", "/api/live", "/api/join", "/api/netstats", "/api/desync",
                        "/api/activity", "/api/card-backgrounds", "/api/card-backgrounds/secret",
+                       "/api/name-colors",
                        "/api/spectate/ack", "/api/friends"].contains(path)
         case "DELETE":
             allowed = path.range(of: #"^/api/friends/[A-Za-z0-9_]{1,15}$"#, options: .regularExpression) != nil

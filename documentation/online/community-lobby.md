@@ -45,6 +45,11 @@ refreshes. Move with the stick or D-pad, press A to confirm joining, X to create
 RB is a room invite. To invite friends directly to a session, first create or join it and
 click the left stick at Side Select when using the game tunnel. Custom rooms use the same session cards. The classic menu retains member-based browsing.
 
+In **Create Game Session**, set **Private** on and **Use EASHL Player** off. Use left and
+right on **Custom Roster** to choose a roster save or leave it Off. Invite friends from Side
+Select. Guests who need a download automatically get the roster save list. They can save
+a copy or back out to join without saving. Starting waits for all accepted guests to load. See [Private roster saves](client-online.md#private-roster-saves).
+
 Click a room or session to select it directly. In Create Lobby, type a name and optionally a
 password (3 to 12 characters, no spaces in passwords). Tab or LB switches fields. Enter or Start
 advances from the name and submits from the password. D-pad moves around the keyboard, A types,

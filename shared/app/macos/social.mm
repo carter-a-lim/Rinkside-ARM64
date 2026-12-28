@@ -1,6 +1,7 @@
 // An ordinary transparent subview of SDL's Metal window. AppKit and SDL text
 // input stay on the main thread. Network traffic stays off it.
 #import <AppKit/AppKit.h>
+#include "online/client/match/private_roster.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -192,7 +193,7 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   Room room;
   std::vector<InviteFriend> friends;
   bool loaded, session, league, padKeys, hideChat, waitRelease;
-  std::string sender, invitation, draft;
+  std::string sender, invitation, draft, rosterStatus;
   int selected, first, letter, scroll, frameRate;
   bool socialEnabled, showGoals, joining;
   Uint64 nextCards, goalUntil, lastGoal;
@@ -461,6 +462,8 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
   const bool playing = socialEnabled && chat::InMatch();
   // Read the shared Windows/Mac presentation state without guest work on the AppKit thread.
   if (now >= nextCards) {
+    auto status = custom::Status();
+    if (rosterStatus != status) { rosterStatus = status; self.needsDisplay = YES; }
     const bool visible = goal || level || joining || !pictures.empty();
     if (socialEnabled && !playing) pictures = lobby_pictures::Current();
     else pictures.clear();
@@ -601,6 +604,10 @@ bool Down(uint32_t bits, int b) { return (bits & (1u << b)) != 0; }
     hits.push_back({box,action,-1});
   };
   if (!pictures.empty()) DrawLobbyPictures(pictures, w, h);
+  if (!rosterStatus.empty()) {
+    Fill(NSMakeRect((w-600)/2,4,600,32),dark,0.96,5);
+    Label(Text(rosterStatus),NSMakeRect((w-600)/2,4,600,32),15,white,NSFontWeightBold,NSTextAlignmentCenter);
+  }
   if (panel == Panel::None && joining) {
     if (join.cover) Fill(NSMakeRect(0,0,w,h),dark,1,0);
     const auto& c = join.chooser;

@@ -2,6 +2,7 @@
 #include <atomic>
 #include <fmt/format.h>
 #include <mutex>
+#include <string_view>
 #include <unordered_set>
 #include <cstdlib>
 #include "online/client/gm-connected/gmc32.h"
@@ -50,6 +51,27 @@ std::string LeagueHeaders() {
   return h;
 }
 
+// ProtoHttp leaves Host empty and ends Accept-Encoding with a bare LF. A strict
+// HTTP/1.1 gateway can reject this before the league service sees the request.
+// Use the destination IP so the request stays on the port-80 league route.
+// Consume only complete header lines. The rest can contain deflated binary data.
+static void AppendLeagueFields(std::string& headers, std::string_view& rest) {
+  while (!rest.empty()) {
+    const size_t end = rest.find('\n');
+    if (end == std::string_view::npos) break;
+    auto line = rest.substr(0, end);
+    rest.remove_prefix(end + 1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    headers.append(line);
+    if (line.starts_with("Host:") && line.find_first_not_of(" \t", 5) == std::string_view::npos) {
+      if (line.size() == 5) headers += ' ';
+      headers += IpStr(Cfg().server);
+    }
+    headers += "\r\n";
+    if (line.empty()) break;
+  }
+}
+
 // send(caller, s, buf, len, flags)
 NHL_SERVICE_HOOK(__imp__NetDll_send) {
   NHL_SDK(NetDll_send);
@@ -66,14 +88,17 @@ NHL_SERVICE_HOOK(__imp__NetDll_send) {
     const std::string_view request(data, len);
     const size_t eol = request.find("\r\n");
     if (eol != std::string_view::npos && IsRequestStart(request)) {
-      const std::string headers = LeagueHeaders();
+      std::string headers = LeagueHeaders();
       const uint32_t at = uint32_t(eol + 2);
-      copy = GuestAlloc(len + uint32_t(headers.size()));
+      auto rest = request.substr(at);
+      AppendLeagueFields(headers, rest);
+      const uint32_t size = uint32_t(at + headers.size() + rest.size());
+      copy = GuestAlloc(size);
       if (copy) {
         std::memcpy(base + copy, data, at);
         std::memcpy(base + copy + at, headers.data(), headers.size());
-        std::memcpy(base + copy + at + headers.size(), data + at, len - at);
-        extra = uint32_t(headers.size());
+        std::memcpy(base + copy + at + headers.size(), rest.data(), rest.size());
+        extra = size - len;
         ctx.r5.u64 = copy;
         ctx.r6.u64 = len + extra;
       }

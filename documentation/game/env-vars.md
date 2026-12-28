@@ -56,6 +56,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_NAME_TAG_PROBE` | Any: log where name / gamertag label textures are bound | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_NAME_TAG_SHOTS` | Any, with `NHL_DEV_PAD`: appends `shot nametag_N_<tag>` commands to the pad file to screenshot the first frames that draw labels | `online/client/profile/name_tag_hooks.cpp` |
 | `NHL_RATING_CARD_TEST` | Any: show the latest counted ranked game's rating card immediately (preview) | `online/client/ui/nhl_rating_card.cpp` |
+| `NHL_AFK_SECONDS` | Seconds (120, Online Shootout 40; 20 at least): how long a player may do nothing in online play before a loss, for the rigs | `online/client/match/afk_kick.cpp` |
 | `NHL_RATING_CARD_TEST_LINE` | `rating,change[,placement played,placement required[,forfeit 0\|1]]`, several separated by `;`: rank cards for made-up results in turn, without a server, one every `NHL_RATING_CARD_TEST` seconds (at least 10). The ranks follow from the ratings; played < required is still placing, played = required reveals the rank. Every state: `1186,18;1142,-21;1000,0;1688,14;1040,-24,0,0,1;1016,16,1,5;1320,22,5,5;1118,24;1504,19;1289,-22` | `online/client/ui/nhl_rating_card.cpp` |
 | `NHL_SCORER_BANNER` | `0`: no EASHL scorer banner | `online/client/match/scorer_banner.cpp` |
 | `NHL_SCORER_BANNER_TEST` | `<gamertag>`: a scorer banner for that player every 20 s (preview) | `online/client/match/scorer_banner.cpp` |
@@ -93,7 +94,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_FRAME_LIMITER` | `0` caps by the vblank again (a frame that misses its vblank waits a whole extra one; Console = the game's own 60 Hz pacing) instead of the frame limiter (default on) | `shared/performance/frame_pacing.cpp` |
 | `NHL_MENU_UNCAPPED` | `1`: uncapped menus run at full uncapped rate (old behaviour) instead of waiting 7 of the 1000 Hz vblanks per frame (~143 fps) | `shared/performance/frame_pacing.cpp` |
 | `NHL_GPU_POLL_SLEEP` | `0` keeps the pause-only spin in the D3D GPU wait poll (`sub_827E2BC8`); default spins 50 us then sleeps 100 us between polls | `shared/performance/frame_pacing.cpp` |
-| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default 2, minimum 1; the live `ahead=N` token in `NHL_VK_DIAG_FILE` overrides it) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
+| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default 1, on ARM64 2; minimum 1; the live `ahead=N` token in `NHL_VK_DIAG_FILE` overrides it) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
 | `NHL_SINGLE_PASS` | Single-pass scene rendering: the game draws the 720p scene twice as 640-wide 2xMSAA halves; default on skips pass B and widens pass A to the full 1280x720 1x surface. `0`/`false`/`no`/`off` disables; the live `sp=0/1` token in `NHL_VK_DIAG_FILE` overrides it | `shared/renderer/core/nhl_vk_backend.cpp`, `nhl_vk_backend.h` |
 | `NHL_VK_PASS_TRACE` | `1`: log `[nhl-sp-trace]` (first distinct half-surface register configs) and the 1 Hz `[nhl-sp]` counters | `shared/renderer/core/nhl_vk_backend.cpp` |
 | `NHL_PERF_TRACE` | `1`: once a second `[nhl-wait]` (game `WaitForPresenter`), `[vk-paint]` (SDK presenter paint) and `[vk-cp]` (SDK command-processor fence waits). Off by default | `shared/renderer/core/nhl_vk_backend.cpp`, `tools/sdk/rexglue-arm64.patch` |
@@ -128,9 +129,9 @@ Upstream defaults it to `true`, so `XThread::SetActiveCpu` skips
 one host CPU - on the ARM64 port that was a periodic match stall (all 11,994
 in-gap ETW samples on one CPU, 1.00 core of 12). `tools/sdk/rexglue-arm64.patch`
 flips the default to `false`, so guest threads are pinned one per host CPU
-(CPUs 0-5) with nothing to set. The launcher does not set the variable; a
-player who wants the upstream behaviour can still pass
-`REX_IGNORE_THREAD_AFFINITIES=true`.
+(CPUs 0-5) there with nothing to set. On x64 `rexglue-x64-free-threads.patch` keeps it `true`: pinned, a
+Ryzen 7950X3D ran at 234 instead of 448 fps and 7 of 12 matches froze for 50 to
+590 ms, against 0 of 9 (2026-12-27).
 
 ## Vulkan backend
 
@@ -142,6 +143,8 @@ player who wants the upstream behaviour can still pass
 | `NHL_OFFICIALS_TRACE` | Log crew positions, faceoff assignments, native zone and offside flags, pending penalty, reporting referee, shot attempt mode, arm weights and replay keys every 10 rendered frames when present. Also log source and rendered ankle heights once per live key during the first six seconds after a draw. | `shared/renderer/core/officials_vk.inl` |
 | `NHL_FOUR_OFFICIALS` | Local Vulkan or Mac Metal presentation, including online games. At launch `0` selects one referee and `1` selects four officials, overriding the officials bit of `NHL_PERF_HIDE` or the saved setting (`four_officials`, off by default). | `shared/performance/perf_mode.cpp` |
 | `NHL_VK_BACKEND` | Selects the Vulkan graphics system (`NhlVkGraphicsSystem`); default on; also gates the enhancements overlay | `app.h` |
+| `NHL_DIRECT_RENDERER` | `1` draws with the [direct renderer](../renderer-direct.md) instead of the shipping one (off by default; falls back if the card lacks a feature) | `nhl_direct_backend.cpp` |
+| `NHL_DIRECT_SHADERS` | Folder for the direct renderer's saved shaders and pipelines (default `direct_shaders`) | `nhl_direct_backend.cpp` |
 | `NHL_VK_BACKEND_OFF` | `1` forces the legacy D3D12 path (GPUs without fragment shader interlock) | `app.h` |
 | `NHL_VK_RT_PATH` | `fbo` (default, host render targets) or `fsi` (EDRAM emulation via fragment shader interlock); `fsi` skips `execute_unclipped_draw_vs_on_cpu` | `app.h` |
 | `NHL_CLEAR_PAGE_STATE` | `1` turns the frame-end page-state refresh back on (`clear_memory_page_state`; default off) | `app.h` |
@@ -158,7 +161,7 @@ player who wants the upstream behaviour can still pass
 | `NHL_HEADLESS` | `1`: the window is cloaked by DWM (still composed and painted, so the overlay and presents run as usual; off-screen windows are never painted), has no taskbar button and is never activated (`WH_CBT` and `WH_CALLWNDPROCRET` hooks installed before the SDK creates it). For pad-driven rigs: scripts that bring the game to the front for keyboard input do not work with it | `headless.cpp` |
 | `NHL_VK_FULLSCREEN` | `0` windowed, `1` borderless, `2` fullscreen | `app.h` |
 | `NHL_VK_MONITOR` | Monitor index | `app.h` |
-| `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2); `1.5` = 1080p render (1.5x) | `app.h` |
+| `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2, or 3 = 4K with `NHL_DIRECT_RENDERER`); `1.5` = 1080p render (1.5x) | `app.h` |
 | `NHL_VK_SS_ALLOW_UNSAFE` | Any: lift the 2x supersampling cap to 4 (developers only; >4 GB buffer fault) | `app.h` |
 | `NHL_VK_SHADOW_FILTER` | `1`/`t`/`T` on: bilinear shadow filtering (overrides saved setting) | `app.h` |
 | `NHL_VK_SHADOW_BLUR` | Extra depth blur passes 0-4 (overrides saved setting) | `app.h` |
@@ -510,7 +513,6 @@ These `NHL_*` tokens appear in code but are macros, compile definitions or prefi
 | `NHL_SDK`, `NHL_TRACE_IMPORT`, `NHL_SOCKET_IMPORT` | Macros in `online/client/network/live_imports.h` and `online/client/network/live_imports.cpp` that wrap SDK imports with tracing |
 | `NHL_HAVE_VULKAN_BACKEND` | Compile definition from CMake option `NHLLEGACY_VULKAN_BACKEND` |
 | `NHL_CPU_PAUSE` | `_mm_pause()` wrapper macro in `shared/performance/frame_pacing.cpp` |
-| `NHL_DET_LOG2` | Compile definition from CMake option `NHLLEGACY_DET_LOG2` (deterministic `log2f`, `online/client/netplay/det_log2.cpp`); not an env var |
 | `NHL_PGO_INSTRUMENT` | Compile definition for PGO-instrumented builds |
 | `NHL_CHAT_FILTER_TEST` | Compile definition: `tools/tests/test_chat_filter.cpp` builds `online/client/social/chat_filter.cpp` without the SDK |
 | `NHL_DUMP_` | Prefix in a comment in `shared/app/nhllegacy_app.h` |

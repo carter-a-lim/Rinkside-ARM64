@@ -142,9 +142,7 @@ bool TickClock() {
     const char* e = std::getenv("NHL_DET_TICKCLOCK");
     const bool v = e && *e && *e != '0';
     if (v) REXLOG_INFO("[det] NHL_DET_TICKCLOCK on: ns stopwatch follows the sim tick");
-#ifdef NHL_DET_LOG2
-    REXLOG_INFO("[det] NHLLEGACY_DET_LOG2 on: vlogefp uses the deterministic log2f");
-#endif
+    REXLOG_INFO("[det] vlogefp uses the deterministic log2f");
     return v;
   }();
   return on;

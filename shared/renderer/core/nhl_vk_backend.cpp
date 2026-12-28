@@ -1,14 +1,18 @@
 #include "shared/renderer/core/nhl_vk_backend.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
+#include "shared/renderer/core/frame_log.h"
+#include "shared/renderer/core/nhl_direct_backend.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "shared/input/menu_kbm.h"
 #include "shared/frontend/branding.h"
 #include "shared/performance/frame_pacing.h"
+#include <rex/graphics/pipeline/shader/interpreter.h>
 #include <rex/graphics/pipeline/shader/shader.h>
 #include "shared/diagnostics/cp_prof.h"
 #include "shared/diagnostics/cpu_sampler.h"
 #include "shared/diagnostics/visual_integrity_diag.h"
 #include "shared/performance/perf_mode.h"
+#include "shared/renderer/direct/reference.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -45,19 +50,6 @@
 extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int v_key);
 
 namespace {
-// CPU time this thread has used, in ms (kernel + user). IssueSwap runs on the
-// command processor thread, so per-frame deltas are its CPU cost per frame:
-// the number that matters on slower CPUs once frame pacing caps the fps.
-double ThreadCpuMs() {
-  FILETIME creation, exit, kernel, user;
-  if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) return 0.0;
-  auto ticks = [](const FILETIME& t) {
-    return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
-  };
-  return double(ticks(kernel) + ticks(user)) / 10000.0;
-}
-
-
 // Slow-frame attribution (NHL_SLOW_FRAME_MS, e.g. 100): on a frame this long,
 // dump the guest GPU wait poll delta and the state of every thread of ours, so
 // a thread blocked inside the driver can be told from one the OS descheduled
@@ -122,7 +114,7 @@ void ReportSlowFrame(double frame_ms, uint64_t draws, uint64_t frames_total, boo
   REXLOG_INFO(
       "[nhl-slowframe] n={} frame_ms={:.1f} draws={} frames_total={} swap={} thread_cpu_ms={:.2f} "
       "guestpoll_calls={} guestpoll_ms={:.2f} guestpoll_max_ms={:.2f} prev_guestpoll_ms={:.2f}",
-      g_slow_reports, frame_ms, draws, frames_total, swapped ? 1 : 0, ThreadCpuMs(),
+      g_slow_reports, frame_ms, draws, frames_total, swapped ? 1 : 0, nhl::graphics::ThreadCpuMs(),
       (unsigned long long)guest.calls, guest.total_ms, guest.max_ms, previous_guest_ms);
 
   // One process snapshot: per-thread state, wait reason and CPU time deltas.
@@ -240,6 +232,7 @@ NhlVkPerfSnapshot g_perf;
 std::atomic<uint64_t> g_swap_count{0};
 }  // namespace
 
+uint64_t CountSwap() { return g_swap_count.fetch_add(1, std::memory_order_relaxed) + 1; }
 uint64_t VkSwapCount() { return g_swap_count.load(std::memory_order_relaxed); }
 
 // --- Present back-pressure (shared/renderer/core/nhl_present_pacing.h) -------------
@@ -262,12 +255,18 @@ uint32_t PresentAhead() {
   if (o >= 1) return uint32_t(o);
   static const uint32_t ahead = [] {
     // There is no "off": without back-pressure the game renders thousands of
-    // frames a second in menus and the screen gets ~8 of them. Default 2
+    // frames a second in menus and the screen gets ~8 of them. ARM64: 2
     // (ARMN-218 within-match A/B: ahead=2 beat ahead=1 on median, p10 and
-    // slow seconds); NHL_PRESENT_AHEAD overrides.
+    // slow seconds). x64: 1, as with 2 only every other frame was shown
+    // (287 fps drawn, 144 shown on an RTX 4090). NHL_PRESENT_AHEAD overrides.
+#if defined(_M_ARM64) || defined(__aarch64__)
+    constexpr uint32_t kDefault = 2;
+#else
+    constexpr uint32_t kDefault = 1;
+#endif
     const char* v = std::getenv("NHL_PRESENT_AHEAD");
     const uint32_t n =
-        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : 2u);
+        std::max(1u, (v && *v) ? uint32_t(std::strtoul(v, nullptr, 10)) : kDefault);
     REXLOG_INFO("[nhl-present] back-pressure: at most {} unshown frames", n);
     return n;
   }();
@@ -343,11 +342,11 @@ void RaiseFrameThreadPriority() {
   REXLOG_INFO("[nhl-present] frame thread priority -> {} ({})", level, ok ? "ok" : "failed");
 }
 
-void WaitForPresenter(uint64_t swap) {
+void WaitForPresenter(uint64_t swap, uint32_t max_ahead) {
   RaiseFrameThreadPriority();
   PresenterWaitTrace& trace = presenter_wait_trace();
   trace.Init();
-  const uint32_t ahead = PresentAhead();
+  const uint32_t ahead = std::min(PresentAhead(), max_ahead);
   // Not presenting (not yet, minimized, hidden, or presents stalled): wait for
   // a present for at most one 60 Hz frame instead of letting the game run
   // free. Running free floods the GPU, which stalls presents further.
@@ -384,6 +383,7 @@ std::string NhlVkGraphicsSystem::name() const {
 
 std::unique_ptr<rex::graphics::CommandProcessor>
 NhlVkGraphicsSystem::CreateCommandProcessor() {
+  if (auto direct = CreateDirectCommandProcessor(this, kernel_state())) return direct;
   // Mirror the D3D12 subclass: `this` is the VulkanGraphicsSystem the base CP ctor
   // expects; kernel_state() is the public GraphicsSystem accessor populated before
   // the command processor is created.
@@ -418,6 +418,150 @@ void BuildArenaView(float (&m)[64], float elapsed, float depth, float bias) {
   for (int i=0; i<4; ++i)
     for (int j=0; j<4; ++j)
       for (int k=0; k<4; ++k) m[48+i*4+j] += m[i*4+k]*m[16+k*4+j];
+}
+
+// Test aid: writes the exact state of every draw for tools that check another renderer against this one.
+void WriteDrawReference(const rex::graphics::RegisterFile& regs, uint32_t primitive, uint32_t index_count,
+                        bool indexed, const rex::graphics::Shader* vertex, const rex::graphics::Shader* pixel) {
+  using namespace nhl::direct;
+  static FILE* const file = [] {
+    const char* path = std::getenv("NHL_DRAW_REFERENCE");
+    return path ? std::fopen(path, "wb") : nullptr;
+  }();
+  if (!file) return;
+  static ReferenceDraw r;
+  r.magic = kReferenceMagic;
+  r.primitive = primitive;
+  r.index_count = index_count;
+  r.indexed = indexed;
+  const rex::graphics::Shader* const shaders[] = {vertex, pixel};
+  for (int i = 0; i < 2; ++i) {
+    r.shader_words[i] = shaders[i] ? uint32_t(shaders[i]->ucode_dword_count()) : 0;
+    r.shader_check[i] = shaders[i] ? ReferenceCheck(shaders[i]->ucode_dwords(), r.shader_words[i]) : 0;
+  }
+  std::memcpy(r.context, &regs.values[kReferenceContextFirst], sizeof(r.context));
+  std::memcpy(r.constants, &regs.values[kReferenceConstantFirst], sizeof(r.constants));
+  std::fwrite(&r, sizeof(r), 1, file);
+  std::fflush(file);
+}
+
+// Test aid: runs the draw's shaders on the CPU and writes the results, for tools that check another shader converter.
+// Textures read as 0. Each shader is run the first, fifth and 25th time it is used.
+void WriteShaderReference(const rex::graphics::RegisterFile& regs, const rex::memory::Memory& memory,
+                          const rex::graphics::Shader* vertex, const rex::graphics::Shader* pixel) {
+  using namespace nhl::direct;
+  static FILE* const file = [] {
+    const char* path = std::getenv("NHL_SHADER_REFERENCE");
+    return path ? std::fopen(path, "wb") : nullptr;
+  }();
+  if (!file) return;
+  static uint32_t next_draw = 0;
+  static std::unordered_map<const void*, uint32_t> uses;
+  const uint32_t draw = next_draw++;
+  for (const rex::graphics::Shader* shader : {vertex, pixel}) {
+    if (!shader) continue;
+    const uint32_t use = ++uses[shader];
+    if (use != 1 && use != 5 && use != 25) continue;
+    static ReferenceShader r;
+    struct Sink : rex::graphics::ShaderInterpreter::ExportSink {
+      float (*out)[4];
+      void Export(rex::graphics::ucode::ExportRegister target, const float* value, uint32_t mask) override {
+        const uint32_t index = uint32_t(target);
+        const uint32_t slot = index < 16 ? index : index == 61 || index == 62 ? 16 : index == 63 ? 17 : 99;
+        for (uint32_t i = 0; slot != 99 && i < 4; ++i)
+          if (mask >> i & 1) out[slot][i] = value[i];
+      }
+    } sink;
+    r.magic = kReferenceMagic;
+    r.draw = draw;
+    r.stage = shader == pixel;
+    r.check = ReferenceCheck(shader->ucode_dwords(), uint32_t(shader->ucode_dword_count()));
+    std::memset(r.outputs, 0, sizeof(r.outputs));
+    rex::graphics::ShaderInterpreter interpreter(regs, memory);
+    interpreter.SetExportSink(&sink);
+    interpreter.SetShader(shader->type(), shader->ucode_dwords());
+    for (uint32_t run = 0; run < kReferenceRuns; ++run) {
+      float registers[64][4];
+      ReferenceInputs(r.stage, draw, run, registers);
+      std::memcpy(interpreter.temp_registers(), registers, sizeof(registers));
+      sink.out = r.outputs[run];
+      interpreter.Execute();
+    }
+    std::fwrite(&r, sizeof(r), 1, file);
+    std::fflush(file);
+  }
+}
+
+// Test aid: hashes every level of every texture constant the first time it appears, block by block with the SDK's
+// layout functions, for tools that check another texture unpacker.
+void WriteTextureReference(const rex::graphics::RegisterFile& regs, const uint8_t* memory) {
+  using namespace nhl::direct;
+  namespace xe = rex::graphics::xenos;
+  namespace tex = rex::graphics::texture_util;
+  static FILE* const file = [] {
+    const char* path = std::getenv("NHL_TEXTURE_REFERENCE");
+    return path ? std::fopen(path, "wb") : nullptr;
+  }();
+  if (!file) return;
+  static uint32_t next_draw = 0;
+  static std::set<std::array<uint32_t, 6>> seen;
+  constexpr uint64_t kMemory = 512ull << 20;
+  const uint32_t draw = next_draw++;
+  for (uint32_t slot = 0; slot < 32; ++slot) {
+    std::array<uint32_t, 6> words;
+    std::memcpy(words.data(), &regs.values[0x4800 + slot * 6], sizeof(words));
+    if ((words[0] & 1) || !(words[0] | words[1]) || !seen.insert(words).second) continue;
+    xe::xe_gpu_texture_fetch_t fetch;
+    std::memcpy(&fetch, words.data(), sizeof(fetch));
+    uint32_t width, height, depth, base_page, mip_page, first, last;
+    tex::GetSubresourcesFromFetchConstant(fetch, &width, &height, &depth, &base_page, &mip_page, &first, &last);
+    if (!base_page && !mip_page) continue;
+    ++width, ++height, ++depth;
+    const auto* info = rex::graphics::FormatInfo::Get(fetch.format);
+    const uint32_t bytes = info->bytes_per_block();
+    if (!bytes || (bytes & (bytes - 1))) continue;
+    const uint32_t shift = rex::log2_floor(bytes);
+    const bool is_3d = fetch.dimension == xe::DataDimension::k3D;
+    const auto layout = tex::GetGuestTextureLayout(fetch.dimension, fetch.pitch, width, height, depth, fetch.tiled,
+                                                   fetch.format, fetch.packed_mips, base_page != 0, last);
+    for (uint32_t level = first; level <= last; ++level) {
+      const uint32_t stored = std::min(level, layout.packed_level);
+      const auto& place = level ? layout.mips[stored] : layout.base;
+      uint32_t px = 0, py = 0, pz = 0;
+      if (fetch.packed_mips) tex::GetPackedMipOffset(width, height, is_3d ? depth : 1, fetch.format, level, px, py, pz);
+      if (!is_3d) pz = 0;
+      const uint32_t blocks_x = (std::max(width >> level, 1u) + info->block_width - 1) / info->block_width;
+      const uint32_t blocks_y = (std::max(height >> level, 1u) + info->block_height - 1) / info->block_height;
+      const uint32_t blocks_z = is_3d ? std::max(depth >> level, 1u) : 1;
+      for (uint32_t layer = 0; layer < layout.array_size; ++layer) {
+        const uint64_t start = uint64_t(level ? mip_page : base_page) * 4096 +
+                               (level ? layout.mip_offsets_bytes[stored] : 0) +
+                               uint64_t(place.array_slice_stride_bytes) * layer;
+        ReferenceTexture r{kReferenceMagic, draw, slot, {}, level, layer, blocks_x * blocks_y * blocks_z * bytes, kReferenceHashStart};
+        std::memcpy(r.fetch, words.data(), sizeof(r.fetch));
+        for (uint32_t z = 0; z < blocks_z && r.bytes; ++z)
+          for (uint32_t y = 0; y < blocks_y && r.bytes; ++y)
+            for (uint32_t x = 0; x < blocks_x; ++x) {
+              const uint32_t row = place.row_pitch_bytes / bytes;
+              const uint64_t at =
+                  start + (!fetch.tiled ? uint64_t((pz + z) * place.z_slice_stride_block_rows + py + y) * place.row_pitch_bytes +
+                                              (px + x) * bytes
+                           : is_3d ? uint64_t(tex::GetTiledOffset3D(px + x, py + y, pz + z, row, place.z_slice_stride_block_rows, shift))
+                                   : uint64_t(tex::GetTiledOffset2D(px + x, py + y, row, shift)));
+              if (at + std::max(bytes, 4u) > kMemory) {
+                r.bytes = 0;
+                break;
+              }
+              uint32_t block[4];
+              std::memcpy(block, memory + (at & ~3ull), std::max(bytes, 4u));
+              for (uint32_t i = 0; i < std::max(bytes, 4u) / 4; ++i) block[i] = xe::GpuSwap(block[i], fetch.endianness);
+              r.hash = ReferenceHash(r.hash, reinterpret_cast<const uint8_t*>(block) + (at & 3), bytes);
+            }
+        std::fwrite(&r, sizeof(r), 1, file);
+      }
+    }
+    std::fflush(file);
+  }
 }
 
 std::atomic<int> g_sp_override{-1};  // -1 = env/default, 0/1 = live diag override
@@ -564,6 +708,13 @@ bool NhlVkCommandProcessor::IssueDrawImpl(
   namespace xe = rex::graphics::xenos;
   if (nhl::menu_probe::g_on && register_file_ && memory_)
     ProbeHashDraw(*register_file_, memory_, index_count);
+  if (register_file_)
+    WriteDrawReference(*register_file_, uint32_t(primitive_type), index_count, index_buffer_info != nullptr,
+                       active_vertex_shader(), active_pixel_shader());
+  if (register_file_ && memory_)
+    WriteShaderReference(*register_file_, *memory_, active_vertex_shader(), active_pixel_shader());
+  if (register_file_ && memory_)
+    WriteTextureReference(*register_file_, memory_->TranslatePhysical<const uint8_t*>(0));
   // A draw with no indices draws nothing (shared/performance/perf_mode.cpp hides crowd draws
   // this way); skip the shader and pipeline work. Copies keep their path.
   if (index_count == 0 && register_file_ &&
@@ -757,7 +908,46 @@ bool NhlVkCommandProcessor::IssueDrawImpl(
       primitive_type, index_count, index_buffer_info, major_mode_explicit);
 }
 
+namespace {
+// NHL_CAPTURE_TRIGGER=<file>: unattended captures without a key press. When the file appears it
+// holds "<folder> <frames>"; that many frames are traced into the folder, then the file is
+// removed. All guest RAM is marked dirty first, so the trace holds everything the frames read.
+// Returns true while a trace should be open; `dir` is set on the frame that opens it.
+struct TriggerCapture {
+  const char* file = std::getenv("NHL_CAPTURE_TRIGGER");
+  uint32_t frames_left = 0;
+  uint32_t poll = 0;
+};
+}  // namespace
+
 void NhlVkCommandProcessor::PollHotkeyCapture() {
+  static TriggerCapture trigger;
+  if (trigger.file) {
+    if (trigger.frames_left) {
+      if (--trigger.frames_left == 0) {
+        EndTracing();
+        std::error_code ec;
+        std::filesystem::remove(trigger.file, ec);
+        REXLOG_INFO("[nhl-cap] trigger capture END (frame {})", frame_log_.frames());
+      }
+    } else if (++trigger.poll % 16 == 0) {
+      std::ifstream in(trigger.file);
+      std::string dir;
+      uint32_t frames = 0;
+      if (in >> dir >> frames && frames) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        BeginTracing(dir);
+        constexpr uint32_t kPhysicalEnd = 0x20000000u, kChunk = 0x01000000u;
+        for (uint32_t base = 0; base < kPhysicalEnd; base += kChunk) {
+          TracePlaybackWroteMemory(base, kChunk);
+        }
+        trigger.frames_left = frames;
+        REXLOG_INFO("[nhl-cap] trigger capture BEGIN -> {} ({} frames, frame {})", dir, frames,
+                    frame_log_.frames());
+      }
+    }
+  }
   if (!hotkey_checked_) {
     hotkey_checked_ = true;
     hotkey_enabled_ = std::getenv("NHL_HOTKEY_CAPTURE") != nullptr;
@@ -802,53 +992,15 @@ void NhlVkCommandProcessor::PollHotkeyCapture() {
     BeginTracing(path);  // streaming starts on the next primary-buffer execute
     hotkey_capturing_ = true;
     REXLOG_INFO("[nhl-cap] F9 capture BEGIN -> {}/ (frame {})", path.string(),
-                frames_total_);
+                frame_log_.frames());
   } else {
     EndTracing();
     hotkey_capturing_ = false;
     REXLOG_INFO("[nhl-cap] F9 capture END (frame {}) -> gpu_trace/scene_{:02}/",
-                frames_total_, hotkey_capture_index_);
+                frame_log_.frames(), hotkey_capture_index_);
     ++hotkey_capture_index_;
   }
 }
-
-namespace {
-// NHL_FRAME_CSV=<file>: one line per frame (index, ms since the first frame,
-// frame time, draws), for finding periodic stutter that the per-second
-// summary hides. Lines are buffered and written once a second.
-struct FrameCsv {
-  std::FILE* file = nullptr;
-  std::string buf;
-  std::chrono::steady_clock::time_point origin;
-  FrameCsv() {
-    const char* path = std::getenv("NHL_FRAME_CSV");
-    if (!path || !*path) return;
-    file = std::fopen(path, "w");
-    if (!file) return;
-    std::fputs("frame,t_ms,frame_ms,draws\n", file);
-    buf.reserve(64 * 1024);
-    origin = std::chrono::steady_clock::now();
-  }
-  void add(uint64_t frame, std::chrono::steady_clock::time_point now, double ms,
-           uint32_t draws) {
-    char line[96];
-    const double t = std::chrono::duration<double, std::milli>(now - origin).count();
-    const int n = std::snprintf(line, sizeof(line), "%llu,%.3f,%.3f,%u\n",
-                                static_cast<unsigned long long>(frame), t, ms, draws);
-    if (n > 0) buf.append(line, size_t(n));
-  }
-  void flush() {
-    if (!file || buf.empty()) return;
-    std::fwrite(buf.data(), 1, buf.size(), file);
-    std::fflush(file);
-    buf.clear();
-  }
-};
-FrameCsv& frame_csv() {
-  static FrameCsv csv;
-  return csv;
-}
-}  // namespace
 
 void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                       uint32_t frontbuffer_width,
@@ -856,7 +1008,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // Counted before the frame is handed to the presenter: the UI thread marks a paint
   // as this swap by the count, and a count behind the image would leave
   // WaitForPresenter waiting for a frame already on screen.
-  const uint64_t swap = g_swap_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  const uint64_t swap = CountSwap();
   nhl::menu_kbm::PresentArena(arena_frame_);
   arena_frame_ = arena_camera_ = arena_lit_ = false;
   if (!nhl::menu_kbm::ArenaRequested()) arena_started_ = {};
@@ -891,14 +1043,14 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       // replayed as 0 frames).
       RequestFrameTrace(trace_path);
       visual_trace_pending_ = true;
-      visual_trace_frame_ = frames_total_;
+      visual_trace_frame_ = frame_log_.frames();
       REXLOG_INFO("[visual-diag] trace requested (next full frame) -> {}", trace_path);
     }
-  } else if (visual_trace_pending_ && frames_total_ >= visual_trace_frame_ + 2) {
+  } else if (visual_trace_pending_ && frame_log_.frames() >= visual_trace_frame_ + 2) {
     visual_trace_pending_ = false;
     REXLOG_INFO("[visual-diag] trace END");
   }
-  nhl::visual_integrity_diag::OnSwap(frames_total_, draws_this_frame_);
+  nhl::visual_integrity_diag::OnSwap(frame_log_.frames(), draws_this_frame_);
 
   const auto now = std::chrono::steady_clock::now();
   last_frame_draws_ = draws_this_frame_;
@@ -910,10 +1062,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   alpha_to_mask_draws_ = 0;
   blend_draws_ = 0;
   skipped_draws_ = 0;
-  window_draws_ += draws_this_frame_;
   draws_this_frame_ = 0;
-  ++window_frames_;
-  ++frames_total_;
   // Latch the local choice between frames so the native and replacement
   // draws never disagree. Discard stale match bindings and replay samples
   // on disable, keeping the GPU scratch allocation alive for pending draws.
@@ -930,59 +1079,9 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // nhl_present_pacing.h) before it starts building the next frame.
   WaitForPresenter(swap);
 
-  if (!started_) {
-    started_ = true;
-    window_start_ = now;
-    last_swap_ = now;
-    window_frames_ = 0;
-    window_draws_ = 0;
-    return;
-  }
-
-  // Single long frames (stutter) vanish in the 1 s average; log each one.
-  const double swap_ms = std::chrono::duration<double, std::milli>(now - last_swap_).count();
-  last_swap_ = now;
-  nhl::dev::CpuSamplerNoteFrame(swap_ms);
-  window_max_ms_ = std::max(window_max_ms_, swap_ms);
-  window_frame_ms_.push_back(float(swap_ms));
-  FrameCsv& csv = frame_csv();
-  if (csv.file) csv.add(frames_total_, now, swap_ms, last_frame_draws_);
-  if (swap_ms >= 50.0) {
-    REXLOG_INFO("[nhl-vk-hitch] frame_ms={:.1f} draws={} frames_total={}", swap_ms,
-                last_frame_draws_, frames_total_);
-  }
-  ReportSlowFrame(swap_ms, last_frame_draws_, frames_total_, swap);
-
-  const double elapsed = std::chrono::duration<double>(now - window_start_).count();
-  if (elapsed >= 1.0 && window_frames_ > 0) {
-    const double fps = window_frames_ / elapsed;
-    nhl::dev::CpuSamplerNoteFps(fps);
-    const double frame_ms = 1000.0 * elapsed / double(window_frames_);
-    const double avg_draws = double(window_draws_) / double(window_frames_);
-    // Frame-time spread for pacing work: median, 99th percentile, and "jank"
-    // frames (over 1.5x the median - a visible stutter even at a high average).
-    double p50 = 0.0, p99 = 0.0;
-    uint32_t jank = 0;
-    if (!window_frame_ms_.empty()) {
-      std::vector<float>& t = window_frame_ms_;
-      const size_t mid = t.size() / 2;
-      std::nth_element(t.begin(), t.begin() + mid, t.end());
-      p50 = t[mid];
-      const size_t hi = std::min(t.size() - 1, size_t(double(t.size()) * 0.99));
-      std::nth_element(t.begin(), t.begin() + hi, t.end());
-      p99 = t[hi];
-      for (float ms : t) jank += ms > 1.5 * p50 ? 1u : 0u;
-    }
-    static double cp_cpu_last = ThreadCpuMs();
-    const double cp_cpu_now = ThreadCpuMs();
-    const double cp_cpu_ms = (cp_cpu_now - cp_cpu_last) / double(window_frames_);
-    cp_cpu_last = cp_cpu_now;
-    REXLOG_INFO(
-        "[nhl-vk-fps] fps={:.1f} frame_ms={:.2f} max_ms={:.1f} draws/frame={:.0f} "
-        "(last_frame_draws={}) frames_total={} p50_ms={:.2f} p99_ms={:.2f} jank={} "
-        "cp_cpu_ms={:.3f} sp_skip={}",
-        fps, frame_ms, window_max_ms_, avg_draws, last_frame_draws_, frames_total_, p50, p99,
-        jank, cp_cpu_ms, single_pass_skipped_window_);
+  const bool second_over = frame_log_.Add(now, last_frame_draws_);
+  ReportSlowFrame(frame_log_.last_ms(), last_frame_draws_, frame_log_.frames(), swap);
+  if (second_over) {
     if (SinglePassEnabled() || PassTraceEnabled()) {
       REXLOG_INFO("[nhl-sp] scene_a={} scene_b={} clear4x={} skipped={} total_skipped={}",
                   sp_scene_a_, sp_scene_b_, sp_clear4x_, single_pass_skipped_window_,
@@ -990,11 +1089,6 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     }
     sp_scene_a_ = sp_scene_b_ = sp_clear4x_ = 0;
     single_pass_skipped_window_ = 0;
-    window_max_ms_ = 0.0;
-    window_frame_ms_.clear();
-    csv.flush();
-    // Publish for the enhancements overlay's perf HUD.
-    PublishVkPerf(NhlVkPerfSnapshot{fps, frame_ms, avg_draws, frames_total_, true});
     bool diag_log = false;
     if (const char *diag = std::getenv("NHL_VK_DIAG_FILE")) {
       std::ifstream df(diag);
@@ -1051,9 +1145,6 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     }
     for (uint32_t i = 0; i < inv_count_; ++i) inv_[i] = TexDrawState{};
     inv_count_ = 0;
-    window_start_ = now;
-    window_frames_ = 0;
-    window_draws_ = 0;
   }
 }
 

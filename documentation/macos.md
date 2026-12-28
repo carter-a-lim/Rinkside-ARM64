@@ -29,6 +29,14 @@ A to accept or B to decline. During a match, use F3 or F4 so gameplay
 buttons cannot answer a request. See [all social controls](../launcher/macos/README.md#in-game-friends-and-chat).
 Invitation delivery and joining use the same game tunnel as on Windows.
 
+Choose **Custom Roster** with left and right in the **Play a Friend** settings or private
+Team Play creation settings with **Use EASHL Player** off. It defaults to Off. Guests accept
+from the main menu. A missing roster downloads directly from the host and opens the regular
+save list. Create or overwrite a slot, edit the suggested name and back out to join, or
+back out without saving. A matching save skips both steps on future invites. Starting
+stays locked until all accepted guests finish loading. See
+[Private roster saves](online/client-online.md#private-roster-saves) for requirements and troubleshooting.
+
 To reproduce locally, use the two-account private setup below. Add the
 accounts as friends on that server first. Leave player two at the main
 menu. Expect one friend in each `XFriendsCreateEnumerator` trace, then
@@ -349,6 +357,17 @@ render frame numbers can differ between machines.
   Check for differences and `[sync-vote]` warnings. A missing comparison
   on a non-checker or a disconnect before puck drop cannot establish drift.
 
+A log with a Windows game path and MoltenVK comes from the Windows game under
+Wine. The native Apple Silicon client uses Metal. Both use the same deterministic
+vector log2 in this release. Look for `[det] vlogefp uses the deterministic log2f`
+on both players before comparing a match.
+
+For a return to a previous faceoff, run `python3 tools/analysis/rig_report.py`
+on a folder containing the match logs. A positive `repeated_faceoffs` count
+means the same nonzero checkpoint tick and all 41 trajectories appeared again
+at a later input record. Only the checker logs the actual sync comparison.
+Repeated controller inputs in `[versus-repeat]` are a separate network statistic.
+
 The regular log is enough for these checks. Keep verbose network traces
 private, as they can include player and connection information.
 
@@ -501,8 +520,26 @@ players through the dedicated relay and played past puck drop.
 These tests did not exercise remote
 latency, a Windows peer, a complete match or persistent results. Servers
 that enforce a supported release or machine ID may decline this experimental
-build. Public matchmaking, cross-platform invites, voice, spectating, GM Connected, HUT
+build. Public matchmaking, cross-platform invites, voice, spectating, HUT
 and full club play are unverified or incomplete.
+
+[GM Connected](online/gm-connected.md) uses the same six schedule periods
+as Windows. In a local test through a strict HTTP/1.1 gateway, the Mac
+client opened My Leagues, loaded a 32-team league set to **To Season End**
+and advanced it to June 23. Public play remains unverified. For connection errors, use **Report a problem**
+in the launcher. It checks the offline profile and the signed-in player's
+online profile for the [latest game log](launcher-and-release.md#apple-silicon).
+
+<details>
+<summary>GM Connected screenshots from the local Mac test</summary>
+
+| Test | Before | After |
+|---|---|---|
+| Open My Leagues through a gateway that requires CRLF and a nonempty Host | ![Connection error after three HTTP 400 replies](images/gmc-mac-before.png) | ![My Leagues showing both test leagues](images/gmc-mac-leagues.png) |
+| Open and advance a league set to To Season End | ![Competition download stalled with the header fix alone](images/gmc-mac-stalled.png) | ![League hub on June 23 after the schedule advance](images/gmc-mac-advanced.png) |
+
+</details>
+
 The native F1 panel includes performance controls, goal cards and voice chat.
 Voice defaults to off. Select Hold V or Open mic to enable it. F7 toggles
 microphone mute. A live voice session can prompt for microphone permission.

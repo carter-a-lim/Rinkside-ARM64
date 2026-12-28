@@ -131,7 +131,7 @@ fn rank_for_rating(r: f64) -> &'static str {
 }
 
 /// Stops the server, changes its database (the file both implementations share), starts it again.
-fn edit_db(s: &mut Server, sql: &str) -> R {
+pub(crate) fn edit_db(s: &mut Server, sql: &str) -> R {
     s.stop();
     {
         let db = rusqlite::Connection::open(&s.db)?;

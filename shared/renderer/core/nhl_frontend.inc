@@ -35,7 +35,8 @@ struct FrontArt {
   Entry* get(const std::string& path, int club = -1, unsigned index = 0) {
     if (path.empty() || !drawer || !drawer->immediate_drawer()) return nullptr;
     const int frame = ImGui::GetFrameCount();
-    const bool ps = path.starts_with("external/ion_sports07/platform/proxy/art/") && ps_buttons::PlayStationPad();
+    const bool ps = path.starts_with("external/ion_sports07/platform/proxy/art/") &&
+                    ps_buttons::ActiveIcons() == ps_buttons::Icons::PlayStation;
     const auto key = ps ? "ps/" + path : path;
     auto it = images.find(key);
     if (it == images.end()) {
@@ -84,6 +85,14 @@ struct FrontPage {
 };
 
 namespace {
+// The button prompt's proxy art under the active controller's icon set
+// (shared/input/ps_buttons.cpp): the same files the game serves its own prompt movies, so
+// Xbox keeps the icon, PlayStation redraws it and Switch swaps the face buttons' labels.
+std::string PromptArt(const char* icon) {
+  return std::string("external/ion_sports07/platform/proxy/art/") +
+         std::string(ps_buttons::ArtStem(ps_buttons::ActiveIcons(), icon)) + ".big";
+}
+
 constexpr std::string_view kClubNames[] = {
   "Ducks", "Jets", "Bruins", "Sabres", "Flames", "Hurricanes", "Blackhawks", "Avalanche",
   "Blue Jackets", "Stars", "Red Wings", "Oilers", "Panthers", "Kings", "Wild", "Canadiens",
@@ -242,9 +251,10 @@ struct FrontCanvas {
     if (hover(x,y,w,h)) pointer = {button,query,index};
   }
   void command(float x, float y, const char* icon, const std::string& caption, float width) const {
-    const std::string file = std::string("external/ion_sports07/platform/proxy/art/") + icon + ".big";
+    const std::string stem(ps_buttons::ArtStem(ps_buttons::ActiveIcons(), icon));
+    const std::string file = std::string("external/ion_sports07/platform/proxy/art/") + stem + ".big";
     if (art.get(file)) picture(file, x + 15, y, 30);
-    else label(x + 15, y, 18, ink, icon, 30, true);
+    else label(x + 15, y, 18, ink, stem, 30, true);
     label(x + 39, y, 19, ink, caption, width - 44);
     const std::string_view key(icon);
     const int button = key=="a" ? kPadA : key=="b" ? kPadB : key=="x" ? kPadX : key=="y" ? kPadY :
@@ -769,7 +779,7 @@ struct FrontCanvas {
         raised(x,y,w,h);
         crimson(x,y,w,h);
       }
-      picture("external/ion_sports07/platform/proxy/art/y.big", x+26, y+24, 24);
+      picture(PromptArt("y"), x+26, y+24, 24);
       caption(x+w/2, y+h*.46f, "LOBBY", w-40, lobbyFocus);
     }
     for (int i = 1; i < paired; ++i) {
@@ -1326,10 +1336,11 @@ bool DrawOnlineMenu(FrontCanvas& c, const FrontFields& fields, const std::string
     c.box(941,413,76,4,second ? c.white : c.red);
     c.target(60,175,661,352,kPadA);
     c.target(738,175,482,352,kPadY);
-    c.command(60,663,"a","Select",200);
-    c.command(278,663,"dpad_lr","Change",290);
-    c.command(582,663,"b","Back",150);
-    c.command(768,663,"select","Help",158);
+    c.command(60,663,"a","Select",170);
+    c.command(245,663,"y","Create custom lobby",250);
+    c.command(505,663,"dpad_lr","Change",190);
+    c.command(710,663,"b","Back",130);
+    c.command(855,663,"select","Help",150);
     c.guide(1210,663,c.red);
     c.d->PopClipRect();
     ImGui::End();
@@ -1368,7 +1379,8 @@ bool DrawOnlineMenu(FrontCanvas& c, const FrontFields& fields, const std::string
     }
     c.label(984,560,20,c.white,online::LobbyInfo(selected).locked ? "Password required" : "Open lobby",398,true);
   } else
-    c.picture(ps_buttons::PlayStationPad() ? "artassets/controllerbig/controller_ps3.big" :
+    c.picture(ps_buttons::ActiveIcons() == ps_buttons::Icons::PlayStation ?
+              "artassets/controllerbig/controller_ps3.big" :
               "artassets/controllerbig/controller_360.big", 984, 392, 288);
   const float footer = create ? 656 : 680;
   c.command(72, footer, "a", list ? "Join room" : "Create session", 255);

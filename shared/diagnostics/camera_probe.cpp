@@ -29,6 +29,7 @@
 REX_EXTERN(__imp__sub_83463060);
 REX_EXTERN(__imp__sub_83463040);
 REX_EXTERN(__imp__sub_83434428);
+REX_EXTERN(__imp__sub_83454EE8);
 REX_EXTERN(__imp__sub_833FB6E8);
 REX_EXTERN(__imp__sub_83414DF8);
 REX_EXTERN(__imp__sub_834325B8);
@@ -120,6 +121,18 @@ extern "C" REX_FUNC(sub_83463060) {
     REXLOG_INFO("[cam-probe] set end orientation {} (461={}) from {:08X}", ctx.r4.u8,
                 uint8_t(REX_LOAD_U8(ctx.r3.u32 + 461)), uint32_t(ctx.lr));
   __imp__sub_83463060(ctx, base);
+}
+
+// vf+0x40: a goalie's camera (12, 13) in place of the skater's. A faceoff's cut-in asks for it too (0x834C6D5C), and
+// only some have one: NHL_TEST_NO_CUTIN_GOALIE_CAMERA=1 (rigs) leaves that out, as a faceoff without one does.
+extern "C" REX_FUNC(sub_83454EE8) {
+  static const bool no_cutin = std::getenv("NHL_TEST_NO_CUTIN_GOALIE_CAMERA") != nullptr;
+  const uint32_t self = ctx.r3.u32, lr = uint32_t(ctx.lr), had = REX_LOAD_U32(self + 0x1BC);
+  if (no_cutin && lr == 0x834C6D5C) return;
+  __imp__sub_83454EE8(ctx, base);
+  if (g_on)
+    REXLOG_INFO("[cam-probe] goalie camera: requested {} -> {}, player {}, apply {} from {:08X}", had, REX_LOAD_U32(self + 0x1BC),
+                int32_t(REX_LOAD_U32(self + 8)), uint8_t(REX_LOAD_U8(self + 0x1FF)), lr);
 }
 
 // vf84: recompute +458 for a game situation (r4). sub_834665C0 asks for 1 and 12 every frame.

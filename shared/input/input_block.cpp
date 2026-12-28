@@ -14,6 +14,7 @@
 // guest is blocked. This TU is compiled ONLY in the Vulkan build, so the default
 // D3D12 build's input path is byte-for-byte unchanged.
 
+#include "online/client/match/private_roster.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -246,6 +247,9 @@ u32 CountedXamInputGetState(u32 user_index, u32 flags, ppc_ptr_t<rex::input::X_I
   const u32 result = NhlXamInputGetState(user_index, flags, input_state);
   if (input_state && result == kXErrorSuccess) {
     const uint32_t pad = (user_index & 0xFF) == 0xFF || (flags & kXInputFlagAnyUser) ? 0 : uint32_t(user_index);
+    if (nhl::online::custom::BlockStart())
+      input_state->gamepad.buttons = uint16_t(input_state->gamepad.buttons) & ~0x1010u; // A and Start
+    if (nhl::online::custom::BlockPublic()) input_state->gamepad.right_trigger = 0; // Make Session Public
     const rex::input::X_INPUT_STATE* s = input_state;
     nhl::pad_activity::Sample(pad, *s);
   }

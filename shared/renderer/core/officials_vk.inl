@@ -43,7 +43,7 @@ struct CrewProcessor::Officials {
   using Memory = rex::memory::Memory;
   using Shader = rex::graphics::Shader;
   static constexpr auto physical = rex::memory::kSystemHeapPhysical;
-  static auto swaps(const CrewProcessor& cp) { return cp.frames_total_; }
+  static auto swaps(const CrewProcessor& cp) { return cp.frame_log_.frames(); }
   static auto draws(const CrewProcessor& cp) { return cp.draws_this_frame_; }
   static uint64_t shader_hash(Shader* shader) { return shader->ucode_data_hash(); }
   static uint32_t goals() { return scorer_banner::GoalSequence(); }

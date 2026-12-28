@@ -77,6 +77,7 @@ symbols with a quick grep before relying on them.
 | [online/spectate-and-drop-in.md](online/spectate-and-drop-in.md) | What a player gets: Spectate and Drop In from the launcher, F1 and the game, the spectator's menu, what can't be watched |
 | [online/gm-connected.md](online/gm-connected.md) | GM Connected league service (Python) and the 32-team game-side hooks |
 | [renderer.md](renderer.md) | Vulkan/D3D12 command processors, ImGui overlays (F1 menu, chat, rating card), settings file, `shared/gpu/` hooks |
+| [renderer-direct.md](renderer-direct.md) | Our own renderer without ReXGlue code (in development, off by default in the game): command reader, shader converter, texture unpacker, test tool |
 | [servers/blaze.md](servers/blaze.md) | C# Blaze server: sign-in, matchmaking, games, reports, clubs, slots, redirector, observers |
 | [servers/blaze-rust-port.md](servers/blaze-rust-port.md) | Blaze in Rust: inventory of what the server answers, TDF codec and framing, black-box harness, C# baseline, crate plan and phases |
 | [servers/zamboni.md](servers/zamboni.md) | Hub for the Zamboni projects: relay (ZamboniDedicated), provider, synth |
@@ -236,6 +237,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Text chat / voice chat | game/frontend-and-assets.md | `online/client/social/chat.cpp`, `online/client/social/chat_hooks.cpp`; `online/client/social/voice.cpp` |
 | Vote kick (Online Team Play) | game/frontend-and-assets.md, servers/blaze.md | `online/client/match/vote_kick.cpp`; `online/blazeserver/Components/Blaze/VoteKick.cs`; relay `Dedicated.KickByVote` |
 | Waiting list (who has not skipped a cutscene / resumed) | game/frontend-and-assets.md | `online/client/match/waiting_players.cpp`; fed from `online/client/netplay/story_barrier.cpp`; drawn in `online/client/ui/nhl_chat_overlay.cpp` |
+| Away from the controller in an online match: a loss and out | servers/blaze.md | `online/client/match/afk_kick.cpp`; Rust `components/afk_kick.rs` |
 | Forfeit (team games) | game/frontend-and-assets.md, servers/blaze.md | `online/client/match/forfeit.cpp`; Rust `components/forfeit_vote.rs`; stats `eashl_stats.rs` |
 | Pad input hook (overlay block, netplay/dev priority) | game/frontend-and-assets.md | `shared/input/input_block.cpp` `NhlXamInputGetState` |
 | Advanced controller settings (stick curves, remap, rumble, extra pads) | game/frontend-and-assets.md | `shared/input/pad_tuning.h`; launcher Settings > Controller |
@@ -244,6 +246,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | F1 menu (settings UI) | renderer.md | `shared/renderer/core/nhl_overlay.cpp` `NhlEnhancementsDialog`; look in `rinkside_style.h` |
 | Persisted settings (`nhl_enhancements.ini`) | renderer.md | `shared/renderer/core/nhl_settings.h` |
 | Chat box, voice pills, update notice | renderer.md | `online/client/ui/nhl_chat_overlay.cpp` |
+| Name colors a player picks (rank, leaderboard, role) | servers/matchserver.md ("Name colors"), renderer.md, launcher-and-release.md | `online/rust/crates/matchserver/src/name_color.rs`; F1 `online/client/ui/nhl_name_colors.cpp`; launcher `poll_banners`, `renderNameColors` |
 | Player card backgrounds ("banners"): art, random unlocks every 5 EASHL games | renderer.md, servers/matchserver.md, launcher-and-release.md | `online/client/ui/nhl_scorer_backgrounds.cpp`, `nhl_card_art.cpp`; the pictures `shared/assets/card-art/`; `card_bg.rs`; launcher `poll_banners` |
 | Post-game rating card | renderer.md | `online/client/ui/nhl_rating_card.cpp`, its picture `nhl_rank_card.cpp` |
 | EASHL scorer banner ("SCORED BY") | renderer.md | `online/client/match/scorer_banner.cpp`, `online/client/ui/nhl_scorer_banner.cpp`, the card `nhl_scorer_card.cpp` |

@@ -442,7 +442,8 @@ std::optional<std::vector<uint8_t>> UpgradeRoster(const std::vector<uint8_t>& ol
   return out;
 }
 
-bool IsOtherRoom(const std::vector<uint8_t>& db, const std::vector<uint8_t>& current, std::string* why) {
+bool IsOtherRoom(const std::vector<uint8_t>& db, const std::vector<uint8_t>& current, std::string* why, bool* compatible) {
+  if (compatible) *compatible = false;
   auto no = [&](std::string reason) {
     if (why) *why = std::move(reason);
     return false;
@@ -475,6 +476,7 @@ bool IsOtherRoom(const std::vector<uint8_t>& db, const std::vector<uint8_t>& cur
     }
     room |= s.room != g.room;
   }
+  if (compatible) *compatible = !room;
   return room ? true : no("same tables and room as the game's");
 }
 

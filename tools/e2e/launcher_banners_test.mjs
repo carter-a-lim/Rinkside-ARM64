@@ -10,7 +10,8 @@
 // What could go wrong, each checked: Redeem lit before one is earned, or dead once it is; a double click
 // redeeming twice; the reel stopping on another banner than the server gave; the redeemed one still locked, or
 // lost after a restart; the page wider than the window; "Use this one" not reaching the server; a locked banner that can be put on; a broken or
-// missing picture; Blaze down shown as "0 games"; the secret banner listed.
+// missing picture; Blaze down shown as "0 games"; the secret banner listed. The name colors above them (the Rust server only):
+// a locked one picked; a pick not reaching the server, or the player's tag; a role's missing.
 //
 // <run dir> gets result.txt (PASS/FAIL lines), shot-*.png, cfg\, matchserver.db. About 40 s.
 import { spawn, spawnSync } from "node:child_process";
@@ -151,6 +152,34 @@ try {
   step("a short row until Show all", few === "6,true,Show all 53", few);
   await toBanners();
   await shot("1-not-yet");
+
+  // --- Name colors: none on matchserver.py, so no section ---
+  const colors = () => js(`return [...document.querySelectorAll("#ncGrid .nc-card")].map((c) => ({ id: c.dataset.id, off: c.disabled, on: c.classList.contains("on") }))`);
+  const pickColor = (id) => js(`document.querySelector('#ncGrid [data-id="${id}"]').click()`);
+  const tag = async () => (await api("GET", "/api/players/Banner_Rat_Long")).body;
+  if (serverExe) {
+    const listed = await until("the name colors", async () => { const c = await colors(); return c.length && c; });
+    step("name colors: automatic is on, the rank's can be picked, the others are locked", listed.length === 9 && listed[0].id === "auto" && listed[0].on
+      && listed.filter((c) => !c.off).map((c) => c.id).join() === "auto,rank", listed.filter((c) => !c.off).map((c) => c.id).join());
+    await pickColor("gold");
+    await sleep(600);
+    step("a click on a locked one does nothing", (await tag()).name_color === "auto");
+    await pickColor("rank");
+    await until("the rank's on the page", async () => (await colors()).some((c) => c.id === "rank" && c.on));
+    step("a click on an unlocked one picks it", (await tag()).name_color === "rank");
+    spawnSync(path.resolve(serverExe), ["--db", db, "--set-role", "Banner_Rat_Long", "dev"], { cwd: dir });
+    await js(`window.__TAURI__.core.invoke("call", { action: "refresh_banners", args: {} })`);
+    await until("the role's color", async () => (await colors()).some((c) => c.id === "role" && !c.off));
+    await pickColor("role");
+    await until("the role's on the page", async () => (await colors()).some((c) => c.id === "role" && c.on));
+    const worn = await tag();
+    step("a role's color, once given, can be picked", worn.name_color === "role" && worn.tag.color === 0xA71936, JSON.stringify(worn.tag));
+    await js(`document.querySelector("#nameColors").scrollIntoView()`);
+    await sleep(400);
+    await shot("1-name-colors");
+  } else {
+    step("name colors: hidden on a server without them", await js(`return document.querySelector("#nameColors").hidden`));
+  }
 
   // --- Eleven games: two, one per click whatever the clicking ---
   await played(11);

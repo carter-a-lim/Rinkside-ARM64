@@ -207,6 +207,9 @@ void Apply(uint32_t user, uint32_t* result, rex::input::X_INPUT_STATE* state) {
                   int16_t(pad.thumb_lx), int16_t(pad.thumb_ly), int16_t(pad.thumb_rx), int16_t(pad.thumb_ry));
     } else if (keys.buttons) {
       REXLOG_INFO("[menu-kbm] controller 1 gets buttons={:04X} from the keyboard/mouse", keys.buttons);
+    } else if (keys.triggers) {
+      REXLOG_INFO("[menu-kbm] controller 1 gets lt={} rt={} from the keyboard/mouse", uint8_t(pad.left_trigger),
+                  uint8_t(pad.right_trigger));
     }
   }
 }

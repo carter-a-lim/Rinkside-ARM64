@@ -7,10 +7,12 @@
 //   19 PING          game to game: token[8], sender vip, u32 seq, u64 sender's clock us, i32 server ms
 //   20 PONG          the PING's fields echoed, with the answering game's vip and server ms
 //   21 DIRECT-DATA   game to game: token[8], source vip, u16 source port, u16 dest port, payload
+//   22 ROSTER        game to game only: token[8], source vip, request or file chunk
 
 #ifdef __APPLE__
 #include "shared/app/macos/network_workers.h"
 #endif
+#include "online/client/match/private_roster.h"
 #include "online/client/network/direct_path.h"
 
 #ifdef __APPLE__
@@ -237,6 +239,15 @@ void Handle(const std::vector<char>& buf, int n, const sockaddr_in& from) {
     }
     return;
   }
+  if (kind == 22 && n >= 28) {
+    uint32_t vip;
+    {
+      std::lock_guard lock(g_mutex);
+      if (!Match(p, from, vip)) return;
+    }
+    custom::Direct(vip, {reinterpret_cast<const uint8_t*>(p + 20), size_t(n - 20)});
+    return;
+  }
   if (kind == 21 && n >= 24) {
     uint32_t vip;
     uint16_t sport, dport;
@@ -452,6 +463,19 @@ bool Send(uint32_t dest_vip, uint16_t dport, uint16_t sport, const uint8_t* data
     ++peer.sent;
   }
   return ::sendto(g_sock, p.data(), int(p.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) >= 0;
+}
+
+void SendRoster(uint32_t vip, const uint8_t* data, size_t size) {
+  std::lock_guard lock(g_mutex);
+  auto it = g_peers.find(vip);
+  if (it == g_peers.end() || !it->second.pong || it->second.cut || size > 1200) return;
+  const Peer& peer = it->second;
+  std::vector<char> packet;
+  Head(packet, 22);
+  packet.insert(packet.end(), peer.token, peer.token + 8);
+  Put(packet, g_hooks.my_vip());
+  packet.insert(packet.end(), data, data + size);
+  SendTo(packet, peer.ep);
 }
 
 int PeerPingMs() {

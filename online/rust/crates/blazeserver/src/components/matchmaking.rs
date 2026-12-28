@@ -1,6 +1,7 @@
 //! Matchmaking (C# GameManager's queue): searches wait in a queue that every 5 s first fills open
 //! lobbies of their mode, then pairs searches that agree on the match rules (mode, roster version,
-//! club rules, practice club). The first of a pair hosts; the guest joins a second later.
+//! club rules, practice club). The first of a pair hosts; the guest joins a second later. An EASHL
+//! practice search nobody else of the club shares gets a game of its own.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -23,6 +24,10 @@ const SEARCH_AFTER_SPLIT: Duration = Duration::from_secs(30);
 
 /// EASHL 3 on 3 club search: a goalie and three skaters a club.
 const THREE_ON_THREE_PARTY: usize = 4;
+
+/// Places a practice has at least. It asks for one per player, and the relay takes a game of 2 for a
+/// head-to-head match: it does not start one with a single player and ends it when either leaves.
+const PRACTICE_PLACES: u16 = 4;
 
 /// No practice club is "" (a search may also say 0).
 pub fn normal(rule: &str, v: &str) -> String {
@@ -163,9 +168,6 @@ pub async fn run(srv: Arc<Server>) {
             continue;
         }
         join_open_games(&srv, &mut gm);
-        if gm.queue.len() <= 1 {
-            continue;
-        }
         // A search whose game went away (crash, closed window) must not be matched.
         let all: Vec<Queued> = std::mem::take(&mut gm.queue).into_iter().filter(|q| q.player.conn.is_open()).collect();
         let mut groups: Vec<(String, Vec<Queued>)> = Vec::new();
@@ -193,7 +195,18 @@ pub async fn run(srv: Arc<Server>) {
                 let format = if club_three_on_three(&a.req) { " (3v3 club game)" } else { "" };
                 log_info!("GameManager", "match: {} (host) vs {}{}{format}", a.player.name, b.player.name,
                     rest.iter().map(|r| format!(", {}", r.player.name)).collect::<String>());
-                tokio::spawn(to_matchmaking_game(srv.clone(), a, b, rest));
+                tokio::spawn(to_matchmaking_game(srv.clone(), a, Some(b), rest));
+            }
+            // A practice needs nobody else, but the game locks it seconds after it is made: a second pass lets
+            // club mates who started together, one just before the first pass, still meet.
+            if let Some(mut a) = users.pop_if(|q| !rule(&q.req, "ClubIDPractice").is_empty()) {
+                if a.alone {
+                    log_info!("GameManager", "match: {} practices alone", a.player.name);
+                    tokio::spawn(to_matchmaking_game(srv.clone(), a, None, Vec::new()));
+                } else {
+                    a.alone = true;
+                    users.push(a);
+                }
             }
             gm.queue.extend(users);
         }
@@ -298,6 +311,9 @@ fn matchmade_request(r: &StartMatchmakingRequest, topology: Topology) -> CreateG
         }
     }
     let mut slots = r.criteria_data.game_size_rule_prefs.max_player_capacity.max(2);
+    if !rule(r, "ClubIDPractice").is_empty() {
+        slots = slots.max(PRACTICE_PLACES);
+    }
     if rule(r, "OSDK_gameMode") == "5" {
         if club_three_on_three(r) {
             // As a 3 on 3 lobby session has: 8 players. Its periods are a 5 on 5 club game's.
@@ -380,21 +396,25 @@ async fn peer_if_far(srv: &Server, a: &Queued, b: &Queued, topology: Topology) -
     }
 }
 
-async fn to_matchmaking_game(srv: Arc<Server>, host: Queued, guest: Queued, more: Vec<Queued>) {
+async fn to_matchmaking_game(srv: Arc<Server>, host: Queued, guest: Option<Queued>, more: Vec<Queued>) {
     let mut made = None;
     let r: Result<(), String> = async {
         let mut topology = topology_for(&srv, &host.req);
-        if topology == Topology::Dedicated && more.is_empty() && head_to_head(&srv, &host.req) {
-            topology = peer_if_far(&srv, &host, &guest, topology).await;
+        if let Some(guest) = guest.as_ref().filter(|_| topology == Topology::Dedicated && more.is_empty() && head_to_head(&srv, &host.req)) {
+            topology = peer_if_far(&srv, &host, guest, topology).await;
         }
-        let made_for = [&host, &guest].into_iter().chain(&more).flat_map(Queued::ids).collect();
+        let made_for = std::iter::once(&host).chain(&guest).chain(&more).flat_map(Queued::ids).collect();
         let id = games::create_linked(&srv, &host.player, matchmade_request(&host.req, topology), topology, made_for).await.ok_or("no slots")?;
         made = Some(id);
         join(&srv, id, &host, matchmaking_reason(host.session, MatchmakingResult::SUCCESS_CREATED_GAME)).await?;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        join(&srv, id, &guest, matchmaking_reason(guest.session, MatchmakingResult::SUCCESS_JOINED_EXISTING_GAME)).await?;
+        if let Some(guest) = &guest {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            join(&srv, id, guest, matchmaking_reason(guest.session, MatchmakingResult::SUCCESS_JOINED_EXISTING_GAME)).await?;
+        }
         add_companions(&srv, id, &host).await?;
-        add_companions(&srv, id, &guest).await?;
+        if let Some(guest) = &guest {
+            add_companions(&srv, id, guest).await?;
+        }
         for joiner in &more {
             let room = srv.gm.lock().unwrap().games.get(&id).is_some_and(Game::has_space);
             if !joiner.player.conn.is_open() || !room {
@@ -407,12 +427,12 @@ async fn to_matchmaking_game(srv: Arc<Server>, host: Queued, guest: Queued, more
         Ok(())
     }.await;
     if let Some(id) = made {
-        arrived(&mut srv.gm.lock().unwrap(), id, [&host, &guest].into_iter().chain(&more));
+        arrived(&mut srv.gm.lock().unwrap(), id, std::iter::once(&host).chain(&guest).chain(&more));
     }
     if let Err(e) = r {
         log_warn!("GameManager", "match: game for {} failed: {e}", host.player.name);
         let gm = srv.gm.lock().unwrap();
-        for q in [&host, &guest].into_iter().chain(&more) {
+        for q in std::iter::once(&host).chain(&guest).chain(&more) {
             search_failed(&gm, q, made);
         }
     }

@@ -1,3 +1,7 @@
+#include "online/client/match/private_roster.h"
+#include "shared/runtime/guest_memory.h"
+#include "shared/rosters/tdb.h"
+#include "offline/rosters/roster_upgrade.h"
 #include <atomic>
 #include "offline/franchise/live_start.h"
 #include <fstream>
@@ -31,7 +35,7 @@ using namespace nhl::rosters;
 // The roster version (sub_82A08100) is a checksum of the roster tables in
 // memory, so any roster change (edited lines, trades, created players, a
 // loaded roster save; the profile can also load one by itself at sign-in)
-// gives a version nobody else has. Custom rosters are therefore offline only:
+// gives a version nobody else has. Outside a reserved private game,
 // every online roster check first puts the online roster in memory, the
 // built-in one (the Puck Peak roster the launcher installs,
 // tools/content/roster_default.py) exported at boot once the game has set it up
@@ -77,10 +81,12 @@ void SaveBuiltinRoster(PPCContext& ctx, uint8_t* base) {
 }
 
 // Before an online roster check: the online roster, keeping the player's own for offline.
-void UseOnlineRoster(PPCContext& ctx, uint8_t* base) {
+void UseOnlineRoster(PPCContext& ctx, uint8_t* base, bool save_before_swap = false) {
   if (g_builtin_roster.empty()) return;
   const std::string current = RosterVersion(ctx, base);
-  if (current.empty() || current == g_online_version) return;
+  // A private roster can replace even an unchanged live roster. Keep the
+  // offline snapshot in that case without changing the ordinary online path.
+  if (current.empty() || (current == g_online_version && (!save_before_swap || g_has_player_roster))) return;
   if (!g_has_player_roster) {
     const bool as_loaded = !g_save.empty() && current == g_save_version;
     g_player_roster = as_loaded ? g_save : ExportRosterSave(ctx, base);
@@ -117,7 +123,53 @@ void RestorePlayerRoster(PPCContext& ctx, uint8_t* base) {
 }
 }  // namespace
 
+REX_EXTERN(sub_82BB6EE0);
+
 namespace nhl::online {
+void custom::Live(PPCContext& ctx, uint8_t* base) {
+  if (g_has_player_roster && !g_builtin_roster.empty()) LoadRoster(ctx, base, g_builtin_roster);
+}
+
+std::string custom::Apply(PPCContext& ctx, uint8_t* base, const Bytes& file) {
+  // Use the game's decompressor with a fixed output capacity, then check the entire
+  // table layout against this installation before entering the native importer.
+  auto parts = roster_upgrade::ReadSave(file);
+  if (!parts || parts->section_size > (16u << 20) || g_builtin_roster.empty()) return {};
+  UseOnlineRoster(ctx, base, true);
+  if (!g_has_player_roster) return {};
+  const auto current = ExportRosterSave(ctx, base);
+  const uint32_t size = parts->section_size;
+  if (current.empty() || current.size() + 4 != size) return {};
+  const uint32_t mem = nhl::guest::GuestAlloc(size * 2);
+  if (!mem) return {};
+  std::memcpy(base + mem, parts->zlib.data(), parts->zlib.size());
+  rex::CallFrame call(ctx);
+  SideFrame(call);
+  call.ctx.r3.u64 = mem;
+  call.ctx.r4.u64 = parts->zlib.size();
+  call.ctx.r5.u64 = mem + size;
+  call.ctx.r6.u64 = size;
+  sub_82BB6EE0(call.ctx, base);
+  Bytes data;
+  if (call.ctx.r3.u32 == size)
+    data.assign(base + mem + size, base + mem + 2 * size);
+#ifdef __APPLE__
+  (void)REX_GUEST_MEMORY()->Free(mem);
+#else
+  REX_KERNEL_MEMORY()->SystemHeapFree(mem);
+#endif
+  nhl::tdb::Db db;
+  if (data.size() != size || nhl::tdb::Be32(data.data() + 8) != current.size() ||
+      !nhl::tdb::Parse(data, db, nullptr) || !nhl::tdb::ChainOk(db)) return {};
+  bool compatible = false;
+  roster_upgrade::IsOtherRoom(data, current, nullptr, &compatible);
+  if (!compatible) return {};
+  LoadRosterSave(ctx, base, data);
+  auto version = RosterVersion(ctx, base);
+  REXLOG_INFO("[private-roster] loaded RosterFile ({} bytes), version {}", file.size(), version);
+  return version;
+}
+
 void detail::MainMenuOpened() {
   if (g_has_player_roster.load(std::memory_order_relaxed)) g_main_menu = true;
 }
@@ -156,12 +208,25 @@ extern "C" REX_FUNC(sub_82A14F40) {
 // nothing is in the middle of reading the roster.
 REX_EXTERN(__imp__sub_8314E1A0);
 extern "C" REX_FUNC(sub_8314E1A0) {
+  nhl::online::custom::Tick(ctx, base);
   if (g_gmc_opened.exchange(false, std::memory_order_relaxed) && nhl::online::Enabled()) {
     UseOnlineRoster(ctx, base);
-  } else if (g_main_menu.load(std::memory_order_relaxed)) {
+  } else if (g_main_menu.load(std::memory_order_relaxed) && !nhl::online::custom::Saving()) {
     RestorePlayerRoster(ctx, base);
   }
   __imp__sub_8314E1A0(ctx, base);
+}
+
+// SaveLoad's compressed file writer. r4 receives the length-prefixed
+// compressed section. Leave the rest of the native save flow untouched.
+REX_EXTERN(__imp__sub_82BB7F58);
+extern "C" REX_FUNC(sub_82BB7F58) {
+  const auto writer = ctx.r3.u32, output = ctx.r4.u32;
+  __imp__sub_82BB7F58(ctx, base);
+  if (!output || !nhl::online::custom::Saving()) return;
+  const auto name = REX_LOAD_U32(writer + 48);
+  if (name && std::memcmp(base + name, "rosters", 8) == 0)
+    nhl::online::custom::CopySaveSection(base + output, ctx.r3.u32);
 }
 
 // The game's Load Roster (also the profile's at sign-in) and its import: keep the roster
@@ -194,10 +259,14 @@ extern "C" REX_FUNC(sub_827AE8F8) {
 REX_EXTERN(__imp__sub_831E74F8);
 extern "C" REX_FUNC(sub_831E74F8) {
   const uint32_t sp = ctx.r1.u32 - 176, ver = ctx.r5.u32;
-  if (nhl::online::Enabled()) UseOnlineRoster(ctx, base);
+  const char* server = ver ? reinterpret_cast<const char*>(base + ver) : "";
+  if (nhl::online::Enabled()) {
+    if (*server) nhl::online::custom::Tick(ctx, base);
+    if (!nhl::online::custom::Keep(server)) UseOnlineRoster(ctx, base);
+  }
   __imp__sub_831E74F8(ctx, base);
   if (!nhl::online::Enabled()) return;
-  const char* server = ver ? reinterpret_cast<const char*>(base + ver) : "";
+  if (*server) nhl::online::custom::Checked(server, ctx.r3.u32 != 0);
   if (nhl::online::Trace())
     REXLOG_INFO("[online] roster check: server '{}' local '{}' -> {}", server,
                 reinterpret_cast<const char*>(base + sp + 80), ctx.r3.u32);

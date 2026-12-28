@@ -332,6 +332,7 @@ pub fn run(exe: &Path, out: &Path, db: bool) -> Json {
     }
     std::thread::scope(|s| {
         s.spawn(|| report.section("club searches, 3v3 and 5v5", || crate::lobby::club_formats(&report, core, &fake)));
+        s.spawn(|| report.section("practice searches", || crate::lobby::practices(&report, core)));
         s.spawn(|| report.section("away guest", || {
             let (mut host, mut guest, gid) = matched(core, "hostleaves", 1100)?;
             report.check("matchmaking: two Versus searches are matched into one game", gid > 0, format!("game {gid}"));

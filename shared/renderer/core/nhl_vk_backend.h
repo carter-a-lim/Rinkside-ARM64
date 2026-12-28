@@ -24,6 +24,8 @@
 #include <rex/graphics/vulkan/graphics_system.h>
 #include <rex/graphics/xenos.h>
 
+#include "shared/renderer/core/frame_log.h"
+
 namespace nhl::graphics {
 
 // Latest 1 Hz perf window published by NhlVkCommandProcessor::IssueSwap (CP
@@ -117,16 +119,7 @@ class NhlVkCommandProcessor : public rex::graphics::vulkan::VulkanCommandProcess
   float arena_view_[64]{};
   uint32_t draws_this_frame_ = 0;
   uint32_t last_frame_draws_ = 0;
-  uint64_t window_frames_ = 0;
-  uint64_t window_draws_ = 0;
-  uint64_t frames_total_ = 0;
-  std::chrono::steady_clock::time_point window_start_{};
-  // Previous swap and the longest frame of the current window (hitch tracking).
-  std::chrono::steady_clock::time_point last_swap_{};
-  double window_max_ms_ = 0.0;
-  // Every frame time of the current window, for the percentiles in [nhl-vk-fps].
-  std::vector<float> window_frame_ms_;
-  bool started_ = false;
+  FrameLog frame_log_;
 
   // F9 hotkey streaming capture (NHL_HOTKEY_CAPTURE=1): press F9 in-scene to
   // start, F9 again to stop -> gpu_trace/scene_NN/<title>_stream.xtr. Mirrors the

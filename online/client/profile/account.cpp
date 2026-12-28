@@ -688,6 +688,45 @@ std::string EquipCardBackground(const std::string& id) {
   return StringOr(r.body, "error", "the server said no (" + std::to_string(r.status) + ")");
 }
 
+std::optional<NameColors> FetchNameColors() {
+  Client& c = TheClient();
+  if (!c.Available()) return std::nullopt;
+  Reply r = Request(c.Endpoint(), c.Token(), L"GET", L"/api/name-colors", "");
+  if (r.status != 200 || !r.body.is_object()) return std::nullopt;
+  const auto rows = r.body.find("colors");
+  if (rows == r.body.end() || !rows->is_array()) return std::nullopt;
+  const auto rgb = [](const Json& row, const char* key) -> std::optional<uint32_t> {
+    const auto it = row.find(key);
+    if (it == row.end() || !it->is_number_integer()) return std::nullopt;
+    return uint32_t(it->get<int64_t>()) & 0xFFFFFF;
+  };
+  NameColors out;
+  out.equipped = StringOr(r.body, "equipped", "");
+  for (const auto& row : *rows) {
+    if (!row.is_object()) continue;
+    NameColors::Entry e;
+    e.id = StringOr(row, "id", "");
+    if (e.id.empty()) continue;
+    e.name = StringOr(row, "name", "");
+    e.how = StringOr(row, "how", "");
+    e.color = rgb(row, "color").value_or(0);
+    e.glow = rgb(row, "glow");
+    const auto open = row.find("unlocked");
+    e.unlocked = open != row.end() && open->is_boolean() && open->get<bool>();
+    out.list.push_back(std::move(e));
+  }
+  return out;
+}
+
+std::string EquipNameColor(const std::string& id) {
+  Client& c = TheClient();
+  if (!c.Available()) return "can't reach the server";
+  Reply r = Request(c.Endpoint(), c.Token(), L"POST", L"/api/name-colors", Json{{"id", id}}.dump());
+  if (r.status == 200) return "";
+  if (r.status == 0) return "can't reach the server";
+  return StringOr(r.body, "error", "the server said no (" + std::to_string(r.status) + ")");
+}
+
 std::string UnlockCardSecret(const std::string& code, std::string* id) {
   Client& c = TheClient();
   if (!c.Available()) return "can't reach the server";

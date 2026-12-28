@@ -500,6 +500,14 @@ lowest, highest, default, count, labels). RinkSide adds three behind the game's 
 | 4 | Half Season | 92 | passed |
 | 5 | To Season End | to the season's end | passed |
 
+Both the Windows and Mac clients call `AddGmcPeriods`
+before guest execution. On Mac, `OnTitleLaunch` does this for both local and
+online rosters. `nhl::mac::WriteData` temporarily enables writes to the read-only
+setting and days table and restores their original page permissions. Look for
+`[gmc] period: 6 lengths to choose from` in the game log. Without initialization,
+the hub treats values 3–5 as indices into the original three-entry table and can
+stall on “Downloading competition data from server”.
+
 An advance ends in `sub_8316F098`, which makes the next period: day by day until the length is reached or the day is one
 of the league's key dates. `sub_8316E098` lists them as day number and kind; in the first season
 (and kind 14, the June before it):
@@ -1178,6 +1186,22 @@ lost after timed-out requests; the game's sockaddr is restored after the call),
 request on a league socket (`g_league_sockets`, `IsRequestStart`: a first line `GET|POST|PUT|DELETE|HEAD /... HTTP/1.x`)
 and reports the original length back to the game. The connect hook adds the socket to `g_league_sockets` and calls
 `nhl_gmc32_enter()` when `IsLeagueService` holds, else removes it (handles are reused).
+
+The game sends an empty `Host` field and ends `Accept-Encoding` with LF alone.
+A gateway that requires CRLF and a host can reject the first `yeartunable`
+request before it reaches the league service. `AppendLeagueFields` fills the
+empty field with the configured server's IPv4 address and uses CRLF through
+the blank line. This keeps the request on the port-80 league route and leaves
+compressed bodies and their lengths intact. The game still counts only the
+bytes it supplied.
+
+To reproduce on a local server, put a strict HTTP/1.1 listener in front of
+`--league-port` and open **GM Connected → My Leagues**. Before the fix, three
+HTTP 400 responses gave `[gmc] league service error 2`. With the fix the listener
+should forward `yeartunable`, the competition list and the membership requests.
+A refused TCP connection produces the same dialog. Check the game's
+`[gmc] league request` result and elapsed time in **Report a problem** to
+distinguish an HTTP status from a transport failure.
 
 GM Connected also runs on the online roster: `nhl_gmc32_series(5)` (`gmc32.cpp`, the front end opening GM Connected)
 calls `GmcOpened()`, and the next front-end update (`sub_8314E1A0`) swaps in the online roster (`UseOnlineRoster`), as

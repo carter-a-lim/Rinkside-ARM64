@@ -48,6 +48,7 @@
 #include <fstream>
 #include "online/client/gm-connected/gmc32.h"
 #include "online/client/gm-connected/gmc_ice.h"
+#include "online/client/gm-connected/gmc_period.h"
 #include "online/client/match/match_rules.h"
 #include "online/client/match/scorer_banner.h"
 #include "offline/mods/mods.h"
@@ -249,6 +250,7 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
     if (!online_roster) {
       nhl::mods::ApplyDataPatches(title.GetMembase().GetBase());
     }
+    nhl::online::AddGmcPeriods(title.GetMembase().GetBase());
     const auto roster = online_roster ? std::filesystem::path(installed) : game / "_mods";
     nhl_gmc32_roster(std::filesystem::is_regular_file(roster / "db/teams32.txt") &&
                      std::filesystem::is_regular_file(roster / "db/nhlng.db"));

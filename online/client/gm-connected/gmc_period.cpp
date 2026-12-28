@@ -22,6 +22,8 @@
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include "shared/app/macos/guest_pages.h"
 #endif
 
 #include <rex/hook.h>
@@ -69,8 +71,14 @@ uint32_t g_games_end = 0;   // the day the list of an advance's games ends befor
 int32_t g_played = 0;       // days in the period the running advance has just played
 
 // The table and the setting's row are in the image's read-only data.
-void StoreImage(uint8_t* base, uint32_t va, uint32_t value) {
+bool StoreImage(uint8_t* base, uint32_t va, uint32_t value) {
   uint8_t* p = base + va;
+#ifdef __APPLE__
+  const uint32_t word = std::byteswap(value);
+  if (nhl::mac::WriteData(p, &word, sizeof(word))) return true;
+  REXLOG_WARN("[gmc] period: cannot update setting at {:08X}", va);
+  return false;
+#else
 #ifdef _WIN32
   DWORD old = 0;
   const bool changed = VirtualProtect(p, 4, PAGE_READWRITE, &old) != 0;
@@ -78,6 +86,8 @@ void StoreImage(uint8_t* base, uint32_t va, uint32_t value) {
   nhl::guest::StoreBE32(p, value);
 #ifdef _WIN32
   if (changed) VirtualProtect(p, 4, old, &old);
+#endif
+  return true;
 #endif
 }
 
@@ -149,9 +159,9 @@ void AddGmcPeriods(uint8_t* base) {
     std::strncpy(reinterpret_cast<char*>(base + text), kAdded[i - kStock].key, 31);
     REX_STORE_U32(list + 4 * i, text);
   }
-  StoreImage(base, kSettingRow + 28, list);
-  StoreImage(base, kSettingRow + 24, kCount);
-  StoreImage(base, kSettingRow + 16, kCount - 1);
+  if (!StoreImage(base, kSettingRow + 28, list) ||
+      !StoreImage(base, kSettingRow + 24, kCount) ||
+      !StoreImage(base, kSettingRow + 16, kCount - 1)) return;
   g_labels = list;
   REXLOG_INFO("[gmc] period: {} lengths to choose from", kCount);
 }
@@ -174,7 +184,7 @@ extern "C" REX_FUNC(sub_83113590) {
   const uint32_t setting = REX_LOAD_U32(settings + 8);
   const Choice* choice = Added(setting);
   const bool in_season = InSeason(base, ctx.r29.u32, last + 1);
-  StoreImage(base, kDays + 4 * kLast, choice && in_season ? choice->days : 14);
+  if (!StoreImage(base, kDays + 4 * kLast, choice && in_season ? choice->days : 14)) return;
   if (!choice) return;
   REX_STORE_U32(settings + 8, kLast);
   uint32_t dates = 0;

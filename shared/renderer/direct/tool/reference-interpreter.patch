@@ -1,0 +1,44 @@
+--- a/src/graphics/pipeline/shader/interpreter.cpp
++++ b/src/graphics/pipeline/shader/interpreter.cpp
+@@ -286,6 +286,7 @@
+             GetFloatConstant(vector_src_register, instr.src_const_is_addressed(1 + i),
+                              instr.is_const_address_register_relative());
+         vector_src_ptr = vector_src_float_constant.data();
++        vector_src_absolute = instr.abs_constants();
+       }
+       uint32_t vector_src_absolute_mask = ~(uint32_t(vector_src_absolute) << 31);
+       uint32_t vector_src_negate_bit = uint32_t(instr.src_negate(1 + i)) << 31;
+@@ -591,6 +592,7 @@
+             GetFloatConstant(scalar_src_register, instr.src_const_is_addressed(3),
+                              instr.is_const_address_register_relative());
+         scalar_src_ptr = scalar_src_float_constant.data();
++        scalar_src_absolute = instr.abs_constants();
+       }
+       uint32_t scalar_src_swizzle = instr.src_swizzle(3);
+       scalar_operand_component_count = scalar_opcode_info.single_operand_is_two_component ? 2 : 1;
+@@ -601,6 +603,7 @@
+     } break;
+     case 2: {
+       scalar_operand_component_count = 2;
++      scalar_src_absolute = instr.abs_constants();
+       uint32_t scalar_src_absolute_mask = ~(uint32_t(instr.abs_constants()) << 31);
+       uint32_t scalar_src_negate_bit = uint32_t(instr.src_negate(3)) << 31;
+       uint32_t scalar_src_swizzle = instr.src_swizzle(3);
+@@ -971,7 +974,7 @@
+     }
+ 
+     uint32_t packed_components = 0b0000;
+-    uint32_t packed_widths[4], packed_offsets[4];
++    uint32_t packed_widths[4], packed_offsets[4] = {};
+     uint32_t packed_dwords[] = {data[0], data[0]};
+     switch (instr.data_format()) {
+       case xenos::VertexFormat::k_8_8_8_8: {
+@@ -1111,7 +1114,7 @@
+             continue;
+           }
+           uint32_t packed_width = packed_widths[i];
+-          result[i] = float(packed_dwords[i >> 1] & ((UINT32_C(1) << packed_widths[i]) - 1));
++          result[i] = float((packed_dwords[i >> 1] >> packed_offsets[i]) & ((UINT32_C(1) << packed_widths[i]) - 1));
+         }
+         if (instr.is_normalized()) {
+           for (uint32_t i = 0; i < 4; ++i) {

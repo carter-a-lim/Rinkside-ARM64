@@ -139,6 +139,14 @@ inline void SaveSupersampling(int v) {
 inline bool LoadRender1080p(bool fallback) { return LoadBool("render_1080p", fallback); }
 inline void SaveRender1080p(bool v) { SaveSetting("render_1080p", v ? "1" : "0"); }
 
+// Our own renderer (documentation/renderer-direct.md) instead of the shipping one. Off by default; read once at launch.
+inline bool LoadDirectRenderer() { return LoadBool("direct_renderer", false); }
+// It did not work on this PC: the shipping one from the next launch. The launcher says so until the player picks an engine.
+inline void SaveDirectRendererFailed() {
+  SaveSetting("direct_renderer", "0");
+  SaveSetting("direct_renderer_failed", "1");
+}
+
 // Discord Rich Presence (online/client/social/discord_presence.h): your Discord profile shows the mode,
 // the score and the clock. On by default; read once at launch.
 inline bool LoadDiscordPresence() { return LoadBool("discord_presence", true); }

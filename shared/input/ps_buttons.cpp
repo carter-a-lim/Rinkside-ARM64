@@ -91,16 +91,17 @@ bool StartsWithCi(std::string_view s, std::string_view prefix) {
   return true;
 }
 
+}  // namespace
+
 // The Switch label of an Xbox face button: the pad's bottom button is B, right A, left Y, top X.
-const char *SwappedFace(std::string_view stem) {
+std::string_view ArtStem(Icons icons, std::string_view stem) {
+  if (icons != Icons::Switch) return stem;
   if (stem == "a") return "b";
   if (stem == "b") return "a";
   if (stem == "x") return "y";
   if (stem == "y") return "x";
-  return nullptr;
+  return stem;
 }
-
-}  // namespace
 
 bool PlayStationPad() {
   const ForcedSet forced = Forced();
@@ -182,8 +183,9 @@ std::shared_ptr<const std::vector<uint8_t>> Serve(std::string_view path, const s
   if (!sony && !face) return nullptr;
   if (nhl::mods::Provides(path)) return nullptr;
   // Switch: the face-button prompts show the pad's own labels, the swapped Xbox pictures.
-  const char *swapped = icons == Icons::Switch ? SwappedFace(stem) : nullptr;
-  const std::string art = swapped ? swapped : stem;
+  const std::string_view mapped = ArtStem(icons, stem);
+  const bool swapped = mapped != stem;
+  const std::string art(mapped);
   const auto key = (sony ? "ps/" : icons == Icons::Switch ? "switch/" : "xbox/") + stem;
   // Each icon is redrawn once and kept (a few KB each); one that stays is remembered as such.
   static std::mutex mu;

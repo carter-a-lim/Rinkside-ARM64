@@ -432,6 +432,8 @@
   .pw .field { min-height: 46px; }
 
   /* --- Smaller screens --- */
+  @media (max-width: 1140px) { .nav .brand { margin-right: 6px; } .links { gap: 0; } .links a { padding: 0 7px; font-size: 14px; white-space: nowrap; } }
+  @media (max-width: 1010px) { .links { display: none; } }
   @media (max-width: 980px) {
     .links { display: none; }
     .hero .wrap { grid-template-columns: 1fr; gap: 40px; }
@@ -490,6 +492,7 @@
       <li><a href="#standings" data-home>Standings</a></li>
       <li><a href="#clubs" data-home>Clubs</a></li>
       <li><a href="#results" data-home>Results</a></li>
+      <li><a href="https://rinkside-hut-db.vercel.app/" title="HUT cards">HUT</a></li>
       <li><a href="#start" data-home>Get started</a></li>
       <li id="navAdmin" hidden><a href="/admin">Admin</a></li>
     </ul>
@@ -725,7 +728,7 @@
     <img class="foot-logo" src="logo.svg" alt="RinkSide" width="48" height="48">
     <div>
       <p>RinkSide is a fan project. It ships no game files: you need your own copy of NHL Legacy (Xbox 360). Not affiliated with or endorsed by EA, the NHL or Microsoft. Team names and logos belong to their owners.</p>
-      <p class="links-row"><a class="dl" href="/download/windows">Download</a> &middot; <a href="https://zamboni.gg/discord" target="_blank" rel="noopener">Discord</a> <span class="fine" id="colover"></span></p>
+      <p class="links-row"><a class="dl" href="/download/windows">Download</a> &middot; <a href="https://rinkside-hut-db.vercel.app/">HUT cards</a> &middot; <a href="https://zamboni.gg/discord" target="_blank" rel="noopener">Discord</a> <span class="fine" id="colover"></span></p>
     </div>
   </div>
 </footer>

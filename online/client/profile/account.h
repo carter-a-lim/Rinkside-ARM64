@@ -142,6 +142,22 @@ std::optional<CardBackgrounds> FetchCardBackgrounds();
 // Equips a background on the server (POST /api/card-backgrounds): "" when it took, else why not
 // ("that card background is locked", "can't reach the server"...). Blocks.
 std::string EquipCardBackground(const std::string& id);
+// The colours for your name (GET /api/name-colors): the one you picked and every one with how to
+// unlock it. `color` is the text on the ice, `glow` its halo. Nothing when signed out,
+// unreachable or from a server without them. Blocks.
+struct NameColors {
+  struct Entry {
+    std::string id, name, how;
+    uint32_t color = 0;
+    std::optional<uint32_t> glow;
+    bool unlocked = false;
+  };
+  std::string equipped;
+  std::vector<Entry> list;
+};
+std::optional<NameColors> FetchNameColors();
+// Picks one (POST /api/name-colors): "" when it took, else why not. Blocks.
+std::string EquipNameColor(const std::string& id);
 // Sends a secret code (POST /api/card-backgrounds/secret): "" when it unlocked a background (its id
 // in *id), else why not ("nothing here" for a wrong code, "can't reach the server"...). Blocks.
 std::string UnlockCardSecret(const std::string& code, std::string* id);

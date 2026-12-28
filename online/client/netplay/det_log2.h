@@ -1,15 +1,29 @@
-// Deterministic log2f for the recompiled vlogefp/vlogefp128 (NHLLEGACY_DET_LOG2).
-//
-// The SDK codegen emits each vlogefp lane as a plain `log2f(x)` call into the host CRT,
-// whose results differ between Windows, Wine and Linux. With the CMake option on, this
-// header is force-included (-include) into every generated source: the CRT math headers
-// are pulled in first, so their declarations keep the real name, and the codegen's
-// later `log2f(...)` calls then resolve to nhl_det_log2f (online/client/netplay/det_log2.cpp).
+// Force-included in recompiled sources only. Both SDKs must produce the
+// same bits for every lane of vlogefp and vlogefp128 in lockstep play.
 #pragma once
-
-#include <cmath>
-#include <math.h>
 
 extern "C" float nhl_det_log2f(float x);
 
+#ifdef __APPLE__
+#include <rex/ppc/fpu.h>
+
+// The Metal SDK emits a vector estimate. Match the Windows code generator,
+// which flushes denormal operands for this instruction regardless of VSCR NJ.
+namespace rex::ppc::simd {
+inline simde__m128 RinkSideLog2(simde__m128 input, bool /*non_java*/) noexcept {
+  alignas(16) float lanes[4];
+  simde_mm_store_ps(lanes, input);
+  for (float& lane : lanes) lane = nhl_det_log2f(lane);
+  return simde_mm_load_ps(lanes);
+}
+}  // namespace rex::ppc::simd
+
+#define Log2Estimate RinkSideLog2
+#else
+// Include CRT declarations before mapping the Windows SDK's scalar calls.
+// Host log2f can round differently on Windows and Wine.
+#include <cmath>
+#include <math.h>
+
 #define log2f nhl_det_log2f
+#endif

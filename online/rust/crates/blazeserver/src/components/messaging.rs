@@ -155,6 +155,14 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
     if observer && !spectator_line && r.flags & ECHO == 0 {
         return Ok(response);
     }
+    if r.r#type == crate::state::private_roster::CONTROL {
+        if !observer {
+            if let (Some(id), Some((_, text))) = (r.target_ids.iter().flatten().next(), attrs.iter().find(|(k, _)| *k == TEXT)) {
+                crate::state::private_roster::request(srv, &sender, *id, text);
+            }
+        }
+        return Ok(response);
+    }
     if r.r#type == 0x72666D74 { // 'rfmt', Side Select only
         if !observer {
             if let Some((_, text)) = attrs.iter().find(|(k, _)| *k == TEXT) {
@@ -177,6 +185,14 @@ pub fn send_message(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         if !observer && !srv.is_banned(&sender.name) {
             let text = attrs.iter().find(|(k, _)| *k == TEXT).map(|(_, v)| v.as_str());
             crate::components::forfeit_vote::received(srv, &sender, text);
+        }
+        return Ok(response);
+    }
+    // A player away from the controller in an online match (afk_kick.rs): for the server only too.
+    if r.r#type == crate::components::afk_kick::AFK_TYPE {
+        if !observer {
+            let text = attrs.iter().find(|(k, _)| *k == TEXT).map(|(_, v)| v.as_str());
+            crate::components::afk_kick::received(srv, &sender, text);
         }
         return Ok(response);
     }

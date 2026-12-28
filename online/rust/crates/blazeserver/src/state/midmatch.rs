@@ -361,6 +361,11 @@ impl MidMatch {
         Some(self.outcomes())
     }
 
+    /// Where the player played last.
+    pub fn seat_of(&self, player: i64) -> Option<SeatId> {
+        self.parts.get(&player).and_then(|p| p.seat)
+    }
+
     /// Everyone who has played for the team, gone or not.
     pub fn players_of(&self, team: u8) -> Vec<i64> {
         self.parts.iter().filter(|(_, p)| p.seat.is_some_and(|s| s.team == team)).map(|(id, _)| *id).collect()

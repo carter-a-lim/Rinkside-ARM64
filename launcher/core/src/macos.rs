@@ -151,3 +151,65 @@ pub fn link_existing(cfg: &mut Config) -> std::io::Result<()> {
     cfg.save();
     Ok(())
 }
+
+// main.swift sets --app.root to the shared offline profile or Online/<sign-up id>.
+// A report can follow a launcher restart, when we no longer have the child process.
+pub fn newest_game_log(cfg: &Config) -> Option<PathBuf> {
+    newest_log_in(&dirs::data_dir()?.join("RinkSide Mac"), cfg.id_name())
+}
+
+fn newest_log_in(root: &std::path::Path, id: &str) -> Option<PathBuf> {
+    let valid = !matches!(id, "" | "." | "..") && !id.contains(['/', '\\']);
+    let online = valid.then(|| root.join("Online").join(id.to_lowercase()));
+    std::iter::once(root.to_owned())
+        .chain(online)
+        .filter(|profile| !profile.is_symlink())
+        .map(|profile| profile.join("logs"))
+        .filter(|logs| !logs.is_symlink())
+        .flat_map(|logs| std::fs::read_dir(logs).into_iter().flatten())
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let run = name.to_str()?.strip_prefix("nhllegacy_")?.strip_suffix(".log")?;
+            if run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit()) || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn report_uses_only_offline_and_current_account_game_logs() {
+        let root = std::env::temp_dir().join(format!("rinkside-logs-{}", std::process::id()));
+        let online = root.join("Online/original/logs");
+        let other = root.join("Online/other/logs");
+        let offline = root.join("logs");
+        for dir in [&online, &other, &offline] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let find = |id| newest_log_in(&root, id);
+        assert_eq!(find("Original"), None);
+        let game = online.join("nhllegacy_001.log");
+        fs::write(&game, "league error").unwrap();
+        fs::write(other.join("nhllegacy_002.log"), "private").unwrap();
+        fs::write(online.join("unrelated.log"), "ignore").unwrap();
+        symlink(other.join("nhllegacy_002.log"), online.join("nhllegacy_003.log")).unwrap();
+        assert_eq!(find("Original"), Some(game));
+        assert_eq!(find("../Online/other"), None);
+        assert_eq!(find(""), None);
+        let local = offline.join("nhllegacy_010.log");
+        fs::write(&local, "offline").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+        fs::File::open(&local).unwrap().set_modified(later).unwrap();
+        assert_eq!(find("Original"), Some(local));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

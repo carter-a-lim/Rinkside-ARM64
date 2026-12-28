@@ -129,7 +129,11 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_compile_definitions(nhllegacy PRIVATE NHL_HAVE_VULKAN_BACKEND=1)
     # Compiled ONLY in the Vulkan build dir — links the SDK's Vulkan backend symbols
     # that the default (D3D12-only) SDK does not export.
-    target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_vk_backend.cpp)
+    target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_vk_backend.cpp shared/renderer/core/frame_log.cpp)
+    # Our own renderer (NHL_DIRECT_RENDERER=1, off by default; documentation/renderer-direct.md).
+    target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_direct_backend.cpp shared/renderer/direct/command_reader.cpp
+                                    shared/renderer/direct/renderer.cpp shared/renderer/direct/shader_converter.cpp
+                                    shared/renderer/direct/shader_store.cpp shared/renderer/direct/texture.cpp)
     # In-game enhancements/settings overlay (Guide-button toggle + perf HUD +
     # supersampling). VK-gated: it reads the Vulkan fps tap and is only created
     # under NHL_VK_BACKEND. Uses the SDK ImGui drawer (rexui/imgui, already linked).
@@ -142,6 +146,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
     # EASHL scorer card (online/client/match/scorer_banner.h): a card over the scorer when a player scores; its backgrounds.
     target_sources(nhllegacy PRIVATE online/client/ui/nhl_scorer_banner.cpp online/client/ui/nhl_scorer_card.cpp
                                     online/client/ui/nhl_scorer_backgrounds.cpp
+                                    online/client/ui/nhl_name_colors.cpp
                                     online/client/ui/nhl_card_art.cpp
                                     online/client/ui/nhl_card_pictures.cpp
                                     online/client/ui/nhl_level_badge.cpp online/client/ui/nhl_level_card.cpp
@@ -158,15 +163,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/diagnostics/dev_pad.cpp)
     # Guest clock sped up from launch to the main menu (NHL_FAST_BOOT=<speed>), off by default.
     target_sources(nhllegacy PRIVATE shared/app/fast_boot.cpp)
-    # Deterministic, correctly rounded log2f for vlogefp (online/client/netplay/det_log2.h). Toggling it
-    # recompiles every generated source.
-    option(NHLLEGACY_DET_LOG2 "Route vlogefp's log2f to the deterministic online/client/netplay/det_log2.cpp" OFF)
-    if(NHLLEGACY_DET_LOG2)
-        target_sources(nhllegacy PRIVATE online/client/netplay/det_log2.cpp)
-        target_compile_definitions(nhllegacy PRIVATE NHL_DET_LOG2=1)
-        set_property(SOURCE ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} APPEND PROPERTY
-                     COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/online/client/netplay/det_log2.h")
-    endif()
+    rinkside_guest_math()
     # Guest thread pacing probe (NHL_THREAD_PROBE=1), pass-through otherwise.
     target_sources(nhllegacy PRIVATE shared/diagnostics/thread_probe.cpp)
     # Menu latency and pacing probe (NHL_MENU_PROBE=1), off by default.
@@ -346,7 +343,7 @@ if(NHLLEGACY_BUILD_TRACE_TOOLS AND WIN32)
 endif()
 
 set_source_files_properties(offline/franchise/live_data.cpp shared/frontend/favorite_schedule.cpp online/client/profile/name_tags.cpp online/client/profile/account.cpp online/client/social/discord_presence.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor")
-target_link_libraries(nhllegacy PRIVATE winhttp)
+target_link_libraries(nhllegacy PRIVATE winhttp bcrypt)
 # timeBeginPeriod (shared/performance/cpu_affinity.cpp).
 target_link_libraries(nhllegacy PRIVATE winmm)
 

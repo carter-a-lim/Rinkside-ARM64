@@ -69,8 +69,9 @@ std::optional<std::vector<uint8_t>> UpgradeRoster(const std::vector<uint8_t>& ol
 // size: 0.33.12's jerseys (stockteamjerseys 787 -> 987 rows: room 843 -> 1043; gear colours 6000 ->
 // 6054 rows: room 6000 -> 11880) made every roster saved before it "damaged".
 // `why` (optional): on false, the first difference that rules the save out (logged at boot).
+// `compatible` is true only for an exact table, field and room match. A malformed file sets both results false.
 bool IsOtherRoom(const std::vector<uint8_t>& db, const std::vector<uint8_t>& current,
-                 std::string* why = nullptr);
+                 std::string* why = nullptr, bool* compatible = nullptr);
 
 // `old_db` on `current`'s room (the result is current.size() bytes): every table's rows as saved,
 // except the stock jersey and gear-colour tables, which are game content and come from `current`.

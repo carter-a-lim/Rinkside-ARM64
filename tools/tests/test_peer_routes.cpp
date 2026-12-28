@@ -3,6 +3,8 @@
 // - Server payloads enter the ProtoTunnel client-id lookup as player packets.
 // - Empty, self, or XLSP loopback addresses become remote-player candidates.
 // - Filtering server traffic also rejects real LAN, public, virtual, or rig peers.
+// - A match server's port is taken for a player's, so after a peer-hosted match the next match's
+//   packets go to the last opponent (production, 2026-12-26: the ports had moved to 17700-27699).
 // A real localhost UDP exchange exercises the receive/remember/send sequence.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -84,6 +86,11 @@ int main() {
       inet_pton(AF_INET, text, &ip);
       Check(nhl::online::ShouldLearnDatagramPeer(ip.s_addr, local, service, loopback), "virtual/LAN/public/rig peer preserved");
     }
+    // Both slots' match ports, first and last (tools/deploy/setup.sh slot_config), and the older range.
+    for (uint16_t port : {17502, 17600, 17699, 17700, 22699, 22700, 27699})
+      Check(nhl::online::IsServerPort(port), "match server port stays with the server");
+    for (uint16_t port : {1000, 3074, 17499, 27700})
+      Check(!nhl::online::IsServerPort(port), "player port goes to the opponent");
     std::puts("RESULT PASS");
   } catch (const std::exception& e) {
     std::printf("RESULT FAIL: %s\n", e.what());

@@ -126,6 +126,10 @@ try {
     Wheel -1; Start-Sleep 1; $wheel = Snap "wheel-down"
     $d = ShotDiff $up $wheel
     Step "mouse wheel down moved the menu ($d sample points differ)" ($d -gt 150)
+    Key 0x31; Key 0x33                                            # 1 / 3 = LT / RT
+    $text = ReadLog $log
+    Step "1 reaches the game as the left trigger" ($text -match "\[menu-kbm\] controller 1 gets lt=255 rt=0 from")
+    Step "3 reaches the game as the right trigger" ($text -match "\[menu-kbm\] controller 1 gets lt=0 rt=255 from")
     Mouse 0x0008 0x0010; Start-Sleep 3; Snap "right-click" | Out-Null   # right click = B
     Step "right click reaches the game as B (2000)" (Got "2000")
     Mouse 0x0002 0x0004; Start-Sleep 3; Snap "left-click" | Out-Null    # left click = A

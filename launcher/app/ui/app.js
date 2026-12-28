@@ -458,6 +458,13 @@
       setText($("#playRankName"), pr.placed ? pr.rank : /\//.test(pr.placement) ? pr.placement + " games played" : pr.placement);
     }
 
+    // Time played on this PC, beside the rank card: the last two weeks and the total.
+    const showPlaytime = supported && S.installed && !!S.playtime_text;
+    show($("#playStats"), showRank || showPlaytime);
+    show($("#playTime"), showPlaytime);
+    setText($("#playTimeRecent"), S.playtime_recent_text || "");
+    setText($("#playTimeTotal"), S.playtime_text || "");
+
     // What's going on online: an open drop-in first (the one to jump into).
     const live = $("#playLive");
     const items = supported && S.installed && !S.classic_rosters ? [...(S.live || [])] : [];
@@ -1025,6 +1032,28 @@
   $("#profRefresh").addEventListener("click", () => { call("refresh_profile"); call("refresh_banners"); });
   $("#leaderBtn").addEventListener("click", () => call("open_leaderboard"));
 
+  // --- Profile: name colours ------------------------------------------------------
+
+  const hex = (n) => "#" + (n & 0xffffff).toString(16).padStart(6, "0");
+  function renderNameColors() {
+    if (page !== "Profile") return;
+    const d = S.name_colors, grid = $("#ncGrid");
+    show($("#nameColors"), !!d);
+    if (!d) return;
+    const name = S.profile.username, busy = S.name_color_equipping;
+    keepFocus(grid, () => rebuild(grid, JSON.stringify([d, name, busy]), () => d.colors.map((c) => {
+      const on = c.id === d.equipped;
+      const note = on ? "In use" : c.id === busy ? "Putting it on..." : c.unlocked && c.id !== "auto" && c.id !== "rank" ? "Use this one" : c.how;
+      const glow = c.glow === null ? "" : `;--nc-glow:${hex(c.glow)}`;
+      return `<button type="button" class="nc-card${on ? " on" : ""}${c.unlocked ? "" : " locked"}" data-id="${esc(c.id)}" aria-pressed="${on}"${c.unlocked ? "" : " disabled"}>` +
+        `<span class="nc-ice${glow ? " glow" : ""}" style="--nc:${hex(c.color)}${glow}">${esc(name)}</span><b>${esc(c.name)}</b><span class="nc-note">${esc(note)}</span></button>`;
+    }).join("")));
+  }
+  $("#ncGrid").addEventListener("click", (e) => {
+    const card = e.target.closest(".nc-card");
+    if (card && !card.disabled && !card.classList.contains("on") && S.name_color_equipping === "") call("equip_name_color", { id: card.dataset.id });
+  });
+
   // --- Profile: banners (the player card backgrounds) -----------------------------
 
   const BANNERS = window.RS_BANNERS || {};
@@ -1133,12 +1162,12 @@
     setText($("#bnMore"), bnAll ? "Show fewer" : `Show all ${rows.length}`);
     $("#bnMore").setAttribute("aria-expanded", String(bnAll));
   }
-  // Rebuilding a grid keeps the keyboard (and controller) on the same banner.
+  // Rebuilding a grid keeps the keyboard (and controller) on the same card.
   function keepFocus(el, change) {
     const at = el.contains(document.activeElement) ? document.activeElement.dataset.id : null;
     change();
     if (at && !el.contains(document.activeElement)) {
-      const card = $$(".bn-card", el).find((c) => c.dataset.id === at);
+      const card = $$("[data-id]", el).find((c) => c.dataset.id === at);
       if (card) card.focus({ preventScroll: true });
     }
   }
@@ -1169,6 +1198,7 @@
   const gfx = (key) => (i) => call("set_graphic", { key, index: i });
   const sel = {
     fps: Select($("#selFps"), gfx("fps")),
+    engine: Select($("#selEngine"), gfx("engine")),
     display: Select($("#selDisplay"), gfx("display")),
     size: Select($("#selSize"), gfx("size")),
     render: Select($("#selRender"), gfx("render")),
@@ -1762,6 +1792,9 @@
       sel.fps.set(S.apple_silicon
         ? ["Mac default", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped"]
         : ["Game default (30 / 60)", "60 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped"], S.fps_index);
+      show($("#engineRow"), S.engine_available);
+      sel.engine.set(["Standard", "New (Beta)"], S.engine_index);
+      show($("#engineFailed"), S.engine_failed);
       sel.display.set(["Windowed", "Borderless", "Fullscreen"], S.display_index);
       sel.size.set(S.window_sizes, S.window_size_index, S.display_index === 0);
       sel.render.set(S.apple_silicon
@@ -2164,6 +2197,7 @@
     renderMusic();
     renderAccount();
     renderProfile();
+    renderNameColors();
     renderBanners();
     renderSettings();
     renderRail();

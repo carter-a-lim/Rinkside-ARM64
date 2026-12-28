@@ -117,6 +117,7 @@ if ($LASTEXITCODE -ne 0) { throw "git submodule update failed" }
 #      that stops the guest output paint pipeline being recreated every paint;
 #      the presenter UI-tick notify; the high guard page read-only for guest
 #      stack walkers; NHL_PERF_TRACE=1 [vk-paint]/[vk-cp] timing lines
+#    - x64: guest threads are not tied to one CPU each (the ARM64 patch does that)
 $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.patch"),
              (Join-Path $repo "tools\sdk\rexglue-netplay-clock.patch"),
              (Join-Path $repo "tools\sdk\rexglue-guest-vblank-rate.patch"),
@@ -154,7 +155,11 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              (Join-Path $repo "tools\sdk\rexglue-vk-resolution-scale-1-5x.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rosetta-vdswap-scalar-zero.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rt-cheaper-passes.patch"),
-             (Join-Path $repo "tools\sdk\rexglue-arm64.patch"))
+             (Join-Path $repo "tools\sdk\rexglue-arm64.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-x64-free-threads.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-exclusive-only-if-allowed.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-vk-texture-table.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-new-frame-wakes-window.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a

@@ -65,9 +65,9 @@ pub fn start(srv: &Arc<Server>, info: ForfeitGame, quitter: String, opponent: Ar
         }
         // Both reports came in: that result counts.
         let Ok(mut no_forfeit) = results::forfeit_decided(game_id, &quitter) else { return };
-        // Both games went down: nobody forfeits.
+        // Both games went down: nobody forfeits, but for a player taken out for being away (the opponent may close the game then).
         let still = srv.player_by_id(opponent.id()).is_some_and(|p| Arc::ptr_eq(&p, &opponent)) && opponent.conn.is_open();
-        if no_forfeit.is_none() && !still {
+        if no_forfeit.is_none() && !still && !results::was_away(game_id, &quitter) {
             no_forfeit = Some("both players dropped");
         }
         if let Some(why) = no_forfeit {

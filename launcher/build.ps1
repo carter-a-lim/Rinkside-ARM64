@@ -20,7 +20,10 @@ $here = $PSScriptRoot
 # Dependencies' source paths end up in the programs (panic messages): name
 # the Cargo home "cargo" there, not the build account's home folder.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
+# The same for the Rust toolchain: with its rust-src component installed, the standard
+# library's paths are the local ones. (Flags are separated by 0x1f.)
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $HOME ".rustup" }
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustupHome=rustup" -join [char]0x1f
 
 Push-Location $here
 try {

@@ -22,6 +22,8 @@ fs.rmSync(dir, { recursive: true, force: true });
 fs.mkdirSync(cfg, { recursive: true });
 fs.mkdirSync(install, { recursive: true });
 fs.writeFileSync(path.join(install, "nhllegacy.exe"), "");
+const compiler = path.join(install, "shaderc_shared.dll");  // The new engine is offered only with it.
+fs.writeFileSync(compiler, "");
 const ini = path.join(install, "nhl_enhancements.ini");
 fs.writeFileSync(ini, "fps_cap=60\n");
 const launcherJson = path.join(cfg, "launcher.json");
@@ -129,6 +131,25 @@ try {
     const v = readIni()[key];
     step(`${id} -> ${key}=${def ? 0 : 1}`, v === (def ? "0" : "1"), `got ${v}`);
   }
+  const shown = (id) => js(`return document.querySelector(${JSON.stringify(id)}).offsetParent !== null;`);
+  step("Graphics engine shows Standard, no note", (await shown("#engineRow")) && (await label("#selEngine")) === "Standard" && !(await shown("#engineFailed")));
+  await pick("#selEngine", "New (Beta)");
+  step("New (Beta) -> direct_renderer=1", readIni().direct_renderer === "1", `got ${readIni().direct_renderer}`);
+  // The game went back to the standard engine (nhl_settings.h SaveDirectRendererFailed).
+  const failed = { ...readIni(), direct_renderer: "0", direct_renderer_failed: "1" };
+  fs.writeFileSync(ini, Object.entries(failed).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+  await sleep(3000);
+  step("the game's switch back shows: Standard and the note", (await label("#selEngine")) === "Standard" && (await shown("#engineFailed")));
+  await js(`document.querySelector("#gfxSec").scrollIntoView({ block: "start" });`);
+  await sleep(300);
+  await shot("5-engine-failed");
+  await pick("#selEngine", "New (Beta)");
+  await sleep(2500);
+  step("picking an engine clears the note", readIni().direct_renderer_failed === "0" && !(await shown("#engineFailed")));
+  fs.rmSync(compiler);
+  await sleep(3000);
+  step("no engine choice without the shader compiler", !(await shown("#engineRow")));
+
   await pick("#selHudCorner", "Bottom left");
   step("Position Bottom left -> hud_corner=2", readIni().hud_corner === "2");
   step("fps_cap kept", readIni().fps_cap === "60");

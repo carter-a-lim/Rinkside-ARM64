@@ -667,7 +667,7 @@ impl Hut {
 
     /// stickerBookSearch: the caller's collection, filtered as the game asks.
     pub async fn sticker_search(&self, user: i64, q: &StickerBookSearchRequest) -> R<Vec<CardData>> {
-        let mut sql = format!("SELECT h.* FROM hut_cards h INNER JOIN fcc_leagues l ON {OWN_TEAM} = l.teamid \
+        let mut sql = format!("SELECT h.* FROM hut_cards h LEFT JOIN fcc_leagues l ON {OWN_TEAM} = l.teamid \
             WHERE h.user_id = $1::bigint AND h.deck_type = $2::int");
         let mut a = vec![user.to_string(), deck(DECK_STICKERBOOK).to_string()];
         let mut add = |sql: &mut String, frag: &str, v: String| {
@@ -679,6 +679,8 @@ impl Hut {
             0 => None,
             3 => one(CardSubType::CARDHOUSE_CARD_TYPE_STAFF_HEADCOACH),
             101 => one(CardSubType::CARDHOUSE_CARD_TYPE_CUSTOM_BADGE),
+            // My Collection > Jerseys: home and away.
+            102 => one(CardSubType::CARDHOUSE_CARD_TYPE_CUSTOM_KIT),
             103 => one(CardSubType::CARDHOUSE_CARD_TYPE_CUSTOM_STADIUM),
             130..=135 => one(CardSubType((q.collection_search_card_type.0 - 130) as i16)),
             136 => Some(super::FIELD_PLAYER_TYPES.to_vec()),

@@ -5,6 +5,7 @@
 //! BOARDS_TTL: a stale answer is served while the next one is fetched in the background.
 
 use crate::error::Result;
+use crate::name_color;
 use crate::py::{self, now};
 use crate::records::Records;
 use crate::spectate::blaze_apis;
@@ -170,14 +171,47 @@ impl Leaders {
         Ok(all.into_iter().map(|l| (l.name.clone(), l.places[0].json())).collect())
     }
 
-    /// A profile (Records::player) with a leader's name tag in place of the rank's or role's, and
+    /// The places an account leads, best first.
+    pub fn places(&self, records: &Records, username: &str) -> Result<Vec<Place>> {
+        Ok(self.top(records)?.get(&py::lower(username)).map(|l| l.places.clone()).unwrap_or_default())
+    }
+
+    /// The leaders' colours for the menus: name -> tag, without those who picked another kind of colour.
+    pub fn menu_tags(&self, records: &Records) -> Result<Map<String, Value>> {
+        let top = self.top(records)?;
+        let names: Vec<String> = top.values().map(|l| l.name.clone()).collect();
+        let picked = records.accounts.picked_color(&names)?;
+        let mut out = Map::new();
+        for l in top.values() {
+            if !picked.contains(&py::lower(&l.name)) {
+                out.insert(l.name.clone(), l.places[0].tag());
+                continue;
+            }
+            let p = self.profile(records, &l.name)?;
+            let id = p["name_color"].as_str().unwrap_or("");
+            if id == name_color::AUTO || name_color::place_of(id).is_some() {
+                out.insert(l.name.clone(), p["tag"].clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// A profile (Records::player) with a leader's name tag in place of the rank's or role's (unless
+    /// they picked one of those), and
     /// "leader": their places, best first ([] for everyone else).
     pub fn profile(&self, records: &Records, username: &str) -> Result<Map<String, Value>> {
         let mut p = records.player(username)?;
         let top = self.top(records)?;
         let leader = top.get(&py::lower(p["username"].as_str().unwrap_or("")));
-        if let Some(l) = leader {
-            p.insert("tag".into(), l.places[0].tag());
+        let picked = p["name_color"].as_str().unwrap_or("").to_string();
+        let held = name_color::place_of(&picked).and_then(|n| leader?.places.iter().find(|x| x.place == n));
+        if let Some(place) = held {
+            p.insert("tag".into(), place.tag());
+        } else if picked == name_color::AUTO || name_color::place_of(&picked).is_some() {
+            p.insert("name_color".into(), json!(name_color::AUTO));
+            if let Some(l) = leader {
+                p.insert("tag".into(), l.places[0].tag());
+            }
         }
         p.insert("leader".into(), leader.map_or_else(|| json!([]), |l| l.places.iter().map(Place::json).collect()));
         Ok(p)

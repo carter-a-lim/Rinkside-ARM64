@@ -173,7 +173,6 @@ fn online_listing(app: &App) -> Result<Value> {
     py::sort_lower(&mut names);
     let pics = app.accounts.avatars(&names)?;
     let verified = app.accounts.verified_names(&names)?;
-    let top = app.leaders.top(&app.records)?;
     let players: Vec<Value> = names
         .iter()
         .map(|n| {
@@ -183,7 +182,7 @@ fn online_listing(app: &App) -> Result<Value> {
         })
         .collect();
     // The leaderboards' leaders, online or not, with the colour their names have on the game's menus.
-    let leaders: Map<String, Value> = top.values().map(|l| (l.name.clone(), l.places[0].tag())).collect();
+    let leaders: Map<String, Value> = app.leaders.menu_tags(&app.records)?;
     let mut out = json!({"players": players, "in_game": app.tunnel.online_count()});
     if !leaders.is_empty() {
         out["leaders"] = Value::Object(leaders);

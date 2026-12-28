@@ -148,7 +148,7 @@ The redirector's own build (`/opt/nhl/redirector/build`) changes only by hand (c
 
 **Firewall:** slot b's core port, TCP 16768, must be open in the cloud firewall (the VM's
 own is opened by `setup.sh`). UDP 17600-27699 already is: slot a's game servers use
-17700-22699, slot b's 22700-27699. TCP on the same range carries each relay's spectator stream
+17600-17799, slot b's 17800-17999. TCP on the same range carries each relay's spectator stream
 and players' faceoff checkpoints: open it too (`setup.sh` opens the VM's own). The slots' APIs
 (TCP 8082 / 8083) answer on loopback only: from another PC (`tools/e2e/rink_observer.ps1`) use an
 SSH tunnel, e.g. `ssh -L 8082:127.0.0.1:8082 <user>@<name>`, and `-BlazeApi http://127.0.0.1:8082/nhl14`.

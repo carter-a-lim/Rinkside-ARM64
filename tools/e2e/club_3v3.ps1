@@ -12,6 +12,8 @@
 #   -Lineup          the lineup check instead of a match: both are in one club, Player1 (captain) RW and
 #                    Player2 LW. Player1's 3 vs 3 must reach Player2's copy, and his search must be stopped
 #                    with a message; once Player2 plays LD it must start (Skaters 3)
+#   -Practice 1|2    club practice instead of a match, by Player1 alone or with Player2 of the same club: the
+#                    practice room, Start Practice, side select, and on the ice in step
 #   -ToEnd           play the match to its end (forced goals, then the clock runs out) and check that
 #                    both clubs' record and Online Season count it
 #   -Hold <s>        stop at the main menu for that long (pads: out\online-local\p<N>\pad.txt; a file
@@ -31,6 +33,7 @@ param(
     [int]$PlaySeconds = 45,
     [int]$Hold = 0,
     [switch]$Lineup,
+    [ValidateSet(0, 1, 2)][int]$Practice = 0,
     [switch]$ToEnd,
     [string]$Lock = "default",
     [int]$Budget = 480
@@ -147,7 +150,7 @@ sys.path.insert(0, sys.argv[1])
 import ui_patch
 game = pathlib.Path(sys.argv[2])
 for path, patch, _ in ui_patch.PATCHES:
-    if path in (ui_patch.CUSTOM_LIBRARY, ui_patch.CLUB_DRESSING_ROOM, ui_patch.CLUB_CAMPUS_MENU):
+    if path in (ui_patch.CUSTOM_LIBRARY, ui_patch.CLUB_DRESSING_ROOM, ui_patch.CLUB_CAMPUS_MENU, ui_patch.SIDE_SELECT):
         target = game / "_mods" / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(patch((game / "_compiled" / path).read_bytes())[0])
@@ -184,10 +187,18 @@ function StartPg {
 }
 # From the main menu to the club's dressing room: EASHL is five down (Featured).
 function ToDressingRoom([int[]]$who) {
+    Pause 1.5  # a press while the menu still slides in is heard but moves nothing
     foreach ($n in $who) { for ($i = 1; $i -le 5; $i++) { Press $n "DOWN 100" "mainMenuItems::handleEvent"; Pause 0.4 } }
     Go "club campus" $who @("wait 500", "A 150") "clubcampusmenu\.big[\s\S]*ClubCampusMenu::OnShowMenuCallback" 40
     Go "EASHL Seasons" $who @("wait 1500", "A 150") "seasonalplayhub\.big[\s\S]*onAnimateInComplete"
     Go "the dressing room" $who @("wait 2500", "A 150") "clubdressroomscreen\.big[\s\S]*OnSettingChanged, key = CAP" 40
+}
+# From the main menu to the club's practice room: Practice is one below EASHL Seasons.
+function ToPracticeRoom([int[]]$who) {
+    Pause 1.5  # a press while the menu still slides in is heard but moves nothing
+    foreach ($n in $who) { for ($i = 1; $i -le 5; $i++) { Press $n "DOWN 100" "mainMenuItems::handleEvent"; Pause 0.4 } }
+    Go "club campus" $who @("wait 500", "A 150") "clubcampusmenu\.big[\s\S]*ClubCampusMenu::OnShowMenuCallback" 40
+    Go "the practice room" $who @("wait 1500", "DOWN 150", "wait 700", "shot p_02_hub", "wait 1500", "A 150") "clubdressroomscreen\.big[\s\S]*OnSettingChanged, key = CAP" 40
 }
 # Player $n, highlighted on the bench, goes $ups rows up and takes that position (POS: C 1, RW 2, LW 3,
 # RD 4, LD 5, G 6; the bench's first row is one below G).
@@ -195,6 +206,12 @@ function TakePosition([int]$n, [int]$pos) {
     $before = @(Select-String -Path $blazeLog -Pattern "Player$n sets POS=$pos" -ErrorAction SilentlyContinue).Count
     Send $n (@("wait 1000") + @("UP 150", "wait 500") * (7 - $pos) + @("A 150"))
     Until "Player$n at position $pos" 20 { @(Select-String -Path $blazeLog -Pattern "Player$n sets POS=$pos" -ErrorAction SilentlyContinue).Count -gt $before }
+}
+# Player $n, on the practice room's bench, takes a practice spot (POS 7 and up, 7 the top one): Player1 the
+# top one, Player2 the one just above the bench.
+function TakeSpot([int]$n) {
+    Send $n (@("wait 1000") + @("UP 150", "wait 500") * $(if ($n -eq 1) { 6 } else { 1 }) + @("A 150"))
+    Until "Player$n in a practice spot" 20 { Blaze "Player$n sets POS=([7-9]|1\d)" }
 }
 # The captain's Room Captain's Options: third row to 3 vs 3, Accept.
 function PickThree([int]$n) {
@@ -252,7 +269,7 @@ try {
         Sql ("WITH c AS (INSERT INTO clubs (name, settings, created) VALUES ('Rig Club $n', '{}', 1700000000) RETURNING club_id) " +
              "INSERT INTO club_members (user_id, name, club_id, status, since) SELECT $(BlazeId "Player$n"), 'Player$n', club_id, 2, 1700000000 FROM c") | Out-Null
     }
-    if ($Lineup) { Sql "UPDATE club_members SET club_id = (SELECT min(club_id) FROM clubs), status = 1 WHERE name = 'Player2'" | Out-Null }
+    if ($Lineup -or $Practice) { Sql "UPDATE club_members SET club_id = (SELECT min(club_id) FROM clubs), status = 1 WHERE name = 'Player2'" | Out-Null }
     $last = @{ 1 = -9; 2 = -9 }
     Until "past the title" 150 {
         foreach ($n in 1..2) {
@@ -274,8 +291,40 @@ try {
         while ($clock.Elapsed.TotalSeconds -lt $end -and -not (Test-Path $stop)) { Pause 1 }
         throw "held"
     }
-    ToDressingRoom 1
-    if ($Lineup) {
+    if ($Practice) {
+        $who = 1..$Practice
+        ToPracticeRoom $who
+        foreach ($n in $who) { TakeSpot $n }
+        Shots "05_room"
+        Pause 2
+        Send 1 @("X 150")
+        Until "the practice game" 40 { Blaze $(if ($Practice -eq 1) { "match: Player1 practices alone" } else { "match: Player[12] (\(host\) vs|joins open game|practices alone)" }) }
+        Until "side select" 40 { @($who | Where-Object { (LogText $_) -notmatch "nhlsideselectscreen\.big[\s\S]*onAnimateInComplete" }).Count -eq 0 }
+        # Longer than CLUBS_CHECK_GROUP_DELAY_SECONDS (3 s), after which the game used to leave with one player.
+        Pause 6
+        Shots "08_sides"
+        foreach ($n in $who) { Verdict "Player$n's side select keeps the session" ((LogText $n) -notmatch "does not meet the minimum number of users") }
+        # A side each (away, home), then Set Ready.
+        foreach ($n in $who) { Send $n @($(if ($n -eq 1) { "LEFT 150" } else { "RIGHT 150" }), "wait 800", "shot p_08_side", "wait 800") }
+        Pause 2
+        for ($try = 1; -not (Blaze "advanceGameState"); $try++) {
+            if ($try -gt 8) { throw "never left side select" }
+            foreach ($n in $who) { Send $n @("wait 1000", "A 150") }
+            for ($i = 0; $i -lt 8 -and -not (Blaze "advanceGameState"); $i++) { Pause 0.5 }
+        }
+        Until "loaded" 90 { Blaze "All players are done loading" }
+        Pause 5
+        for ($i = 1; $i -le [Math]::Ceiling($PlaySeconds / 8); $i++) {
+            foreach ($n in $who) { Send $n @("LX 24000 1500", "LY 24000 1500", "A", "LX -24000 1500", "LY -24000 1500", "X", "wait 1600", "shot p_10_play$i") }
+            Pause 8
+        }
+        Verdict "practice with $Practice player(s) is on the ice after $PlaySeconds s" (-not (Blaze "game \d+: Player\d left|Player\d: disconnected"))
+        foreach ($n in $who) {
+            $behind = [regex]::Matches((LogText $n), "\[sync-check\] record .*out of step|\[sync-vote\].*out of step").Count
+            Verdict "Player$n stayed in step" ($behind -eq 0) "$behind line(s)"
+        }
+    } elseif ($Lineup) {
+        ToDressingRoom 1
         TakePosition 1 2
         ToDressingRoom 2
         TakePosition 2 3
@@ -304,6 +353,7 @@ try {
         Shots "07_searching"
         Pause 2
     } else {
+        ToDressingRoom 1
         ToDressingRoom 2
         foreach ($n in 1..2) { TakePosition $n 1 }
         Pause 2

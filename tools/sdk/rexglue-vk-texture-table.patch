@@ -1,0 +1,28 @@
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -653,6 +653,10 @@
+     XE_UI_VULKAN_FEATURE(shaderCullDistance)
+     XE_UI_VULKAN_FEATURE(sparseBinding)
+     XE_UI_VULKAN_FEATURE(sparseResidencyBuffer)
++    // For a title's own renderer, which asks the physical device what it supports.
++    enabled_features.textureCompressionBC = supported_features.textureCompressionBC;
++    enabled_features.shaderSampledImageArrayDynamicIndexing =
++        supported_features.shaderSampledImageArrayDynamicIndexing;
+   }
+ 
+   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+@@ -660,6 +664,14 @@
+       XE_UI_VULKAN_FEATURE_2(features_1_2, samplerMirrorClampToEdge);
+       XE_UI_VULKAN_FEATURE_2(features_1_2, uniformBufferStandardLayout);
+       XE_UI_VULKAN_FEATURE_2(features_1_2, scalarBlockLayout);
++      // One table with every texture, for a title's own renderer.
++      const VkPhysicalDeviceVulkan12Features& has = features_1_2.supported;
++      VkPhysicalDeviceVulkan12Features& use = features_1_2.enabled;
++      use.runtimeDescriptorArray = has.runtimeDescriptorArray;
++      use.descriptorBindingPartiallyBound = has.descriptorBindingPartiallyBound;
++      use.descriptorBindingSampledImageUpdateAfterBind =
++          has.descriptorBindingSampledImageUpdateAfterBind;
++      use.descriptorBindingUpdateUnusedWhilePending = has.descriptorBindingUpdateUnusedWhilePending;
+     }
+   } else {
+     if (ext_1_2_KHR_sampler_mirror_clamp_to_edge) {

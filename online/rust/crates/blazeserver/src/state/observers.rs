@@ -236,6 +236,7 @@ pub fn refusal(cfg: &Config, g: &Game) -> Option<u16> {
 /// As `refusal`; `admitted`: the player may join this private or friends' game
 /// (join_access::may_join), so its lobby settings do not keep them out.
 pub fn refusal_for(cfg: &Config, g: &Game, admitted: bool) -> Option<u16> {
+    if g.roster_save.active() { return Some(403); }
     let d = &g.data;
     if !matches!(d.game_state, GameState::INITIALIZING | GameState::PRE_GAME | GameState::IN_GAME) {
         return Some(409);

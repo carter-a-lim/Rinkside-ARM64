@@ -255,11 +255,16 @@ fn club(c: &mut Client, name: &str, abbr: &str) -> Result<i128, String> {
 
 /// An EASHL game (ClubRules set) of `mode`, the second player joined, started when `play`.
 fn eashl_game(host: &mut Client, guest: &mut Client, mode: &str, play: bool) -> Result<i128, String> {
+    eashl_game_of(host, guest, mode, play, "0")
+}
+
+/// ... `practice`: the club whose practice it is, "0" for a match.
+fn eashl_game_of(host: &mut Client, guest: &mut Client, mode: &str, play: bool, practice: &str) -> Result<i128, String> {
     // client::create_game's request with ClubRules among the attributes (`with` adds, it does not replace).
     let mut req = Struct::new();
     for (t, v) in client::create_game(mode, 12).fields {
         req.fields.push((t, if t == blaze_proto::tdf::tag("ATTR") {
-            client::str_map(&[("ClubRules", "1"), ("OSDK_gameMode", mode), ("OSDK_rosterVersion", "harness")])
+            client::str_map(&[("ClubIDPractice", practice), ("ClubRules", "1"), ("OSDK_gameMode", mode), ("OSDK_rosterVersion", "harness")])
         } else { v }));
     }
     let gid = ok(host, "GameManager.createGame", req)?.int("GID").unwrap_or(-1);
@@ -518,6 +523,16 @@ pub fn db(report: &Report, core: SocketAddr, fake: &FakeMatch, pg: &Pg) {
         leave(&mut away, gid)?;
         leave(&mut home, gid)?;
 
+        // A club's practice: its report is answered, and counts nowhere.
+        let gid = eashl_game_of(&mut home, &mut away, "3", true, &ca.to_string())?;
+        for c in [&mut home, &mut away] {
+            submit(c, gid, "gameType3", lines(), None, false)?;
+        }
+        let kept = pg.sql(&format!("SELECT (SELECT count(*) FROM eashl_games WHERE game_id = {gid}) + (SELECT count(*) FROM reports_otp WHERE game_id = {gid})")).map_err(e)?;
+        report.check("EASHL practice: its report is answered but not stored or counted", kept == "0", format!("{kept} rows"));
+        leave(&mut away, gid)?;
+        leave(&mut home, gid)?;
+
         // A lobby that never started: noted, nothing recorded.
         let gid = eashl_game(&mut home, &mut away, "5", false)?;
         let lines = vec![(h as u64, pro("ea_home", 0, 1, 0, 0, (4, 1, 1, 0, 0, 0), true)), (a as u64, pro("ea_away", 1, 0, 0, 0, (1, 0, 0, 0, 0, 0), true))];
@@ -549,6 +564,17 @@ pub fn db(report: &Report, core: SocketAddr, fake: &FakeMatch, pg: &Pg) {
             format!("{:?}", v.first().map(|x| &x.1[28..36])));
         let (_, v) = stats(&mut home, "StatPerformanceTrackerRankedOTP", &[h as i128], &[("pos", 4)])?;
         report.check("EASHL walkover: not a ranked game", v.first().is_some_and(|x| x.1[0] == "0" && x.1[5] == "0"), format!("{:?}", v.first().map(|x| &x.1[..9])));
+
+        // Matches lost by being away from the controller (components/afk_kick.rs): one as a centre, one as a goalie, and one
+        // whose walkover was recorded before, which is the loss alone.
+        pg.sql(&format!("INSERT INTO eashl_games (game_id, created) VALUES (900004, 0), (900005, 0); \
+            INSERT INTO afk_losses (game_id, user_id, post) VALUES (900004, {h}, 4), (900005, {h}, 0), (900001, {h}, 4)")).map_err(e)?;
+        let away = centre(&mut home)?;
+        report.check("EASHL away: a centre's game and loss, and no win in a match won by walkover before", away == [after[0] + 1, after[1] - 1, after[2] + 2],
+            format!("{after:?} {away:?}"));
+        let (_, v) = stats(&mut home, "StatPerformanceTracker", &[h as i128], &[("pos", 0)])?;
+        report.check("EASHL away: a goalie's game and loss", v.first().is_some_and(|x| [&x.1[28], &x.1[33], &x.1[34]] == ["2", "1", "1"]),
+            format!("{:?}", v.first().map(|x| &x.1[28..36])));
         Ok(())
     });
 }

@@ -1,6 +1,6 @@
 //! A Team Play match that ends because one team has nobody left in it (every copy ends it then). The games send no
 //! result for it, so no report counts it; the players still there get a win, and level XP for the part they played
-//! (eashl_stats.rs adds both up). Their stats, and the leavers' record, stay as they are.
+//! (eashl_stats.rs adds both up). Their stats, and the leavers' record, stay as they are. A practice gives nothing.
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ fn xp(played: f64, minutes: f64) -> (i64, i64) {
 pub fn settle(srv: &Arc<Server>, g: &mut Game, played: Option<f64>, forfeited: bool) {
     let Some(winners) = g.mid.take_walkover() else { return };
     let id = g.id();
-    if forfeited || srv.link.failed(g.uuid()) {
+    if forfeited || g.is_practice() || srv.link.failed(g.uuid()) {
         return;
     }
     let minutes = g.attr("PeriodLength").and_then(|m| m.parse::<f64>().ok()).filter(|m| *m > 0.0).unwrap_or(5.0);

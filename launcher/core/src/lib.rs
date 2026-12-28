@@ -20,6 +20,7 @@ pub mod roster_saves;
 pub mod mover;
 pub mod packs;
 pub mod paths;
+pub mod playtime;
 pub mod runner;
 pub mod updater;
 

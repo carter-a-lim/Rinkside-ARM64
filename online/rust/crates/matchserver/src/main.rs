@@ -25,6 +25,7 @@ mod leaders;
 mod listings;
 mod log;
 mod moderation;
+mod name_color;
 mod namefilter;
 mod presence;
 mod py;

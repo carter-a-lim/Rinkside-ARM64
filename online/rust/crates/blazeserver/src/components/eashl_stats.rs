@@ -505,11 +505,12 @@ pub async fn board_players(srv: &Server, goalies: bool, period: Period) -> Resul
     let of = |g: &Group, pos: i64, from: Option<&str>| count_sql(&columns, &games, g, forfeits, &since, from).replace("$1::numeric", "u.user_id").replace("$2::int", &pos.to_string());
     let (one, xp) = (of(&g, pos, period.since()), of(&xp, ALL_POSITIONS, None));
     let at = at_position(pos);
-    // A period's players: also those whose only games in it were walkovers.
+    // A period's players: also those whose only games in it were walkovers or lost by being away.
     let who = match period.since() {
         None => format!("SELECT DISTINCT user_id FROM reports_otp WHERE {at} AND game_id IN (SELECT game_id FROM eashl_games)"),
         Some(from) => format!("SELECT user_id FROM reports_otp WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games) \
-            UNION SELECT user_id FROM eashl_walkovers WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games)"),
+            UNION SELECT user_id FROM eashl_walkovers WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games) \
+            UNION SELECT user_id FROM afk_losses WHERE {at} AND created_at >= {from} AND game_id IN (SELECT game_id FROM eashl_games)"),
     };
     let sql = format!("SELECT CAST(u.user_id AS BIGINT), COALESCE(k.name, m.name, u.user_id::text), COALESCE(c.name, ''), x.*, l.xp \
         FROM ({who}) u \
@@ -586,13 +587,15 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forf
     // Matches won because every opponent left (state/walkover.rs), but for one its reports count after all.
     // Each is a game and a win, a skater's or a goalie's.
     let walkover_wins = |only: &str| format!("(SELECT COUNT(*) FROM unreported WHERE {eashl}post IS NOT NULL{only} AND {AT_ASKED}{rank_filter})");
+    // Matches lost by being away from the controller (afk_kick.rs), whatever was reported: a game and a loss each.
+    let afk = |only: &str| format!("(SELECT COUNT(*) FROM away WHERE {eashl}post IS NOT NULL{only} AND {AT_ASKED}{rank_filter})");
     let select: Vec<String> = g.stats.iter().map(|s| {
         let x = match s.2 {
-            Kind::Games => format!("COUNT(*) + {}", walkover_wins("")),
+            Kind::Games => format!("COUNT(*) + {} + {}", walkover_wins(""), afk("")),
             Kind::Sum("swin") => format!("COALESCE(SUM(swin), 0) + {}", walkover_wins(" AND post <> 0")),
             Kind::Sum("gwin") => format!("COALESCE(SUM(gwin), 0) + {}", walkover_wins(" AND post = 0")),
             Kind::Sum(c) => format!("COALESCE(SUM({c}), 0)"),
-            Kind::SkaterLoss => "COUNT(*) FILTER (WHERE post <> 0 AND COALESCE(swin, 0) = 0 AND NOT substitute)".into(),
+            Kind::SkaterLoss => format!("COUNT(*) FILTER (WHERE post <> 0 AND COALESCE(swin, 0) = 0 AND NOT substitute) + {}", afk(" AND post <> 0")),
             Kind::SkaterOvertimeLoss => {
                 let overtime = if games.contains("ovrt") && games.contains("shoo") {
                     "game_id IN (SELECT game_id FROM games WHERE ovrt > 0 OR shoo > 0)"
@@ -601,7 +604,7 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forf
                 };
                 format!("COUNT(*) FILTER (WHERE post <> 0 AND COALESCE(swin, 0) = 0 AND {overtime} AND NOT substitute)")
             }
-            Kind::GoalieLoss => "COUNT(*) FILTER (WHERE post = 0 AND COALESCE(gwin, 0) = 0 AND COALESCE(got, 0) = 0 AND NOT substitute)".into(),
+            Kind::GoalieLoss => format!("COUNT(*) FILTER (WHERE post = 0 AND COALESCE(gwin, 0) = 0 AND COALESCE(got, 0) = 0 AND NOT substitute) + {}", afk(" AND post = 0")),
             Kind::Xp => format!("COALESCE(SUM({}) FILTER (WHERE created_at >= TIMESTAMP '{since}'), 0) \
                 + COALESCE((SELECT SUM(xp_game + xp_win) FROM unreported WHERE created_at >= TIMESTAMP '{since}'), 0)", game_xp()),
             Kind::LastXp(part) => format!("COALESCE((SELECT {part}_xp FROM latest), 0)"),
@@ -623,8 +626,9 @@ fn count_sql(columns: &HashSet<String>, games: &HashSet<String>, g: &Group, forf
         String::new()
     };
     let from = from.map(|f| format!(" AND created_at >= {f}")).unwrap_or_default();
-    format!("WITH mine AS MATERIALIZED (SELECT game_id, created_at, post, {substitute} AS substitute{read} \
-        FROM reports_otp WHERE user_id = $1::numeric{from} AND {played}), \
-        unreported AS (SELECT * FROM eashl_walkovers WHERE user_id = $1::numeric{from} AND game_id NOT IN (SELECT game_id FROM mine)){latest} \
+    format!("WITH away AS MATERIALIZED (SELECT * FROM afk_losses WHERE user_id = $1::numeric{from}), \
+        mine AS MATERIALIZED (SELECT game_id, created_at, post, {substitute} AS substitute{read} \
+        FROM reports_otp WHERE user_id = $1::numeric{from} AND game_id NOT IN (SELECT game_id FROM away) AND {played}), \
+        unreported AS (SELECT * FROM eashl_walkovers WHERE user_id = $1::numeric{from} AND game_id NOT IN (SELECT game_id FROM mine) AND game_id NOT IN (SELECT game_id FROM away)){latest} \
         SELECT {} FROM mine WHERE {AT_ASKED} LIMIT 1", select.join(", "))
 }

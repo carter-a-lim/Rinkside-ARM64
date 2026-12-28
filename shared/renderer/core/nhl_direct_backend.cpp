@@ -1,0 +1,433 @@
+#include "shared/renderer/core/nhl_direct_backend.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <rex/cvar.h>
+#include <rex/logging.h>
+#include <rex/system/xmemory.h>
+#include <rex/system/xthread.h>
+#include <rex/thread.h>
+#include <rex/ui/vulkan/device.h>
+#include <rex/ui/vulkan/instance.h>
+#include <rex/ui/vulkan/presenter.h>
+#include <rex/ui/vulkan/provider.h>
+
+#include "shared/renderer/core/frame_log.h"
+#include "shared/renderer/core/nhl_present_pacing.h"
+#include "shared/renderer/core/nhl_settings.h"
+#include "shared/renderer/core/nhl_vk_backend.h"
+#include "shared/renderer/direct/command_reader.h"
+#include "shared/renderer/direct/renderer.h"
+#include "shared/renderer/direct/shader_store.h"
+
+REXCVAR_DECLARE(bool, async_shader_compilation);
+REXCVAR_DECLARE(bool, vsync);
+REXCVAR_DECLARE(int32_t, anisotropic_override);
+REXCVAR_DECLARE(int32_t, draw_resolution_scale_x);
+REXCVAR_DECLARE(bool, draw_resolution_scale_1_5x);
+REXCVAR_DECLARE(std::string, readback_resolve);
+REXCVAR_DECLARE(bool, shadow_filter_linear);
+
+namespace nhl::graphics {
+namespace {
+
+using rex::memory::Memory;
+using namespace std::chrono_literals;
+
+// Which pages of guest memory were written since we last looked. Any thread writes, the renderer's thread reads.
+class MemoryWatch {
+ public:
+  explicit MemoryWatch(Memory& memory) : memory_(memory) {
+    handle_ = memory_.RegisterPhysicalMemoryInvalidationCallback(&OnWrite, this);
+  }
+  ~MemoryWatch() { memory_.UnregisterPhysicalMemoryInvalidationCallback(handle_); }
+
+  void Watch(uint32_t address, uint32_t size, bool copy) {
+    if (copy) ForEachWord(address, size, [&](uint32_t word, uint64_t bits) { copies_[word].fetch_or(bits, std::memory_order_relaxed); });
+    memory_.EnablePhysicalMemoryAccessCallbacks(address, size, true, false);
+    ++calls;
+  }
+
+  // Calls written(address, size) for everything that changed.
+  template <typename F>
+  void Collect(F&& written) {
+    if (!any_.load(std::memory_order_acquire)) return;
+    any_.store(false, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    for (uint32_t group = 0; group < kWords / 64; ++group) {
+      for (uint64_t words = groups_[group].exchange(0, std::memory_order_acq_rel); words; words &= words - 1) {
+        const uint32_t word = group * 64 + uint32_t(std::countr_zero(words));
+        uint64_t bits = dirty_[word].exchange(0, std::memory_order_acq_rel);
+        while (bits) {
+          const uint32_t first = uint32_t(std::countr_zero(bits)), count = uint32_t(std::countr_one(bits >> first));
+          written((word * 64 + first) << kPageBits, count << kPageBits);
+          bits &= count == 64 ? 0 : ~(((uint64_t(1) << count) - 1) << first);
+        }
+      }
+    }
+  }
+
+  uint64_t calls = 0;
+
+ private:
+  static constexpr uint32_t kPageBits = 12, kWords = (nhl::direct::kMemorySize >> kPageBits) / 64;
+
+  template <typename F>
+  static void ForEachWord(uint32_t address, uint32_t size, F&& f) {
+    if (!size || address >= nhl::direct::kMemorySize) return;
+    const uint32_t first = address >> kPageBits;
+    const uint32_t last = (address + std::min(size, nhl::direct::kMemorySize - address) - 1) >> kPageBits;
+    for (uint32_t word = first >> 6; word <= last >> 6; ++word) {
+      uint64_t bits = ~uint64_t(0);
+      if (word == first >> 6) bits &= ~uint64_t(0) << (first & 63);
+      if (word == last >> 6) bits &= ~uint64_t(0) >> (63 - (last & 63));
+      f(word, bits);
+    }
+  }
+
+  // Runs on the writing thread, before the write, with the SDK's memory lock held.
+  static std::pair<uint32_t, uint32_t> OnWrite(void* context, uint32_t address, uint32_t size, bool exact) {
+    auto& self = *static_cast<MemoryWatch*>(context);
+    if (!size || address >= nhl::direct::kMemorySize) return {0, UINT32_MAX};
+    size = std::min(size, nhl::direct::kMemorySize - address);
+    uint32_t first = address >> kPageBits, last = (address + size - 1) >> kPageBits;
+    // These pages no longer hold a picture made by the GPU.
+    ForEachWord(address, size, [&](uint32_t word, uint64_t bits) { self.copies_[word].fetch_and(~bits, std::memory_order_relaxed); });
+    if (!exact) {
+      // Each caught write is slow, so give up to 256 KB around it free at once. Not pictures made by the GPU: for them
+      // a write means that the picture is gone.
+      if (const uint32_t bit = first & 63) {
+        const uint64_t before = self.copies_[first >> 6].load(std::memory_order_relaxed) & ((uint64_t(1) << bit) - 1);
+        first = (first & ~63u) + (before ? 64 - uint32_t(std::countl_zero(before)) : 0);
+      }
+      if (const uint32_t bit = last & 63; bit != 63) {
+        const uint64_t after = self.copies_[last >> 6].load(std::memory_order_relaxed) & (~uint64_t(0) << (bit + 1));
+        last = (last & ~63u) + (after ? uint32_t(std::countr_zero(after)) - 1 : 63);
+      }
+    }
+    const uint32_t start = first << kPageBits, length = (last - first + 1) << kPageBits;
+    ForEachWord(start, length, [&](uint32_t word, uint64_t bits) {
+      self.dirty_[word].fetch_or(bits, std::memory_order_acq_rel);
+      self.groups_[word >> 6].fetch_or(uint64_t(1) << (word & 63), std::memory_order_acq_rel);
+    });
+    self.any_.store(true, std::memory_order_seq_cst);
+    return {start, length};
+  }
+
+  Memory& memory_;
+  void* handle_;
+  std::atomic<bool> any_{false};
+  std::array<std::atomic<uint64_t>, kWords> dirty_{}, copies_{};
+  std::array<std::atomic<uint64_t>, kWords / 64> groups_{};
+};
+
+std::filesystem::path ShaderFolder() {
+  const char* folder = std::getenv("NHL_DIRECT_SHADERS");
+  return folder ? folder : "direct_shaders";
+}
+
+// Whether the player's choice in the settings started this renderer, not NHL_DIRECT_RENDERER.
+bool g_from_settings = false;
+
+// Beside the shaders from the start until the first pictures are shown. Still there at the next launch: the game died.
+std::filesystem::path StartingFile() { return ShaderFolder() / "starting"; }
+constexpr uint32_t kStartedAfterFrames = 60;
+
+void RemoveStartingFile() {
+  std::error_code ignored;
+  if (g_from_settings) std::filesystem::remove(StartingFile(), ignored);
+}
+
+void Failed(const char* why) {
+  REXLOG_ERROR("[nhl-direct] {}", why);
+  if (g_from_settings) nhl::SaveDirectRendererFailed();
+  RemoveStartingFile();
+}
+
+[[noreturn]] void DeviceLost() {
+  Failed("graphics device lost");
+  rex::FatalError(g_from_settings ? "The new graphics engine stopped working on this PC. Start the game again: it will use the standard engine."
+                                  : "Graphics device lost in the direct renderer");
+}
+
+class DirectCommandProcessor final : public rex::graphics::CommandProcessor, public nhl::direct::CommandReader::Host {
+ public:
+  DirectCommandProcessor(rex::graphics::GraphicsSystem* graphics, rex::system::KernelState* kernel, const rex::ui::vulkan::VulkanDevice* device)
+      : CommandProcessor(graphics, kernel), device_(device) {}
+
+  // Before Initialize, so that the shipping renderer can still take over. False: it can't run here, and why is in the log.
+  bool Start();
+
+  bool Initialize() override {
+    worker_running_ = true;
+    worker_thread_ = rex::system::object_ref<rex::system::XHostThread>(new rex::system::XHostThread(kernel_state_, 256 * 1024, 0, [this] {
+      Main();
+      return 0;
+    }));
+    worker_thread_->set_name("GPU Commands");
+    worker_thread_->Create();
+    return true;
+  }
+
+  void InitializeShaderStorage(const std::filesystem::path& root, uint32_t title, bool blocking) override {}
+  void InvalidateGpuMemory() override { ForgetMemory(); }
+  void TracePlaybackWroteMemory(uint32_t address, uint32_t size) override { if (renderer_) renderer_->MemoryWritten(address & nhl::direct::kMemoryMask, size); }
+  void RestoreEdramSnapshot(const void*) override {}
+
+  // The SDK's own command loop is not used, so none of its drawing calls come.
+  void IssueSwap(uint32_t, uint32_t, uint32_t) override {}
+
+ protected:
+  bool SetupContext() override { return true; }
+  void ShutdownContext() override {}
+  rex::graphics::Shader* LoadShader(rex::graphics::xenos::ShaderType, uint32_t, const uint32_t*, uint32_t) override { return nullptr; }
+  bool IssueDraw(rex::graphics::xenos::PrimitiveType, uint32_t, IndexBufferInfo*, bool) override { return true; }
+  bool IssueCopy() override { return true; }
+
+ private:
+  void Main();
+  void Stop();
+  void ForgetMemory() { if (renderer_) renderer_->MemoryWritten(0, nhl::direct::kMemorySize); }
+  void CollectWrites() {
+    renderer_->NewCommands();
+    watch_->Collect([&](uint32_t address, uint32_t size) { renderer_->MemoryWritten(address, size); });
+  }
+  void OnSwap();
+  void Report();
+  bool CpuReads(uint32_t address, uint32_t size);
+
+  // From the command reader.
+  void Interrupt(uint32_t processors) override {
+    for (uint32_t i = 0; i < 6; ++i)
+      if (processors >> i & 1) graphics_system_->DispatchInterruptCallback(1, i);
+  }
+  bool Wait(uint32_t milliseconds) override {
+    if (!milliseconds || !REXCVAR_GET(vsync)) rex::thread::MaybeYield();
+    else rex::thread::Sleep(std::chrono::milliseconds(milliseconds));
+    return worker_running_;
+  }
+  void Resumed() override { CollectWrites(); }
+  uint32_t FrameCounter() override { return counter_; }
+
+  const rex::ui::vulkan::VulkanDevice* device_;
+  std::unique_ptr<MemoryWatch> watch_;
+  std::unique_ptr<nhl::direct::ShaderStore> shaders_;
+  std::unique_ptr<nhl::direct::Renderer> renderer_;
+  std::unique_ptr<nhl::direct::CommandReader> reader_;
+  std::filesystem::path pipelines_file_;
+  std::unordered_map<uint64_t, uint32_t> read_backs_;
+  uint32_t max_read_back_ = 0, swaps_ = 0;
+  FrameLog frame_log_;
+  nhl::direct::Renderer::Counts last_{};
+  double idle_ = 0, present_wait_ = 0;  // Seconds without commands from the game, and for the window to show a frame.
+  uint64_t last_frames_ = 0, last_calls_ = 0, drawn_ = 0;
+  std::map<std::string, uint32_t> reported_;
+};
+
+bool DirectCommandProcessor::Start() {
+  // Without the compiler every new shader would be missing from the picture.
+  std::string error;
+  if (nhl::direct::CompileWithShaderc("#version 460\nvoid main() {}\n", true, error).empty()) {
+    REXLOG_ERROR("[nhl-direct] no shader compiler: {}", error);
+    return false;
+  }
+  const std::filesystem::path folder = ShaderFolder();
+  shaders_ = std::make_unique<nhl::direct::ShaderStore>(folder, nhl::direct::CompileWithShaderc);
+  pipelines_file_ = folder / "pipelines.bin";
+  std::vector<uint8_t> pipelines;
+  if (std::ifstream in(pipelines_file_, std::ios::binary); in) pipelines.assign(std::istreambuf_iterator<char>(in), {});
+  watch_ = std::make_unique<MemoryWatch>(*memory_);
+
+  nhl::direct::RendererDevice device;
+  device.functions = device_->vulkan_instance()->functions().vkGetInstanceProcAddr;
+  device.instance = device_->vulkan_instance()->instance();
+  device.physical = device_->physical_device();
+  device.device = device_->device();
+  device.queue_family = device_->queue_family_graphics_compute();
+  // On the SDK's submission thread, which keeps the order: the window's thread holds the queue while Windows shows a frame.
+  device.submit = [this](const VkSubmitInfo& info, VkFence fence) {
+    device_->EnqueueSubmission([device = device_, fence, commands = std::vector(info.pCommandBuffers, info.pCommandBuffers + info.commandBufferCount)] {
+      VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      submit.commandBufferCount = uint32_t(commands.size());
+      submit.pCommandBuffers = commands.data();
+      const auto queue = device->AcquireQueue(device->queue_family_graphics_compute(), 0);
+      if (device->functions().vkQueueSubmit(queue.queue(), 1, &submit, fence) != VK_SUCCESS)
+        DeviceLost();  // Its fence would never signal.
+    });
+    return VK_SUCCESS;
+  };
+  nhl::direct::RendererHost host;
+  host.watch = [this](uint32_t address, uint32_t size, bool copy) { watch_->Watch(address, size, copy); };
+  host.cpu_reads = [this](uint32_t address, uint32_t size) { return CpuReads(address, size); };
+  renderer_ = std::make_unique<nhl::direct::Renderer>(
+      device, [this](const std::string& glsl, bool pixel, std::string& error) { return shaders_->Get(glsl, pixel, error); }, host, pipelines);
+  // Same settings as the shipping renderer, which stops at 2; NHL_VK_SS=3 (4K) works here.
+  int halves = REXCVAR_GET(draw_resolution_scale_1_5x) ? 3 : REXCVAR_GET(draw_resolution_scale_x) * 2;
+  if (const char* scale = std::getenv("NHL_VK_SS"); scale && *scale) halves = int(std::atof(scale) * 2 + 0.5);
+  renderer_->settings.scale_halves = uint32_t(std::clamp(halves, 2, 6));
+  renderer_->before_submit = [this] { OnSwap(); };
+  reader_ = std::make_unique<nhl::direct::CommandReader>(memory_->physical_membase(), renderer_.get(), register_file_->values, this);
+  if (const char* limit = std::getenv("NHL_VK_READBACK_MAX_LEN")) max_read_back_ = uint32_t(std::strtoul(limit, nullptr, 0));
+  REXLOG_INFO("[nhl-direct] direct renderer {} at {}x{}, shaders in {}", renderer_->ok() ? "running" : "FAILED to start",
+              640 * renderer_->settings.scale_halves, 360 * renderer_->settings.scale_halves, std::filesystem::absolute(folder).string());
+  return renderer_->ok();
+}
+
+void DirectCommandProcessor::Stop() {
+  Report();
+  RemoveStartingFile();
+  if (const std::vector<uint8_t> data = renderer_->SavePipelines(); !data.empty())
+    std::ofstream(pipelines_file_, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+  reader_.reset();
+  device_->DrainSubmissions();
+  renderer_.reset();
+  watch_.reset();
+}
+
+void DirectCommandProcessor::Main() {
+  while (worker_running_) {
+    while (!pending_fns_.empty()) {
+      const auto fn = std::move(pending_fns_.front());
+      pending_fns_.pop();
+      fn();
+    }
+    // The game moves the write position when it has added commands. It is not set up at first.
+    uint32_t end = write_ptr_index_.load(std::memory_order_acquire);
+    auto idle = [&] { return end == 0xBAADF00D || end == read_ptr_index_; };
+    const auto idle_from = std::chrono::steady_clock::now();
+    for (uint32_t tries = 0; idle() && worker_running_ && pending_fns_.empty(); ++tries) {
+      // Sleeping has a cost of its own, so look for a moment first.
+      if (tries > 500) rex::thread::Wait(write_ptr_index_event_.get(), true, 5ms);
+      rex::thread::MaybeYield();
+      end = write_ptr_index_.load(std::memory_order_acquire);
+    }
+    idle_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - idle_from).count();
+    if (idle()) continue;
+    CollectWrites();
+    // Gear is painted once per match, so it must not miss a shader.
+    renderer_->settings.wait_for_shaders = !REXCVAR_GET(async_shader_compilation);
+    renderer_->settings.anisotropy = REXCVAR_GET(anisotropic_override);
+    renderer_->settings.soft_shadows = REXCVAR_GET(shadow_filter_linear);
+    reader_->RunRing(primary_buffer_ptr_, primary_buffer_size_ / 4, read_ptr_index_, end);
+    read_ptr_index_ = end;
+    if (read_ptr_writeback_ptr_)
+      std::atomic_ref(*memory_->TranslatePhysical<uint32_t*>(read_ptr_writeback_ptr_)).store(std::byteswap(end), std::memory_order_release);
+  }
+  Stop();
+}
+
+bool DirectCommandProcessor::CpuReads(uint32_t address, uint32_t size) {
+  if (max_read_back_ && size > max_read_back_) return false;
+  const std::string& mode = REXCVAR_GET(readback_resolve);
+  if (mode == "full") return true;
+  // Outside of gear painting the shipping renderer hands over only the first two copies to an address.
+  return mode != "none" && ++read_backs_[uint64_t(address) << 32 | size] <= 2;
+}
+
+// The frame is complete but not sent to the GPU yet.
+void DirectCommandProcessor::OnSwap() {
+  // Wait for the frame before this one, not for this one: the window shows a frame while the next is being drawn. The
+  // wait comes before the hand-over, because a frame handed over early would replace one that was never shown.
+  const auto wait_from = std::chrono::steady_clock::now();
+  WaitForPresenter(VkSwapCount(), 1);  // One frame is already allowed for: the one being handed over.
+  present_wait_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_from).count();
+  CountSwap();
+  ++counter_;
+  if (auto* presenter = graphics_system_->presenter()) {
+    const uint32_t width = 640 * renderer_->settings.scale_halves, height = 360 * renderer_->settings.scale_halves;
+    presenter->RefreshGuestOutput(width, height, 16, 9, [&](rex::ui::Presenter::GuestOutputRefreshContext& context) {
+      auto& target = static_cast<rex::ui::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
+      renderer_->Present(target.image(), target.image_view(), VK_FORMAT_A2B10G10R10_UNORM_PACK32, width, height,
+                         target.image_ever_written_previously(), reader_->gamma());
+      renderer_->Submit();
+      return true;
+    });
+  }
+  renderer_->Submit();  // Not presented, for example without a window.
+  if (!renderer_->ok()) {
+    Report();  // What went wrong.
+    DeviceLost();
+  }
+  if (++swaps_ == kStartedAfterFrames) RemoveStartingFile();
+  const auto now = std::chrono::steady_clock::now();
+  const nhl::direct::Renderer::Counts& counts = renderer_->counts();
+  const uint64_t drawn = counts.draws + counts.skipped + counts.copies;
+  const uint32_t draws = uint32_t(drawn - drawn_);
+  drawn_ = drawn;
+  if (frame_log_.Add(now, draws)) Report();
+}
+
+// Once a second, next to the frame rate.
+void DirectCommandProcessor::Report() {
+  const nhl::direct::Renderer::Counts& c = renderer_->counts();
+  const double n = double(std::max<uint64_t>(frame_log_.frames() - last_frames_, 1));
+  REXLOG_INFO(
+      "[nhl-direct] per frame: draws={:.0f} skipped={:.0f} passes={:.1f} copies={:.1f} submissions={:.2f} gpu_ms={:.3f} gpu_wait_ms={:.3f} idle_ms={:.3f} present_wait_ms={:.3f} "
+      "upload_kb={:.0f} textures={:.2f} indices={:.2f} watch_calls={:.1f} page_conflicts={:.2f}; in all: left_out={} read_backs={} pipelines={} pending={} malformed={}",
+      double(c.draws - last_.draws) / n, double(c.skipped - last_.skipped) / n, double(c.passes - last_.passes) / n, double(c.copies - last_.copies) / n,
+      double(c.submissions - last_.submissions) / n, (c.gpu_seconds - last_.gpu_seconds) * 1000 / n, (c.waited - last_.waited) * 1000 / n, idle_ * 1000 / n, present_wait_ * 1000 / n,
+      double(c.upload_bytes - last_.upload_bytes) / 1024 / n, double(c.texture_uploads - last_.texture_uploads) / n,
+      double(c.index_conversions - last_.index_conversions) / n, double(watch_->calls - last_calls_) / n, double(c.page_conflicts - last_.page_conflicts) / n,
+      c.left_out, c.read_backs, c.pipelines, renderer_->PendingPipelines(), reader_->malformed());
+  last_ = c;
+  idle_ = present_wait_ = 0;
+  last_frames_ = frame_log_.frames();
+  last_calls_ = watch_->calls;
+  for (const auto& [text, count] : renderer_->problems()) {
+    uint32_t& before = reported_[text];
+    if (!before) REXLOG_WARN("[nhl-direct] {} ({} times)", text, count);
+    before = count;
+  }
+}
+
+bool Supported(const rex::ui::vulkan::VulkanDevice& device) {
+  const auto& functions = device.vulkan_instance()->functions();
+  const auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(functions.vkGetInstanceProcAddr(device.vulkan_instance()->instance(), "vkGetPhysicalDeviceFeatures2"));
+  if (!get || device.properties().apiVersion < VK_API_VERSION_1_3 || !device.properties().dynamicRendering) return false;
+  VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
+  get(device.physical_device(), &features);
+  // Switched on by tools/sdk/rexglue-vk-texture-table.patch.
+  return v12.runtimeDescriptorArray && v12.descriptorBindingPartiallyBound && v12.descriptorBindingSampledImageUpdateAfterBind &&
+         v12.descriptorBindingUpdateUnusedWhilePending && v12.samplerMirrorClampToEdge && features.features.samplerAnisotropy &&
+         features.features.textureCompressionBC && features.features.shaderSampledImageArrayDynamicIndexing;
+}
+
+}  // namespace
+
+std::unique_ptr<rex::graphics::CommandProcessor> CreateDirectCommandProcessor(rex::graphics::GraphicsSystem* graphics, rex::system::KernelState* kernel) {
+  const char* wanted = std::getenv("NHL_DIRECT_RENDERER");
+  if (wanted && *wanted ? *wanted != '1' : !nhl::LoadDirectRenderer()) return nullptr;
+  g_from_settings = !(wanted && *wanted);
+  const auto* provider = static_cast<const rex::ui::vulkan::VulkanProvider*>(graphics->provider());
+  if (!provider || !provider->vulkan_device() || !Supported(*provider->vulkan_device())) {
+    Failed("this graphics card or driver lacks something the direct renderer needs, using the normal renderer");
+    return nullptr;
+  }
+  if (g_from_settings) {
+    std::error_code ignored;
+    if (std::filesystem::exists(StartingFile(), ignored)) {
+      Failed("the game died last time before this renderer had shown its first pictures, using the normal renderer from now on");
+      return nullptr;
+    }
+    std::filesystem::create_directories(ShaderFolder(), ignored);
+    std::ofstream(StartingFile()) << "1";
+  }
+  auto processor = std::make_unique<DirectCommandProcessor>(graphics, kernel, provider->vulkan_device());
+  if (processor->Start()) return processor;
+  Failed("could not start, using the normal renderer");
+  return nullptr;
+}
+
+}  // namespace nhl::graphics

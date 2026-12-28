@@ -111,7 +111,12 @@ pub async fn submit_game_report(srv: &Arc<Server>, conn: &Conn, req: &Struct) ->
     // An observer gets a player's answer; its report is neither stored, forwarded nor counted. One who
     // came in during the match is its participant (midmatch_flow::joined).
     let watched = p.observer().is_some() && participant(srv, game, reporter) != Some(true);
-    if !watched && from_participant(srv, game, &game_type, reporter) {
+    // Nor is a club practice's: it would count as an EASHL game (its Club Rules are on).
+    let practice = srv.gm.lock().unwrap().games.get(&game).is_some_and(|g| g.is_practice());
+    if practice {
+        log_info!("GameReportingComponent", "game {game}: report of {} not counted: a practice", p.name);
+    }
+    if !watched && !practice && from_participant(srv, game, &game_type, reporter) {
         if p.observer().is_some() {
             own_line(&mut req.game_report, reporter);
         }

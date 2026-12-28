@@ -165,25 +165,39 @@ fn main() {
     let shared: app::Shared = Arc::new(Mutex::new(launcher));
 
     let for_setup = Arc::clone(&shared);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(shared)
-        .invoke_handler(tauri::generate_handler![app::snapshot, app::call])
-        .setup(move |t| {
-            #[cfg(windows)]
-            if let Some(w) = tauri::Manager::get_webview_window(t, "main") {
-                round_corners(&w);
+    let for_exit = Arc::clone(&shared);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let app = tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
+            .manage(shared)
+            .invoke_handler(tauri::generate_handler![app::snapshot, app::call])
+            .setup(move |t| {
+                #[cfg(windows)]
+                if let Some(w) = tauri::Manager::get_webview_window(t, "main") {
+                    round_corners(&w);
+                }
+                // The Music page plays the songs it decodes there (asset: URLs).
+                let previews = rinkside_core::paths::config_dir().join("music-preview");
+                let _ = std::fs::create_dir_all(&previews);
+                let _ = tauri::Manager::asset_protocol_scope(t).allow_directory(&previews, false);
+                #[cfg(rinkside_sparkle)]
+                mac_updates::initialize(Arc::clone(&for_setup), auto_update);
+                app::start(t.handle().clone(), for_setup);
+                Ok(())
+            })
+            .build(tauri::generate_context!())?;
+        // The event loop ends the process itself (tao's run calls process::exit), so the
+        // flush has to run on RunEvent::Exit, not after run() returns. The window closed
+        // while the game may still be running: count the time so far.
+        app.run(move |_, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(mut a) = for_exit.lock() {
+                    a.flush_playtime();
+                }
             }
-            // The Music page plays the songs it decodes there (asset: URLs).
-            let previews = rinkside_core::paths::config_dir().join("music-preview");
-            let _ = std::fs::create_dir_all(&previews);
-            let _ = tauri::Manager::asset_protocol_scope(t).allow_directory(&previews, false);
-            #[cfg(rinkside_sparkle)]
-            mac_updates::initialize(Arc::clone(&for_setup), auto_update);
-            app::start(t.handle().clone(), for_setup);
-            Ok(())
-        })
-        .run(tauri::generate_context!())));
+        });
+        Ok::<(), tauri::Error>(())
+    }));
     let failed = match result {
         Ok(Ok(())) => return,
         Ok(Err(e)) => e.to_string(),

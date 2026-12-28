@@ -90,6 +90,7 @@ std::atomic<int> g_target{-1};  // -1: take the game's own target when "follow p
 // The requested id the game had before the first override (-1: none), put back when the role
 // stops so the next match as a player keeps the profile camera.
 std::atomic<int64_t> g_saved{-1};
+std::atomic<bool> g_no_skater_yet{false};  // a joiner's own camera was made before he had a skater
 
 #ifdef __APPLE__
 bool Focused() { return SDL_GetKeyboardFocus() != nullptr; }
@@ -241,7 +242,7 @@ void OwnEnd(PPCContext& ctx, uint8_t* base) {
 void OwnSkater(PPCContext& ctx, uint8_t* base) {
   const uint32_t cams = REX_LOAD_U32(kCameras), context = REX_LOAD_U32(0x83C927AC);
   if (!cams || !context) return;
-  // Rigs: 1 makes the race happen once, 2 the same without the repair.
+  // Rigs: 1 makes the race happen once, 2 the same without the repair, 3 a goalie's camera is not asked for.
   static const int race = [] {
     const char* v = std::getenv("NHL_TEST_CAMERA_RACE");
     return v ? std::atoi(v) : 0;
@@ -252,9 +253,25 @@ void OwnSkater(PPCContext& ctx, uint8_t* base) {
   c.r3.u64 = context;
   sub_83439180(c, base);  // the context's own vfn 8: the local controller's skater, -1 none
   const int32_t skater = c.r3.s32, had = int32_t(REX_LOAD_U32(cams + 8));
+  // Goalies have camera settings of their own (ids 12 and 13). The game changes to them at a few events (sub_83454EE8,
+  // director vf+0x40), for a copy whose player is a goalie by then. A joiner gets his goalie after his camera, and
+  // after the event if he comes in during a faceoff: he played with his skater camera until the next one (a player's
+  // report, 2026-12-26: id 8 for 27 s, then 13). So the same is done once he has his goalie.
+  static int bound = 0;
+  bound = g_no_skater_yet && skater >= 0 && skater < kPlayers && skater == had ? bound + 1 : 0;
+  if (bound >= 10) {
+    bound = 0;
+    g_no_skater_yet = false;
+    if (skater % 20 >= 18 && race != 3) {
+      c.r3.u64 = cams;
+      sub_83454EE8(c, base);
+      REXLOG_INFO("[observer] camera: goalie {}: his goalie camera asked for (had camera {}, requested {})", skater,
+                  REX_LOAD_U32(cams + kCurrent), REX_LOAD_U32(cams + kRequested));
+    }
+  }
   static int wrong = 0;
   static bool raced = false;
-  if (race && !raced && skater == 0 && had == 0) {
+  if (race && race != 3 && !raced && skater == 0 && had == 0) {
     raced = true;
     REX_STORE_U32(cams + 8, 0xFFFFFFFF);
     REX_STORE_U8(cams + kSetMain, 1);  // made now, without him
@@ -330,6 +347,7 @@ void ObserverCameraRefresh(PPCContext& ctx, uint8_t* base) {
       if (const uint32_t cams = REX_LOAD_U32(kCameras)) {
         REX_STORE_U32(cams + kRequested, uint32_t(saved));
         REX_STORE_U8(cams + kSetMain, 1);
+        g_no_skater_yet = nhl::midjoin::Playing();
         REXLOG_INFO("[observer] camera: back to the profile's id {}", saved);
       }
     return;

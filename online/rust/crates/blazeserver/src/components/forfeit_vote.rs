@@ -69,10 +69,15 @@ impl Forfeits {
 static NEXT_ID: AtomicU32 = AtomicU32::new(0x5000_0000);
 
 fn send(to: &Player, text: &str) {
+    send_line(to, FORFEIT_TYPE, text);
+}
+
+/// A text line of this type from the server to one player's game.
+pub fn send_line(to: &Player, line_type: u32, text: &str) {
     let message = ChatServerMessage {
         message_id: NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1,
         payload: ChatClientMessage {
-            r#type: FORFEIT_TYPE,
+            r#type: line_type,
             attr_map: Some(vec![(TEXT, text.to_string())]),
             target_ids: Some(vec![]),
             ..Default::default()

@@ -15,6 +15,7 @@ list(APPEND RINKSIDE_CORE_SOURCES
 
     online/client/lobby/lobby_pictures.cpp
 
+    online/client/match/afk_kick.cpp
     online/client/match/component_guards.cpp
     online/client/match/forfeit.cpp
     online/client/match/goal_camera.cpp
@@ -102,11 +103,14 @@ list(APPEND RINKSIDE_GAME_SOURCES
     online/client/match/match_rules.cpp
     online/client/match/period_length.cpp
     online/client/match/roster_sync.cpp
+    online/client/match/private_roster.cpp
+    online/client/match/solo_practice.cpp
     online/client/match/team_play_lines.cpp
     online/client/match/three_on_three.cpp
     online/client/match/tuner_check.cpp
 
     online/client/netplay/det_clock.cpp
+    online/client/netplay/det_log2.cpp
     online/client/netplay/display_lag.cpp
     online/client/netplay/input_queue_room.cpp
     online/client/netplay/netplay.cpp
@@ -203,3 +207,12 @@ list(APPEND RINKSIDE_GAME_SOURCES
 # Fused operations change hybrid icing decisions in lockstep play.
 set_source_files_properties(shared/gameplay/hybrid_icing.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>")
+
+# The SDK sets source options during setup. Append afterwards, and only to
+# generated code so the mapping cannot affect host math or the renderer.
+function(rinkside_guest_math)
+    if(REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
+        set_property(SOURCE ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} APPEND PROPERTY
+            COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/online/client/netplay/det_log2.h")
+    endif()
+endfunction()

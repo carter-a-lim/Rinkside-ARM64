@@ -46,7 +46,7 @@ Digests for debugging (NHL_PROBE builds): `online/client/diagnostics/probe_diges
 | RNG re-seed at every A tick online | `online/client/netplay/sim_rng.cpp` `SimRngStartMatch`, `SimRngBeforeATick` |
 | RNG re-seed at every A tick for benchmarks | `shared/diagnostics/dev_bench_seed.cpp` `BenchSeedBeforeATick`, `BenchATicks` |
 | Guest ns stopwatch driven by sim tick | `online/client/netplay/det_clock.cpp` (`NHL_DET_TICKCLOCK`) |
-| Deterministic `log2f` for `vlogefp` | `online/client/netplay/det_log2.cpp`, `online/client/netplay/det_log2.h` (CMake option `NHLLEGACY_DET_LOG2`) |
+| Deterministic `log2f` for `vlogefp` | `online/client/netplay/det_log2.cpp`, `online/client/netplay/det_log2.h` |
 | "Is this thread inside a sim pass" | `online/client/netplay/sim_sync_jobs.cpp` `InSimPass()`; declared in `online/client/netplay/sim_pass.h` |
 | Run EA::Jobs jobs on the sim thread during live play | `online/client/netplay/sim_sync_jobs.cpp` `sub_826FFA00`, `sub_82E54AC0` (`NHL_DET_SYNCJOBS`) |
 | Cut-in camera gating of human input | `online/client/netplay/sim_camera_gate.cpp` (`NHL_DET_CAMGATE`) |
@@ -113,12 +113,20 @@ A guest function can have only one `REX_FUNC` / `REX_HOOK_RAW` definition, so se
 
 ### 3.1 `online/client/netplay/det_log2.h`, `online/client/netplay/det_log2.cpp` (deterministic log2f)
 
-- Purpose: the SDK codegen emits each `vlogefp` / `vlogefp128` lane as a host `log2f(x)` call; the CRT result differs between Windows, Wine/Proton and CPU paths (misrounded on about 0.12% of inputs, facts.md item 8). With the CMake option `NHLLEGACY_DET_LOG2` ON (default OFF; it also defines `NHL_DET_LOG2=1` for the target), `det_log2.h` is force-included (`-include`) into every generated source and does `#define log2f nhl_det_log2f`.
+Both online clients compile the same scalar implementation for every lane of `vlogefp` and `vlogefp128`.
+The Windows SDK emits scalar `log2f` calls, which can round differently under Wine and the Windows CRT.
+The Metal SDK emits `rex::ppc::simd::Log2Estimate`, which rounds to a much coarser grid.
+`rinkside_guest_math()` in `tools/build/engine.cmake` force-includes `det_log2.h` in generated sources
+after SDK setup. This covers offline play in those binaries too. Renderer and UI math stay unchanged.
+
 - `extern "C" float nhl_det_log2f(float)` (in `det_log2.cpp`) implements PowerPC `vlogefp` semantics: NaN input is quieted (`bits | 0x400000`), denormals/zero return `-inf` (flush-to-zero), negatives return default NaN `0x7FC00000`, `+inf` returns `x`; otherwise `float(nhl::det::Log2Double(x))`.
 - `nhl::det::Log2Double`: a correctly rounded log2 built from IEEE double `+ - * /` only (atanh series, `#pragma clang fp contract(off)` so `a*b+c` is two roundings).
 - Test: `tools/tests/test_det_log2.ps1` (with `test_det_log2.cpp`, `test_det_log2.py`) checks every positive float against a high-precision reference (named in the file header).
-- `det_clock.cpp`'s `TickClock()` logs "NHLLEGACY_DET_LOG2 on" when compiled with `NHL_DET_LOG2` defined (the compile definition name differs from the CMake option; see `CMakeLists.txt`).
-- Gotcha: affects the generated code, so a rebuild of generated sources is needed to flip it. Sim-sensitive; every copy of a match must be built the same way.
+- Look for `[det] vlogefp uses the deterministic log2f` on both players. Older clients can still diverge.
+- The other vector and estimate instructions: `[entrypoint.vector_math]` in `nhllegacy_manifest.toml` and
+  `nhllegacy_macos_manifest.toml` picks `fast` or `exact` for each one. Both files must hold the same table, or a
+  match between a Mac and a PC computes different positions. Compare with `NHL_PROBE=1` digests of one seeded match.
+- A Versus rewind alone cannot identify which calculation diverged. Compare both players' traces by game ID and input index. Keep the two-player sync check and checkpoint recovery enabled.
 
 ### 3.2 `online/client/netplay/det_clock.cpp` (ns stopwatch follows the sim tick)
 

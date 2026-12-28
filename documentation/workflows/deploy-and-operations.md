@@ -115,7 +115,7 @@ Because fragments are baked into the unit, adding `observer.key`, a bot token or
 | `HostRedirectorInstance` | false | false |
 | `DrainFile` | `/opt/nhl/slots/a/drain` | `/opt/nhl/slots/b/drain` |
 | `GameServerProviders.this.ZProtocolPort` (and `game-server-provider-config.yml` `ZProtocolPort`) | 3737 | 3738 |
-| `PortRangeStart` / `PortRangeEnd` (provider config) | 17700 / 22700 | 22700 / 27700 |
+| `PortRangeStart` / `PortRangeEnd` (provider config) | 17600 / 17800 | 17800 / 18000 |
 
 Slot a's first-time `zamboni-config.yml`: `CoreServerIp: auto`, `LogLevel: Info`, `ZamboniTopology: PeerHosted`, `StartLocalGameServerProvider: true`, `MatchServerUrl: http://127.0.0.1:8470`, `MatchServerKey: <server.key>`, `NewsTitle: RinkSide`, `RequireVerifiedPlayers: true`, `NewsText`, and `DatabaseConnectionString` (Postgres, password from `db.key`). First-time `game-server-provider-config.yml`: `MatchmakingServers: [127.0.0.1]`, `PublicIp: auto`, `ZProtocolPort`, `PortRangeStart/End`. Slot b starts from a copy of slot a's yml files. Older configs are patched (`StartLocalGameServerProvider: false` -> true, `PublicIp: 127.0.0.1` -> auto). The keys are read by `online/blazeserver/Slots.cs` and the zamboni config classes (see `documentation/servers/blaze.md`). Config changes take effect only when that slot starts: edit both slots, then deploy, rather than restart the active slot.
 

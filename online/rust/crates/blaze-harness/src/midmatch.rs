@@ -218,6 +218,7 @@ fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch) -> Result<(), 
     let node = Node::connect(blaze.node_link)?;
     full_lobby(report, &blaze, &node)?;
     starters_gone(report, &blaze, &node)?;
+    walkovers(report, &blaze, &node)?;
     together(report, &blaze, &node)?;
     small_lobby(report, &blaze, &node)?;
     host_choice(report, &blaze, &node)?;
@@ -450,6 +451,19 @@ fn together(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), String> {
     report.check("a joiner who lost the link comes back", kept, format!("{:?}", again.err().map(error_name)));
     for c in p.iter_mut().chain([&mut a, &mut b]) {
         let _ = leave(c, m.gid);
+    }
+    Ok(())
+}
+
+/// The only opponent leaves: a win for the player still there, but not in a club's practice.
+fn walkovers(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), String> {
+    for (club, wins, id) in [("0", true, 7800), ("1", false, 7850)] {
+        let (mut m, mut p) = start_with(blaze, node, &format!("user_k{club}"), 2, id, &[("ClubIDPractice", club)])?;
+        m.quit(&mut p[1])?;
+        let line = format!("game {}: all opponents left", m.gid);
+        let won = until(S, || blaze.log().contains(&line));
+        report.check(&format!("the only opponent leaves {}", if wins { "a match: a win" } else { "a club practice: no win" }), won == wins, format!("won {won}"));
+        let _ = leave(&mut p[0], m.gid);
     }
     Ok(())
 }

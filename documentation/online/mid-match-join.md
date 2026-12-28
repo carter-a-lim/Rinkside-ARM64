@@ -293,6 +293,9 @@ chooser, the rewritten row labels).
   The game works the end out only as it changes cameras, and the pad's byte 9 is the camera's yaw, which the sim
   steers by. `OwnEnd` logs both as play starts and turns a team camera that faces the wrong end. Run cam1 (3 on 3,
   joined between periods): right in both periods, before and after the teams change ends.
+- **A goalie's camera.** Goalies have their own camera settings (ids 12 and 13), which the game changes to at a few
+  events (`sub_83454EE8`) if the player is a goalie by then. A joiner can get his goalie after the event and kept his
+  skater camera until the next one: `OwnSkater` asks for the goalie camera once he has his goalie.
 - **Coach Feedback.** An intermission screen left open while spectating is closed after the hand-over
   (`CloseLeftoverScreen`): it covered half the picture and kept the joiner's pad from the game. It has its
   own state, since Blaze can clear `RSJOIN` in the same instant as the hand-over (run w2: never closed).
@@ -473,8 +476,10 @@ and face, as if they had been in the lobby (`midjoin_pro.cpp`). Until 2026-12-21
 2. Each player's copy, on `RSJOIN`, asks the relay for it (`RSJR 2`, `c1_capture.cpp` `AwaitPro`). The relay
    answers once the joiner is live, and counts the copy as ready when it says it holds it (`K`). Spectators get it
    on the stream (frame type 6, `PRO`, right before the slot's `OWNER`).
-3. At the hand-over, on the same record everywhere, `SeatPro` writes it over the position's first-line player as
-   `sub_832170E0` does, in both of the match's team tables, and loads the skater's ratings again. It draws no
+3. At the hand-over, on the same record everywhere, `SeatPro` writes it over the position's first-line player (a
+   goalie's or a 3 on 3 joiner's over the player he controls, `midjoin.cpp` `ProPlace`: a team can start goalie 18 or
+   19, and until 2026-12-26 a joiner in front of 19 had his build on 18) as `sub_832170E0` does, in both of the
+   match's team tables, and loads the skater's ratings again. It draws no
    random number. It also sets the hand he shoots with (`+0x130` of the skater's object, from the player's record
    `+398`, a goalie's `+438`): the game does so only as it resets skaters for a faceoff, before the hand-over, so a
    joiner of the other hand than the CPU skater held his stick upside down until the next whistle (2026-12-24).

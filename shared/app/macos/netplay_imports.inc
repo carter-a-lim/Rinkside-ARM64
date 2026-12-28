@@ -1,3 +1,4 @@
+#include "online/client/match/private_roster.h"
 #include <chrono>
 #include "online/client/social/friends_invites.h"
 #include "online/client/spectating/midjoin.h"
@@ -57,6 +58,9 @@ REX_HOOK_RAW(__imp__XamInputGetState) {
       const auto buttons = uint16_t(state->gamepad.buttons);
       if ((buttons & rex::input::X_INPUT_GAMEPAD_LEFT_THUMB) && nhl::online::LeftStickInvites())
         state->gamepad.buttons = buttons & ~rex::input::X_INPUT_GAMEPAD_LEFT_THUMB;
+      if (nhl::online::custom::BlockStart())
+        state->gamepad.buttons = uint16_t(state->gamepad.buttons) & ~0x1010u; // A and Start
+      if (nhl::online::custom::BlockPublic()) state->gamepad.right_trigger = 0; // Make Session Public
       nhl::konami::Sample(user, 0, state);
       nhl::pad_activity::Sample(user, *state);  // HUT's coins for an AFK match (online/client/hut/hut_coins.cpp)
     }

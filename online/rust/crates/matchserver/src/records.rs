@@ -585,6 +585,13 @@ impl Records {
         })))
     }
 
+    /// What an account's name colours hang on (name_color.rs), but for the leaderboards.
+    pub fn standing(&self, user_id: i64) -> Result<crate::name_color::Standing> {
+        standing_of(&self.accounts.db.lock(), user_id)
+    }
+
+    /// `tag` is the colour picked for the name, else the role's or the rank's; `name_color` the pick
+    /// ("auto" when it's locked). A leaderboard place's colour is Leaders::profile's to put in.
     pub fn player(&self, username: &str) -> Result<Map<String, Value>> {
         let g = self.accounts.db.lock();
         let found = resolve_locked(&g, username)?;
@@ -599,14 +606,7 @@ impl Records {
             None => None,
         };
         let Some((uid, uname, joined, role, avatar, verified, card_bg)) = u else { return api(404, "no such player") };
-        let role_style: Option<(i64, Option<i64>)> = if role.is_empty() {
-            None
-        } else {
-            g.conn
-                .prepare_cached("SELECT color, glow FROM roles WHERE name = ?")?
-                .query_row([&role], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?
-        };
+        let standing = standing_of(&g, uid)?;
         let s: Option<Vec<Value>> = g
             .conn
             .prepare_cached(
@@ -641,7 +641,16 @@ impl Records {
         m.insert("rank".into(), json!(rank));
         m.insert("placement".into(), placement(ranked));
         m.insert("role".into(), json!(role));
-        m.insert("tag".into(), name_tag(rank, role_style)?);
+        let picked = standing.picked.as_str();
+        let (picked, tag) = match picked {
+            crate::name_color::RANK => (picked, name_tag(rank, None)?),
+            _ if crate::name_color::place_of(picked).is_some() || (picked == crate::name_color::ROLE && standing.role_style.is_some()) => {
+                (picked, name_tag(rank, standing.role_style)?)
+            }
+            _ => (crate::name_color::AUTO, name_tag(rank, standing.role_style)?),
+        };
+        m.insert("tag".into(), tag);
+        m.insert("name_color".into(), json!(picked));
         m.insert("scorer_cards".into(), json!(cards));
         m.insert("avatar".into(), json!(avatar.unwrap_or_default()));
         m.insert("verified".into(), json!(verified != 0));
@@ -652,6 +661,30 @@ impl Records {
         m.insert("recent".into(), json!(recent));
         Ok(m)
     }
+}
+
+fn standing_of(g: &Inner, user_id: i64) -> Result<crate::name_color::Standing> {
+    let row: Option<(String, String)> = g
+        .conn
+        .prepare_cached("SELECT name_color, role FROM users WHERE id = ?")?
+        .query_row([user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((picked, role)) = row else { return api(404, "no such player") };
+    let role_style = if role.is_empty() {
+        None
+    } else {
+        g.conn
+            .prepare_cached("SELECT color, glow FROM roles WHERE name = ?")?
+            .query_row([&role], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+    };
+    let now: Option<(f64, i64)> = g
+        .conn
+        .prepare_cached("SELECT rating, ranked_games FROM stats WHERE user_id = ?")?
+        .query_row([user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let rank = now.map_or(UNRANKED, |(rating, games)| rank_for(rating, games));
+    Ok(crate::name_color::Standing { picked, rank, role, role_style })
 }
 
 fn rebuild_records(g: &Inner) -> Result<()> {

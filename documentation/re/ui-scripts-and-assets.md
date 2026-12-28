@@ -31,6 +31,7 @@ See [../existing-docs-map.md](../existing-docs-map.md).
 | Append a whole new ActionScript block to a movie | `AptFile` + `Script` + `StateMovie` in `online/client/spectating/spectate_ui_assets.inc` |
 | Shorten a menu wait | `shared/frontend/menu_speed_assets.inc` `PrepareMenuSpeedAssets` (`NHL_MENU_SPEED=0` disables) |
 | Co-op Play a Friend (Versus session room, LEFT/RIGHT side switch) | `online/client/lobby/coop_versus_assets.inc` `PrepareCoopVersusAssets` (documentation/online/client-online.md 5.1) |
+| HUT: Logos and Jerseys tabs in My Collection; Home Jersey, Away Jersey, Logos, Arena and Equip Best Team in My Team | `online/client/hut/hut_collection_assets.inc`, `hut_lineup_assets.inc` `PrepareHutGearAssets` (documentation/servers/zamboni-hut.md, Gear tabs) |
 | Add / change a localised text (menus, `ltxt("KEY")`) | `tools/content/spectate_texts.py` `TEXTS`; other text edits are functions in `tools/content/roster_default.py` (`write_names`) |
 | See which tools write text DBs | `tools/content/roster_default.py` `write_names`, `build_in_place` |
 | Replace EA logos in menus / arenas | `kSlots`, `kArenaSlots`, `Paint`, `Redraw`, `PatchArenaTextures` in `shared/frontend/branding_assets.cpp`; art in `shared/assets/branding/` |
@@ -136,8 +137,9 @@ in `online/client/spectating/spectate_ui_assets.inc` document the layout the cod
 
 Facts that bite: operands of branches / StoreRegister / PushString-like ops are aligned in absolute position, so
 moving code by a non-multiple of 4 breaks it; `CallNamedFunction` (`B1`) left no result in this game and crashed
-at boot (`tools/re/check_spectate_assets.py` rejects it; the scripts use `CallFn` = push name + `3D`); a
-function's args and name pointers may lie past the end of the enclosing body (`apt_disasm` reads them from
+at boot (`tools/re/check_spectate_assets.py` rejects it; the scripts use `CallFn` = push name + `3D`);
+`CallNamedMethod` (`B3`, `B2`) on one of the game's native functions (`ltxt`, `ION_MyClub`'s) is a call to address 0 and
+ends the game (`Script::CallAny` = push name + `52` works on both kinds); a function's args and name pointers may lie past the end of the enclosing body (`apt_disasm` reads them from
 `self.full`).
 
 ### 1.4 Localisation databases (`fe/loc/nhl_*.db`)
@@ -248,7 +250,8 @@ files). `tools/content/roster_default.py main` also runs every `PATCHES` row at 
 | 1 | `fe/ion/online/screens/matchmaking/matchmakingscreen.big` (`MATCHMAKING`) | `patch_matchmaking` -> `drop_party_tile` | Online Versus carousel keeps only **Ranked Quick Match** and **Play a Friend** (no Custom Match Search, no Invite Xbox Live Party). `numAssets = (PLATFORM == "PS3") ? 3 : 4` is found via `PS3_TEST` + `TILE_COUNTS`; count byte (`out[tiles + 9]`) becomes `MATCHMAKING_TILES = 2`. The friend tile swaps places with custom everywhere in the script: `MATCHMAKING_ORDER` swaps `BUTTON_INDEX_*`, `OPTION_*`, the help text / option name arrays (`_swap_pushes`), `mArrMatchmakingFunctions` and `mArrButtonViews`. Its picture comes from the companion file `MATCHMAKING_ICON` (`match_2.big` is replaced by `match_3.big`). |
 | 2 | `fe/ion/game/pods/helpers/onlinehelpers.big` (`ONLINE_HELPERS`) | `patch_online_helpers` -> `three_minute_periods`, `period_block`, `add_string` | Adds a **3 minute** online period length to `ePeriodLength.OPTION_LABELS` / `.OPTIONS` (the search criteria list; the setting itself is native, see `online/client/network/online.cpp`). Two `initArray` blocks are rewritten in place with the label constant `3MIN` (new string, its text is added by `roster_default.menu_texts`) and `3`; spare bytes become `push 0, pop`. Constants `E_PERIOD 0x151`, `LABELS 0x14C`, `OPTIONS 0x14D`, labels `0x157-0x15A`. Also a constant-file edit (entry `"1"`). |
 | 3 | `fe/ion/game/menus/mainmenuitems.big` (`MAIN_MENU`) | `patch_main_menu` -> `drop_menu_items`, `root_menu_items` | Removes Play > Online items EA SPORTS Arena and Online Team Play (`DROPPED_MENU_ITEMS`, replaced by no-ops; Team Play sessions are made in Lobby), Community's Player Hub and My Highlights. Root menu becomes **Play, Leaderboards, Lobby, Customize, Featured**: Community (`COMMUNITY_ITEM`) -> Leaderboards (`LEADERBOARDS_ITEM`) and Lobby (`LOBBY_ITEM`, `screenID "$online$"`, `OSDK_LOBBY`, pushed with `arrRootMenu.push(Leaderboards, Lobby)` = `LEADERBOARDS_AND_LOBBY`); Featured items (`FEATURED_ITEMS`: HUT, rivalry, Be a Pro, Classic) become `NEW_FEATURED_ITEMS`: Online Versus Play, EA SPORTS Hockey League (`buildEASHLMenu()`), Hockey Ultimate Team (`HUT_ITEM`), GM Connected (`TXT_UNICORN_MODE`, `subMenu: arrMudMenu`). Live The Life and NHL 94 stay in Play. Errors if the Lobby code does not fit the freed bytes. |
-| 4 | `fe/ion/game/menus/cards/futmenuitems.big` (`FUT_MENU`) | `patch_fut_menu` | Hockey Ultimate Team without Team of the Week (`DROPPED_FUT_ITEMS` -> no-ops; no server runs it). Packs up to 0.33.12 also dropped Trading, Stats and Play's Tournaments while HUT was a sandbox; the server has the real economy since 2026-11-27 and the auction house since 2026-12-19, so those are back. |
+| 4 | `fe/ion/game/menus/cards/futmenuitems.big` (`FUT_MENU`) | `patch_fut_menu` | Hockey Ultimate Team without Team of the Week (`DROPPED_FUT_ITEMS` -> no-ops; no server runs it). Packs up to 0.33.12 also dropped Trading, Stats and Play's Tournaments while HUT was a sandbox; the server has the real economy since 2026-11-27 and the auction house since 2026-12-19, so those are back. `redeem_on_menu`: `OnShowMenuCallback`'s last call (`gESPNTicker.showHelp()`) becomes `ModifyItemsForDemo()`, a function only a demo ran (its delete is a no-op now), whose 196-byte body is rewritten: `showHelp()`, then `if (_global.gRedeemCoins && ION_Scenario.IsScenarioRewardsAvailable()) { gRedeemCoins = false; _GrantPuckRewards() }`, what Extras > Redeem Coin Reward runs. |
+| 4b | `fe/ion/game/screens/puckrewards/puckredemptionscreen.big` (`PUCK_REDEMPTION`) | `patch_puck_redemption` | The main menu's Redeem Coins (X) only opened HUT and left the coins in the save. `OnUpdateRostersSuccess`'s trace becomes `_global.gRedeemCoins = true`, before `gEnterCardsMode()`; row 4 redeems when HUT's menu first shows. Its text (`TXT_REDEEM_BLURB`) is in `roster_default.py` `RENAMED_TEXTS`. Test: `tools/e2e/hut_redeem_coins.ps1`. |
 | 5 | `fe/ion/game/screens/playnow/01_selectteams08.big` (`HUT_SELECT_TEAMS`) | `patch_hut_select_teams` | HUT Select Jerseys shows each club jersey card's own name: `if (!isHut) skip the HUT label` becomes `if (true) skip` (`HUT_JERSEY_LABEL`), because `ION_Card.GetHutJerseyLabel` names only the squad's kit ids. |
 | 6 | `fe/ion/game/screens/cards/gamehub.big` (`HUT_HUB`) | `patch_hut_hub` | HUT hub without the "Getting Started" overlay (it lists the dropped items): `_InitTutorial`'s condition becomes `pop; jump` to the hide (`HUT_TUTORIAL_OFF`). |
 | 7 | `fe/ion/game/screens/cards/cardshop/sa1_stickeralbum.big` (`HUT_COLLECTION`) | `patch_hut_collection` | HUT My Collection with a PWHL tab: `initData` lists `ION_League.GetIDs(FILTER_SHIPPED)` (no league 16); the dead `r4 = undefined` after it becomes `ids.push(16)` (`HUT_PWHL_TAB`, same length). The tab's teams and name come from the client (`favorite_team_probe.cpp`). |
@@ -264,7 +267,7 @@ files). `tools/content/roster_default.py main` also runs every `PATCHES` row at 
 | 17 | `fe/ion/external/ion_online/main/zoneonlinemain.big` (`ZONE_ONLINE_MAIN`) | `patch_zone_online_main` -> `player_hub_off`, `returning_first` | **No Player Hub anywhere**: `PlayerHubModule.IsPlayerHubEnabled` returns false, `Show` returns at once, `registerActions` no longer registers `OSDK_AP_VIEW_HUB`, `HandleInput` / `AddHint` / `SetTickerHint` return first (R3 left to the screen, no "Access My Player Hub" hint). |
 | 18 | `fe/ion/external/ion_online/screens/online/lobby/room.big` (`ROOM`) | `patch_room` -> `room_format_label`, `room_controller` | A lobby room's member rows: `custom_SetUserRowAtributes`' controller block (238 bytes from `ROOM_CONTROLLER_START` to `ROOM_CONTROLLER_END`) rewritten in place without its traces. A member in a Team Play game gets the game's format beside the controller icon, in the row's skill text field `txtSkillLevel` (hidden in the lobby's rooms). The text is the room game list entry's `band` attribute, `3v3` or `5v5`, added by the Blaze server (`GameManager.ListedAttributes`). The function can only name strings in its frame's 267-entry constant pool, which has no `title` or `gameMode`; `band` (a clip name) is one it has. Rig: `tools/e2e/room_format_label.ps1`. |
 
-(Rows 13 and 14 use the same function on different archives. `PATCHES` has 18 rows; the order matters only for
+(Rows 13 and 14 use the same function on different archives. `PATCHES` has 19 rows (4b is one); the order matters only for
 `replace_entry` independence, each row reads its own `_compiled` file.)
 
 Also written by `main` (not in `PATCHES`): `MATCHMAKING_ICON` (a file copy for the Play a Friend tile picture) and
@@ -273,7 +276,7 @@ Also written by `main` (not in `PATCHES`): `MATCHMAKING_ICON` (a file copy for t
 
 ### 3.3 Side select, custom library and carousel details
 
-`patch_side_select` (`SIDE_SELECT`) applies, in order, these seven functions (`auto_ready_team` counts as two changes, so the patch reports 8) to entry `"0"` (and `"1"` for constants):
+`patch_side_select` (`SIDE_SELECT`) applies, in order, these eight functions (`auto_ready_team` counts as two changes, so the patch reports 9) to entry `"0"` (and `"1"` for constants):
 
 1. `auto_ready_team`: the first statement of `OnTimerUpdate` (a `_Trace` call, `SIDE_SELECT_TRACE`) becomes
    `this.OnUpdateHeadset(secondsRemaining)`; `OnUpdateHeadset` (Xbox voice headset callback, never called on RinkSide;
@@ -293,6 +296,7 @@ Also written by `main` (not in `PATCHES`): `MATCHMAKING_ICON` (a file copy for t
 7. `crossed_out_rows` (`SIDE_SELECT_ROW_LABEL`, `SIDE_SELECT_CROSS_SLOT 0x266`, pool 732): positions nobody may take
    in a 3 on 3 lobby show "  x" (U+00D7) and are dimmed (`_alpha` 35); the cross string reuses the constant
    `" / mHaveMinPracticeUsersInSession: "` (`set_string`).
+8. `solo_practice`: see "Club practice with one player" below.
 
 `patch_custom_library`: `three_on_three_positions` rewrites `IsPositionAvailableByCache` (region at file offset
 `0x14DD8`, `CL_POSITIONS`, constant pool base `CL_POOL 3648`): NHLOTPUser positions are C 0, RW 1, LW 2, RD 3, LD 4, G 5;
@@ -322,6 +326,18 @@ each name up in the function's own constant pool and checks the CRC-32 of the by
   C 1, RW 2, LW 3, RD 4, LD 5, G 6, nobody's `position ^ 1` may be taken. Both wings or both D shows
   `TXT_CLUBS_3V3_LINEUP` and no search starts; what passes is C, one D, one wing and G, 4 at most.
 - Challenges (a named club) and practice never check it and stay 5 on 5.
+
+Club practice with one player: the game had three minimums of 2.
+
+- Dressing room, Start Practice: `OnlineClubsStrategy.GetPracticeTypeMinPlayers`, the custom library's table for n vs n
+  and 6 vs 6 (`one_player_practice`, `SOLO_PRACTICE_MIN_PLAYERS`, now 1 and 1).
+- Side select: `NHLSideSelectScreen.MIN_USERS_FOR_PRACTICE` (now 1): with fewer it left the session after 3 s ("Clubs
+  practice session does not meet the minimum number of users, killing session").
+- The arbitrator: `NHLOTPSession.MIN_TOTAL_USERS_IN_GROUP`, 2: with fewer a ready player is ignored. Unranked Team Play
+  has the same class, so the side select sets it on entry (`SIDE_SELECT_PRACTICE_ENTRY`, over four traces): 1 when
+  `mIsClubPractice`, else 2.
+
+The server's part is in [blaze.md](../servers/blaze.md) (Practice alone).
 
 Carousel: `CAROUSEL_ALPHA_HEADER` / `_BODY_START` / `_SIZE` locate `_SetAlphaArraysValues`; `carousel_alphas()` returns the
 assembly list shown in the module comment (`n < 2`, `n < 3`, `n < 5`, `n < 7` branches).
@@ -373,14 +389,14 @@ new or changed ones, so the roster pack carries only the new text), and re-reads
 | `invite_footer_texts` | `OSDK_USER_LIST` ("LS List members") shows the language's `OSDK_INVITE_FRIENDS` (the left stick opens RinkSide's invite list, `shared/input/input_block.cpp`) |
 | `rinkside_texts(text, rinkside_keys(english))` | "EA servers / signed in to EA" style texts say RinkSide instead of EA (regexes `EA_SERVER_TEXT`, `BARE_EA`, ...; `EA SPORTS`, `EA(R)`, `EA Access`, TOS / account keys stay) |
 | `server_error_texts` | each `TXT_MUD_SERVER_ERROR_*` (sub_8316D6B8 shows one for GM Connected) gets ` (error: sign-in|reply|request|connection|cache)` |
-| `renamed_texts` | `RENAMED_TEXTS`: Create Game Session's OTP Club Rules row (`TXT_OTP_CLUB_RULES_HEADER`) reads "Use EASHL Player" (English everywhere); the setting, its values and its help text are unchanged |
+| `renamed_texts` | `RENAMED_TEXTS`: Create Game Session's OTP Club Rules row (`TXT_OTP_CLUB_RULES_HEADER`) reads "Use EASHL Player" (English everywhere); the setting, its values and its help text are unchanged. The Redeem Coins screen's text (`TXT_REDEEM_BLURB`) says the button redeems, not to look in Extras |
 
 ## 5. C++ asset generation at launch: `shared/frontend/branding_assets.cpp` (+ `.inc` files)
 
 Headers: `shared/frontend/branding.h` (`StartWelcomeFetch`, `PrepareAssets`, `PatchArenaTextures`, `OntoOutdoorIce`),
 `online/client/spectating/spectate_ui_assets.h` (`SpectateState`, `PrepareSpectateAssets`, `SpectateStateMovie`).
 `branding_assets.cpp` is 2500+ lines; the two `.inc` files are `#include`d inside its anonymous namespace
-(`spectate_ui_assets.inc`, `menu_speed_assets.inc`, `coop_versus_assets.inc`) and share its helpers.
+(`spectate_ui_assets.inc`, `menu_speed_assets.inc`, `coop_versus_assets.inc`, `hut_collection_assets.inc`, `hut_lineup_assets.inc`) and share its helpers.
 
 ### 5.1 Entry points and call order
 
@@ -405,7 +421,7 @@ Headers: `shared/frontend/branding.h` (`StartWelcomeFetch`, `PrepareAssets`, `Pa
 `Generate(root, cache)` order (each step has its own try/catch; a failure logs a warning and keeps the stock file. Title, boot movie, logo pass,
 rank card, team select and autosave failures also make `complete` false so no stamp is written; `PrepareSpectateAssets` and
 `PrepareMenuSpeedAssets` catch their own errors and never affect `complete`): title overlays -> boot movie -> `RedrawMenuLogos` (all `kSlots`) -> `PrepareSpectateAssets` ->
-`PrepareMenuSpeedAssets` -> `PrepareCoopVersusAssets` (customlibrary + framework, catches its own errors) -> `WriteRankIcons` + `WithRankCard` -> `WriteMarkMovie` + `WithWelcomeScreen` -> team select -> autosave notice. The spectate and
+`PrepareMenuSpeedAssets` -> `PrepareCoopVersusAssets` (customlibrary + framework, catches its own errors) -> `PrepareHutGearAssets` (sa1_stickeralbum; cardsmain + hutlineupsscreen, catches its own errors) -> `WriteRankIcons` + `WithRankCard` -> `WriteMarkMovie` + `WithWelcomeScreen` -> team select -> autosave notice. The spectate and
 menu-speed steps run after the logo pass because the scorebugs' emblems were redrawn into generated copies.
 
 ### 5.2 Shared building blocks

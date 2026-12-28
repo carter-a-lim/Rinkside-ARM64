@@ -533,6 +533,109 @@ Bytes WithSessionGrid(const Bytes &original) {
 
 // Point directly at the clicked row before the game's normal handler runs.
 // Both controls own their validation, confirm sound and navigation state.
+// Add a local setting to the two native game creation forms. Their own row
+// renderer, help, scroll bar and left/right control consume this setting.
+// Keep the OSDK setting array intact so it never serializes a file name.
+void RosterRow(Script& a, bool versus) {
+  a.Var("online").Mem("screens").Mem("matchmaking")
+      .Mem(versus ? "MatchmakingScreen" : "CreateSessionScreen").Mem("prototype").Set(3);
+  const auto done = a.Label();
+  a.Reg(3).Mem("rsReload").Op({K::kUndefined,K::kEquals,K::kNot});
+  a.Branch(K::kIf,done);
+  auto wrap = [&](const char* key, const char* saved, int reg) {
+    a.Reg(reg).S(saved).Reg(reg).Mem(key).Op({K::kSetMember});
+    a.Reg(reg).S(key);
+  };
+  auto finish = [&](size_t fn) { a.End(fn); a.Op({K::kSetMember}); };
+  auto query = [&](const char* key) {
+    a.S(key).Op({0x26});
+    CoopAllowed(a);
+    a.Op({K::kToNumber});
+  };
+
+  a.Reg(3).S("rsAddRoster");
+  const auto add = a.Begin({},9);
+  const auto skip = a.Label();
+  a.Reg(1).Mem("mSettingManager").Mem("mVisibleSettings").Set(4);
+  // ReloadSettings creates a new visible array. A screen can redraw the
+  // same array many times. Add exactly one row, outside the settings hash.
+  a.Reg(4).Reg(1).Mem("rsRosterRows").Op({K::kEquals});
+  a.Branch(K::kIf,skip);
+  query(versus ? "RSgrid:?versusRosters" : "RSgrid:?teamRosters");
+  a.Set(5);
+  a.Reg(5).Op({K::kNot});
+  a.Branch(K::kIf,skip);
+  a.Reg(1).S("rsRosterRows").Reg(4).Op({K::kSetMember});
+  a.Int(0).Op({K::kInitArray}).Set(6);
+  a.Int(0).Op({K::kInitArray}).Set(7);
+  a.Int(0).Set(8);
+  const auto loop = a.Label();
+  a.Bind(loop);
+  a.S("RSgrid:?rosterOption ").Reg(8).Op({K::kAdd,0x26});
+  CoopAllowed(a);
+  a.Int(1).Reg(6).CallPop("push");
+  a.Reg(8).Int(1).Reg(7).CallPop("push");
+  a.Reg(8).Op({K::kIncrement}).Set(8);
+  a.Reg(8).Reg(5).Op({K::kLess});
+  a.Branch(K::kIf,loop);
+  a.Int(0).Op({K::kInitObject}).Int(1).Var("online").Mem("core").Mem("settings").Mem("Setting");
+  a.S("CreateFromObject").Op({K::kCallMethod}).Set(8);
+  a.Reg(8).S("Label").S("Custom Roster").Op({K::kSetMember});
+  a.Reg(8).S("SettingId").S("RSRoster").Op({K::kSetMember});
+  a.Reg(8).S("HelpText").S("Choose a roster save for this private game. Off uses the live roster.").Op({K::kSetMember});
+  a.Reg(8).S("IsEnabled").Reg(5).Int(1).Op({K::kGreater,K::kSetMember});
+  a.Reg(8).S("DataLabels").Reg(6).Op({K::kSetMember});
+  a.Reg(8).S("DataValues").Reg(7).Op({K::kSetMember});
+  a.Reg(8).S("CurrentValue");
+  query("RSgrid:?rosterSlot");
+  a.Op({K::kSetMember});
+  if (versus) a.Reg(8).Int(0).Int(2).Int(3).Reg(4).CallPop("splice");
+  else a.Reg(8).Int(1).Reg(4).CallPop("push");
+  a.Bind(skip);
+  a.Op({K::kUndefined,K::kReturn});
+  finish(add);
+
+  // Versus also refreshes the visible array in place after setting updates.
+  if (versus) {
+    wrap("OnRefreshAllSettings","rsRefresh",3);
+    const auto refresh = a.Begin({},3);
+    a.Int(0).Reg(1).CallPop("rsAddRoster");
+    a.Int(0).Reg(1).CallPop("rsRefresh");
+    finish(refresh);
+  }
+  wrap("reloadSettingRowControl","rsReload",3);
+  const auto reload = a.Begin({"animateIn"},4);
+  a.Int(0).Reg(1).CallPop("rsAddRoster");
+  a.Reg(3).Int(1).Reg(1).CallPop("rsReload");
+  finish(reload);
+
+  wrap("saveCurrentSettingUpdate","rsUpdate",3);
+  const auto save = a.Begin({},6);
+  const auto other = a.Label();
+  a.Reg(1).Mem("rcSettings").Set(4);
+  a.Int(0).Reg(4).S("getSelectedIndex").Op({K::kCallMethod});
+  a.Int(1).Reg(1).Mem("mSettingManager").S("GetVisibleSettingAtIndex").Op({K::kCallMethod}).Set(3);
+  a.Reg(3).Mem("SettingId").S("RSRoster").Op({K::kEquals,K::kNot});
+  a.Branch(K::kIf,other);
+  a.Int(0).Int(0).Reg(4).S("getHighlightedRow").Op({K::kCallMethod}).Mem("tglValues");
+  a.S("getValue").Op({K::kCallMethod}).Set(5);
+  a.Reg(3).S("CurrentValue").Reg(5).Op({K::kSetMember});
+  a.S("RSgrid:rosterSlot ").Reg(5).Op({K::kAdd,0x26,K::kUndefined,K::kReturn});
+  a.Bind(other);
+  a.Int(0).Reg(1).CallPop("rsUpdate");
+  finish(save);
+  a.Bind(done);
+}
+
+Bytes WithRosterRow(const Bytes& original) {
+  AptFile file(original);
+  Require(file, {"reloadSettingRowControl","saveCurrentSettingUpdate","MatchmakingScreen"}, "match settings");
+  const size_t at = file.Aligned();
+  Script a(file,at);
+  RunOnce(a,false,4,[&] { RosterRow(a,true); });
+  return FinishScript(file,at,a);
+}
+
 Bytes WithPointerRows(const Bytes& original, bool popup) {
   AptFile file(original);
   const char* control = popup ? "rcButtons" : "rcSettings";
@@ -540,6 +643,7 @@ Bytes WithPointerRows(const Bytes& original, bool popup) {
   const size_t at = file.Aligned();
   Script a(file,at);
   RunOnce(a,popup,4,[&] {
+    if (!popup) RosterRow(a,false);
     const auto done = a.Label();
     if (!popup)
       a.Var("online").Mem("screens").Mem("matchmaking").Mem("CreateSessionScreen").Mem("prototype").Set(3);
@@ -656,6 +760,61 @@ Bytes WithDirectLobby(const Bytes &original) {
     a.End(fn);
     a.Op({K::kSetMember});
     a.Reg(3).Int(1).Reg(2).CallPop("gMenuLoadedCb");
+
+    // Save & Join goes through the same SaveLoadManager as Edit Rosters.
+    const auto started = a.Label();
+    a.Reg(2).Mem("rsRosterTimer").Op({K::kUndefined,K::kEquals,K::kNot});
+    a.Branch(K::kIf,started);
+    a.Reg(2).S("rsRosterTimer").Int(250);
+    const auto tick = a.Begin({},3);
+    const auto done = a.Label();
+    a.S("RSgrid:?saveRoster").Op({0x26});
+    CoopAllowed(a);
+    a.Op({K::kNot});
+    a.Branch(K::kIf,done);
+    for (const char* method : {"OnPreActivateMenuWithScreenLink", "OnActivateMenuWithScreenLink"}) {
+      a.Int(0).Reg(2).Mem("gSLM").S("GetLeadControllerID").Op({K::kCallMethod});
+      a.Int(1).Reg(2).Mem("EA_ZONE").Mem("gMainMenu").CallPop(method);
+    }
+    a.S("opType").Var("SaveLoadManager").Mem("OPERATION_SAVE");
+    a.S("saveGroup").Reg(2).Mem("SaveLoad").Mem("eSaveGroupType").Mem("ROSTERS");
+    a.S("bBackout").Op({K::kTrue});
+    a.S("backoutCB");
+    const auto cb = a.Begin({},3);
+    a.S("RSgrid:rosterDone").Op({0x26});
+    a.End(cb);
+    a.Int(4).Op({K::kInitObject}).Int(1).Reg(2).Mem("gSLM").CallPop("SaveLoadOp");
+    a.Bind(done);
+    a.End(tick);
+    a.Int(2).CallFn("setInterval").Op({K::kSetMember});
+    a.Bind(started);
+  });
+  return FinishScript(file,at,a);
+}
+
+// The stock list assigns a slot name immediately before opening its keyboard.
+// Change only that suggestion, leaving slot creation and confirmation intact.
+Bytes WithRosterName(const Bytes &original) {
+  AptFile file(original);
+  Require(file, {"showVirKB","m_filename","executeSave"}, "save list");
+  const size_t at = file.Aligned();
+  Script a(file,at);
+  RunOnce(a,true,5,[&] {
+    const auto done = a.Label();
+    a.S("RSgrid:?rosterName").Op({0x26});
+    CoopAllowed(a);
+    a.Set(4);
+    a.Reg(4).Op({K::kNot});
+    a.Branch(K::kIf,done);
+    a.Reg(3).S("rsName").Reg(4).Op({K::kSetMember});
+    a.Reg(3).S("rsKeyboard").Reg(3).Mem("showVirKB").Op({K::kSetMember});
+    a.Reg(3).S("showVirKB");
+    const auto fn = a.Begin({},3);
+    a.Var("THIS_MOVIE").S("m_filename").Var("THIS_MOVIE").Mem("rsName").Op({K::kSetMember});
+    a.Int(0).Var("THIS_MOVIE").CallPop("rsKeyboard");
+    a.End(fn);
+    a.Op({K::kSetMember});
+    a.Bind(done);
   });
   return FinishScript(file,at,a);
 }

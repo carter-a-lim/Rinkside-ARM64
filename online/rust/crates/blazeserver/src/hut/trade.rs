@@ -8,16 +8,12 @@ use tokio_postgres::Row;
 
 use super::store::Version;
 use super::{code, col, other, sub_types, Hut, R, ERR_CARD_ALREADY_OFFERED, ERR_CARD_MISMATCH, ERR_NOT_ENOUGH_CREDITS, ERR_NO_SUCH_TRADE,
-    ERR_PERMISSION_DENIED, ERR_TRADE_CLOSED, ERR_TRADE_MISMATCH, ERR_TRADE_YOUR_CARD, ERR_UNKNOWN};
+    ERR_TRADE_CLOSED, ERR_TRADE_MISMATCH, ERR_TRADE_YOUR_CARD, ERR_UNKNOWN};
 use crate::args;
 use crate::db::{arr, Tx, Q};
 use crate::log::log_error;
 
 const MAX_SEARCH_PAGE: i32 = 100;
-
-/// Buys one club may make from one seller in a day: a second account cannot be fed coins through
-/// a run of overpriced listings.
-const PAIR_BUYS_PER_DAY: i64 = 3;
 
 /// The most coins a card may be listed, bid or offered for: a ceiling by rating (rares half
 /// again), so a junk card cannot carry a second account's coins across. It sits above what packs
@@ -327,8 +323,8 @@ impl Hut {
         // Bought, ended, or its time ran out and nobody's search has settled it yet.
         let Some(t) = t.first() else { return code(ERR_TRADE_CLOSED) };
         let (seller, card): (i64, i64) = (col(t, "user_id"), col(t, "card_id"));
-        // Not one's own listing; no more coins than the card can be listed for; a few buys a day
-        // from one seller (coins moved between two accounts of one player).
+        // Not one's own listing; no more coins than the card can be listed for
+        // (coins moved between two accounts of one player).
         if seller == user {
             return code(ERR_TRADE_YOUR_CARD);
         }
@@ -338,12 +334,6 @@ impl Hut {
         if q.credits > high {
             log_error!("CardHouseComponent", "HUT: {user} offer of {} on trade {} refused (seller {seller}, ceiling {high})", q.credits, q.trade_id);
             return code(ERR_CARD_MISMATCH);
-        }
-        let bought: i64 = tx.rows("SELECT COUNT(*) FROM hut_sales WHERE seller_id = $1::bigint AND buyer_id = $2::bigint AND credits > 0 AND sold_at_seconds > $3::bigint",
-            args![seller, user, super::now() - 86_400]).await?[0].get(0);
-        if bought >= PAIR_BUYS_PER_DAY {
-            log_error!("CardHouseComponent", "HUT: {user} offer on trade {} refused: {bought} buys from {seller} today", q.trade_id);
-            return code(ERR_PERMISSION_DENIED);
         }
         // A bid must beat the bids standing (state 7); refused and refunded offers do not count.
         let state = if has_cards { OfferState::CARDHOUSE_OFFERSTATE_ACTIVE } else { OfferState::CARDHOUSE_OFFERSTATE_WINNINGBID };
@@ -479,7 +469,7 @@ impl Hut {
             bumps.push((seller, Version::Unassigned));
             bumps.push((buyer, Version::Escrow));
         }
-        // The Auction Assistant's prices and the buys a day from one seller read it.
+        // The Auction Assistant's prices read it.
         tx.exec("INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) \
             SELECT db_id, $2::int, $3::int, $4::bigint, $5::bigint, $6::bigint FROM hut_cards WHERE card_id = $1::bigint",
             args![card, price, back.len() as i32, seller, buyer, super::now()]).await?;

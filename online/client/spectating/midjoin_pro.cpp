@@ -49,10 +49,8 @@ constexpr uint32_t kHand = 304;                // u32 in a skater's object: 0 or
 constexpr uint32_t kPlayer = 624;              // a roster player's part of the team table
 constexpr uint32_t kSecondTable = 12480;       // that part's place in the other kind of roster (sub_82C36BE8)
 constexpr uint8_t kGoalie = 4;                 // the player's position byte (+121; sub_83211B40)
-// By lineup entry (C, RW, LW, RD, LD, G): the profile's build, and the first line's roster index
-// (midjoin.cpp Give).
+// By lineup entry (C, RW, LW, RD, LD, G): the profile's build.
 constexpr uint32_t kEntryBuild[6] = {0, 2, 1, 4, 3, 5};
-constexpr uint32_t kEntryRoster[6] = {1, 2, 0, 13, 12, 18};
 
 std::mutex g_mutex;
 std::map<std::string, std::vector<uint8_t>> g_kept;                          // under it: by join text
@@ -230,32 +228,32 @@ void KeepPro(const std::string& join, std::vector<uint8_t> player) {
   g_kept[join] = std::move(player);
 }
 
-void SeatPro(PPCContext& ctx, uint8_t* base, const std::string& join, uint32_t team, uint32_t entry) {
+void SeatPro(PPCContext& ctx, uint8_t* base, const std::string& join, uint32_t team, uint32_t roster) {
   std::vector<uint8_t> player;
   {
     std::lock_guard lock(g_mutex);
     if (const auto it = g_kept.find(join); it != g_kept.end()) player = it->second;
   }
-  if (entry > 5) return;
-  const bool in = !player.empty() && Seat(ctx, base, team, kEntryRoster[entry], player);
+  const bool in = !player.empty() && Seat(ctx, base, team, roster, player);
   // The rig compares these across the copies (tools/e2e/otp_match.ps1).
-  REXLOG_INFO("[pro] record {}: {} plays team {} skater {} {}", nhl::probe::StreamIndex(), join, team, kEntryRoster[entry],
+  REXLOG_INFO("[pro] record {}: {} plays team {} skater {} {}", nhl::probe::StreamIndex(), join, team, roster,
               in ? fmt::format("as {:08x}", Hash(player)) : "as he was");
 }
 
-void DressPro(PPCContext& ctx, uint8_t* base, const std::string& join, uint32_t team, uint32_t entry, bool unseen) {
+void DressPro(PPCContext& ctx, uint8_t* base, const std::string& join, uint32_t team, uint32_t roster, bool unseen) {
+  bool dressed = false;  // where he was first dressed: who is on the ice can change until he comes in
   for (uint32_t object = 0; object < 40; ++object) {
     Dressed& d = g_dressed[object];
+    dressed |= !join.empty() && d.join == join;
     if (d.join.empty() || d.join == join) continue;
     REXLOG_INFO("[pro] skater {} is not {}'s after all: his own looks again", object, d.join);
     d.join.clear();
     g_table[object].store(0, std::memory_order_relaxed);
     g_rebuild[object].store(true, std::memory_order_release);
   }
-  if (!unseen || join.empty() || team > 1 || entry > 5) return;
-  const uint32_t roster = kEntryRoster[entry], object = 20 * team + roster;
+  if (!unseen || dressed || join.empty() || team > 1 || roster >= 20) return;
+  const uint32_t object = 20 * team + roster;
   Dressed& d = g_dressed[object];
-  if (d.join == join) return;
   std::vector<uint8_t> player;
   {
     std::lock_guard lock(g_mutex);
@@ -389,7 +387,7 @@ bool HasAssets(PPCContext& ctx, uint8_t* base, uint32_t object) {
 // Render thread, before each frame's update of one model. A rebuild lets the model go and asks for the
 // assets of the player he is now, and nothing is drawn until they are in: half a second to three, on the
 // ice, at the faceoff he comes in at. So the assets are asked for first through a model nobody sees, the
-// team's last skater's or its backup goalie's, and the player keeps the model he has until they are in
+// team's last skater's or its other goalie's, and the player keeps the model he has until they are in
 // memory; then his own is let go and built again in the same frame. The spare gets its own back after.
 void UpdateModel(PPCContext& ctx, uint8_t* base, const Model& m) {
   using Clock = std::chrono::steady_clock;
@@ -402,17 +400,17 @@ void UpdateModel(PPCContext& ctx, uint8_t* base, const Model& m) {
   };
   static std::array<Load, 40> spares{};         // by the spare's own index
   static std::array<uint32_t, 40> objects{};    // the model last updated for each index
+  static std::array<bool, 40> was_spare{};      // it gets its own look back, without a spare: that one is on the ice
   const uint32_t object = ctx.r3.u32, renderer = ctx.r4.u32, index = REX_LOAD_U32(object + m.index);
   if (index >= 40) return m.update(ctx, base);
-  if (std::exchange(objects[index], object) != object) since[index] = {}, spares[index] = {};  // another match's
+  if (std::exchange(objects[index], object) != object) since[index] = {}, spares[index] = {}, was_spare[index] = false;  // another match's
   auto ms = [](Clock::time_point t) { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count(); };
-  const uint32_t spare = index / 20 * 20 + (m.goalie ? 19 : 17);
-  Load& load = spares[spare];
+  const uint32_t spare = index / 20 * 20 + (!m.goalie ? 17 : index % 20 == 19 ? 18 : 19);
 
-  if (index == spare && load.step != Spare::kFree) {
+  if (Load& load = spares[index]; load.step != Spare::kFree) {
     if (load.step == Spare::kAsked) {
       Virtual(ctx, base, object, 20, 0);
-      Look(ctx, base, load.index, spare, m.goalie);
+      Look(ctx, base, load.index, index, m.goalie);
       AskForAssets(ctx, base, object);
       load.step = Spare::kLoading;
     } else if (load.step == Spare::kLoading && HasAssets(ctx, base, object)) {
@@ -422,17 +420,18 @@ void UpdateModel(PPCContext& ctx, uint8_t* base, const Model& m) {
     return;
   }
 
+  Load& load = spares[spare];
   bool now = false;  // let the model go in this frame
   if (g_rebuild[index].load(std::memory_order_acquire)) {
     const bool mine = load.step != Spare::kFree && load.index == index;
-    if (index == spare || !objects[spare] || since[spare] != Clock::time_point{} || since[index] != Clock::time_point{}) {
+    if (index == spare || was_spare[index] || !objects[spare] || since[spare] != Clock::time_point{} || since[index] != Clock::time_point{}) {
       now = load.step == Spare::kFree;  // no spare to use: as before
     } else if (load.step == Spare::kFree) {
       load = {Spare::kAsked, index, Clock::now()};
     } else if (mine) {
       now = load.step == Spare::kLoaded || ms(load.at) > 8000;
     }  // else the spare is another's: next
-    if (now) g_rebuild[index].store(false, std::memory_order_relaxed);
+    if (now) g_rebuild[index].store(false, std::memory_order_relaxed), was_spare[index] = false;
   }
   if (now) {
     Virtual(ctx, base, object, since[index] == Clock::time_point{} ? 20 : 8, 0);  // +8: assets asked for, no model yet
@@ -449,6 +448,7 @@ void UpdateModel(PPCContext& ctx, uint8_t* base, const Model& m) {
     if (load.step != Spare::kFree && load.index == index) {
       REXLOG_INFO("[pro] skater {}'s assets {} after {} ms", index, load.step == Spare::kLoaded ? "in memory" : "not in", ms(load.at));
       load = {};
+      was_spare[spare] = true;
       g_rebuild[spare].store(true, std::memory_order_release);  // the spare's own look again
     }
   }

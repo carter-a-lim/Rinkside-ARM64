@@ -77,6 +77,11 @@ Copy-Item (Need "$opt\nhllegacy.exe") $payload
 Copy-Item (Need "$sdk\bin\rexruntime.dll") $payload
 # FidelityFX is disabled on ARM64: the bilinear path is used, and the DLL is x64.
 if (-not $Arm64) { Copy-Item (Need "$sdk\bin\amd_fidelityfx_vk.dll") $payload }
+# The new graphics engine's shader compiler, from the Vulkan SDK (x64). Without it the launcher hides that engine.
+if (-not $Arm64) {
+    $vulkanSdk = if ($env:VULKAN_SDK) { $env:VULKAN_SDK } else { (Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name | Select-Object -Last 1).FullName }
+    Copy-Item (Need "$vulkanSdk\Bin\shaderc_shared.dll") $payload
+}
 foreach ($f in "ffmpeg.exe", "ffmpeg-LICENSE.txt", "tunables_schema.tsv") {
     Copy-Item (Need "$BasePayload\$f") $payload
 }

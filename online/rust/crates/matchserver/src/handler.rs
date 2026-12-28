@@ -964,6 +964,28 @@ async fn route(app: &App, req: &crate::http::Request, body: &mut BodyReader<'_>)
             _ => api(404, "not found"),
         };
     }
+    if path == "/api/name-colors" && (get_ || post) {
+        use crate::name_color::{listing, unlocked};
+        let (uid, name) = user(app, req)?;
+        let st = app.records.standing(uid)?;
+        let places = app.leaders.places(&app.records, &name)?;
+        if post {
+            let b = body_json(body).await?;
+            let id = b.get("id").and_then(Value::as_str).unwrap_or("");
+            match unlocked(id, &st, &places) {
+                None => return api(400, "no such name color"),
+                Some(false) => return api(403, "that name color is locked"),
+                Some(true) => app.accounts.set_name_color(uid, id)?,
+            }
+            return ok(json!({"equipped": id}));
+        }
+        // What "auto" is now: the place's, else the role's, else the rank's.
+        let auto = match places.first() {
+            Some(p) => p.tag(),
+            None => crate::records::name_tag(st.rank, st.role_style)?,
+        };
+        return ok(listing(&st, &places, &auto)?);
+    }
     if path == "/api/card-backgrounds/secret" && post {
         let (_, name) = user(app, req)?;
         let b = body_json(body).await?;

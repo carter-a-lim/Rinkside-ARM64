@@ -191,7 +191,7 @@ project) from the same working directory. Keys: `MatchmakingServers` (IPs allowe
 C# default is a hardcoded external IP plus 127.0.0.1, the setup scripts write `127.0.0.1`), `PublicIp`
 (`auto`), `ZProtocolPort` (3737), `PortRangeStart`/`PortRangeEnd` (17600/17700), `RelayHosts` (relay processes the matches share; default one for each CPU
 on Linux, 0 = a process for each match, the default elsewhere), `MatchServerUrl`/
-`MatchServerKey` (provider telemetry). Production slots: a 17700-22700, b 22700-27700 (ZProtocol 3737/3738);
+`MatchServerKey` (provider telemetry). Production slots: a 17600-17800, b 17800-18000 (ZProtocol 3737/3738);
 staging uses 17600-17610 and 17610-17620 (see `tools/deploy/staging/compose.yml`). More in [zamboni.md](zamboni.md).
 Two classes are both called `GameServerProviderConfig`: `online/blazeserver/GameServerProviderConfig.cs` (a
 ping-site entry inside `zamboni-config.yml`) and the provider project's (the separate YAML file).
@@ -298,6 +298,18 @@ between the two joins), who then got GAME_FULL.
 A search whose game cannot be made or joined (`SendToMatchMakingGame`, `JoinOpenGame` throwing) is told
 `SESSION_TERMINATED` (`SearchFailed`) unless its player got into the game; a rule named twice, unnamed or without a
 value is skipped when the game's attributes are built (`ToStringDictionary`).
+
+**Practice alone (Rust only).** A practice search with nobody of its club beside it in the queue gets a game of its
+own at the second 5 s pass that finds it alone (`match: <name> practices alone`). The side select locks a practice
+about 5 s after it is made, so a game at the first pass could split club mates who started together. A search that
+comes before the lock joins it as an open game; a later one gets its own. A practice has 4 places at least
+(`PRACTICE_PLACES`): it asks for one per player, and the relay takes a game of 2 for a head-to-head match, which it
+does not start with one player ("You have lost your connection to the other player(s)") and ends when either leaves.
+The C# server still waits for a second player. The game's own minimums of 2 are lifted by the menu patches
+([ui-scripts-and-assets.md](../re/ui-scripts-and-assets.md), Club practice with one player), and the match needs the
+game's `online/client/match/solo_practice.cpp`, so the server and the game go out before the roster pack that carries
+the menus. Tests: the Blaze harness's "practice searches",
+`tools/e2e/club_3v3.ps1 -Practice 1`.
 `CancelMatchmakingAsync` removes the search and sends `SESSION_TERMINATED`; with no search queued (already matched,
 drained or refused) it answers `GAMEMANAGER_ERR_UNKNOWN_MATCHMAKING_SESSION_ID`. `TopologyFor`: Dedicated if the search
 asked `CLIENT_SERVER_DEDICATED` with capacity > 2, or `OnGameServer` (`VersusOnGameServer` and any OSDK game mode),
@@ -389,6 +401,25 @@ answers the user-set list, and forgets a player on disconnect (`BLAZESERVER_CONN
   `RSGO=1` for a joiner into an `IN_GAME` game.
 - `GetGameProtocolVersionHash`: FNV-1 hash of the protocol version string (as EA Blaze does).
 
+### Private roster saves (Rust Blaze)
+
+`state/private_roster.rs` handles control type `0x72737472`. Only the platform host of an invite-only
+Play vs Friend or non-pro Team Play lobby can set a roster while alone. Matchmaking, leagues,
+practice and public games are excluded. The host-only `RSHost` response authorizes applying the creation setting.
+The server updates `OSDK_rosterVersion` and `RSRoster`, preserving the live version for Off.
+The client transfers the [save directly](../online/client-online.md#private-roster-saves).
+Blaze coordinates the peer probe and receives no file data.
+
+On acceptance, `hold` reserves the guest XUID and a single invite id (prefix 0x5252). `RSLoad` counts
+all outstanding reservations and loading members. While any remain, the server rejects closing
+invites and advancing out of the lobby. A tagged join consumes the reservation under the game lock.
+While the native save screen is open, the guest signals the host every ten seconds. The host sends
+`saving` to refresh only that unclaimed reservation. The member stays pending until their client confirms
+the expected version or they leave. After 100 seconds without a refresh Blaze expires unclaimed seats
+and removes unverified members. A custom game has no
+ordinary join, observer or mid-game join path. Run the private rosters section of the Blaze harness
+conformance suite to exercise both modes, including start attempts during download and after join.
+
 ## Authentication, sessions, util
 
 Commands that need the caller's player get it with `ServerManager.RequirePlayer(context)`: the player signed in
@@ -472,6 +503,8 @@ share of the 100 and the 50: the time played against three periods of the lobby'
 It also counts as a game and a win in their record (the player card, and the EASHL tracker at the position they
 played, `post`). Stored in `eashl_walkovers`, which the stats' query adds. Goals and other stats stay as they are, and so
 do the leavers' record and a club's. Nothing after a forfeit vote (that match does send a report) or when the relay failed.
+A club practice (`ClubIDPractice`, `Game::is_practice`) gives none of this, and a report from one is answered but not
+stored (Rust port): it has `ClubRules=1` like a match, so club mates could collect wins and XP from it.
 
 ## Reports, results, forfeits, trust
 
@@ -709,6 +742,23 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
   (`MessagingComponent.Notice`, Rust `messaging::notice`): "You are muted by an admin: your messages are not sent.",
   at most every 30 s, logged as `<name>: game chat not sent, muted by an admin` (never the text). Conformance:
   `game details` (mute, told once, lifted) and `banned` (sign-out) in `crates/blaze-harness/src/conformance.rs`.
+- `components/afk_kick.rs` (Rust only; C# ignores it): a player away from the controller loses and is taken out of the
+  match. Their own game counts (`online/client/match/afk_kick.cpp`): 120 s without a `pad_activity.h` action, so a held
+  stick or the same press again and again is nothing; only while the scoreboard shows, so not in loading, intermissions,
+  replays or pauses, or during a shootout's attempts (live play without a scoreboard; not a team
+  game's; in Online Shootout the limit is 40 s, two rounds of 10 s attempts), and
+  not while their player sits in the penalty box. A notice warns them 30 s before. Then it sends
+  type `'afkk'` "afk"; the server answers "out" to them and `gone	<name>` to the others, and has the relay drop them
+  (peer hosted: Blaze removes them). Not in a GM Connected league's game, a club practice, or Versus against or with a
+  friend; not to a spectator. An older client is not checked, an older server does nothing. What they lose, by mode:
+  - Versus and Online Shootout: a forfeit, as for leaving (`state/forfeit.rs`), but no report can undo it
+    (`results::away`): with the link cut, their own game says that the opponent dropped.
+  - Team Play and EASHL: a game and a loss at their position (`afk_losses`, added by `eashl_stats.rs`), and nothing
+    else of that match (no goals, no XP). Their team plays on; the last one of a team leaves the others a walkover.
+    No loss when no lineup named their position.
+  - HUT: a loss and no coins ([zamboni-hut.md](zamboni-hut.md), "Away in an online match").
+
+  Tests: `tools/e2e/afk_kick.ps1`, `tools/e2e/hut_afk_disconnect.ps1`; the stats in the conformance's `EASHL away`.
 - `components/forfeit_vote.rs` (Rust only): forfeit votes in team games (`OSDK_gameMode` 3 or 5 on a dedicated relay).
   Lines (`'frft'`, attribute `0xFF02`): game -> server `side	<0|1>`, `start	<own score>	<other score>	<period>`,
   `yes`, `no`; server -> game `vote	<starter>	<yes>	<needed>	<s left>	<your vote 0/1/2>` (the starter's side only),
@@ -815,7 +865,7 @@ PostgreSQL's log (`CachedPlanSource` and `CachedPlanQuery` are these texts).
 ## Production and staging layout
 
 Production (Linux VM, `/opt/nhl`, systemd; `tools/deploy/setup.sh`): services `nhl-redirector` (TCP 42124),
-`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17700-27699), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
+`nhl-blaze@a` / `@b` (TCP 16767/16768, API 8082/8083, UDP 17600-17999), `nhl-match`, `nhl-tunnel`, `nhl-bot`. The slots' APIs (8082, 8083)
 are loopback-only (the firewall drops other interfaces); an operator reaches them through an SSH tunnel. The relay port
 range 17600-27699 is open for UDP and TCP (TCP carries the spectator streams). Each slot
 folder `/opt/nhl/slots/<a|b>/` holds `zamboni-config.yml`, `game-server-provider-config.yml`, `build/` (self-contained

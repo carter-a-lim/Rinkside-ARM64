@@ -57,7 +57,6 @@ set(classified
     shared/runtime/guard_patched.gen.cpp
     shared/runtime/kernel_stubs.cpp
     online/client/diagnostics/score_probe.cpp
-    online/client/netplay/det_log2.cpp
     online/client/match/attention.cpp
     online/client/network/http_session.cpp
     online/client/social/discord_presence.cpp

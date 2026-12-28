@@ -13,6 +13,7 @@ pub mod midmatch_results;
 pub mod observers;
 pub mod patch_notes;
 pub mod presence;
+pub mod private_roster;
 pub mod ranked;
 pub mod result_queue;
 pub mod results;

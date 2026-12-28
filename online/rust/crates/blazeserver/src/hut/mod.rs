@@ -7,6 +7,7 @@
 //! SQL text is fixed: values are parameters, and the few lists C# pastes in (sub types, pack
 //! filters from packs.yml) are numbers this server owns.
 
+pub mod best;
 pub mod coach;
 pub mod daily;
 pub mod offline;
@@ -36,7 +37,6 @@ pub const CARDHOUSE: u16 = 2148;
 pub const ERR_NO_PLAYER_INFO: u32 = 67684;
 pub const ERR_NOT_ENOUGH_CREDITS: u32 = 329828;
 pub const ERR_NO_SUCH_TRADE: u32 = 1050724;
-pub const ERR_PERMISSION_DENIED: u32 = 198756;
 pub const ERR_CARD_MISMATCH: u32 = 919652;
 pub const ERR_TRADE_CLOSED: u32 = 1181796;
 pub const ERR_TRADE_YOUR_CARD: u32 = 1247332;

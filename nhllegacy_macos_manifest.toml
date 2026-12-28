@@ -21,3 +21,16 @@ includes = ["nhllegacy_functions.toml", "tools/build/macos/overrides.toml"]
 # longjmp 0x8307E1B0: matching restore (lfd f14,0(r7)..., ld r13,0x98...).
 setjmp_address = 0x830801C0
 longjmp_address = 0x8307E1B0
+
+# The same as nhllegacy_manifest.toml (Windows, Linux): the simulation must compute the same on
+# every platform, or a match between a Mac and a PC drifts apart.
+[entrypoint.vector_math]
+vmaddfp = "fast"
+vnmsubfp = "fast"
+vmsum3fp128 = "exact"
+vmsum4fp128 = "exact"
+vrefp = "exact"
+vrsqrtefp = "exact"
+vexptefp = "exact"
+fres = "exact"
+frsqrte = "exact"

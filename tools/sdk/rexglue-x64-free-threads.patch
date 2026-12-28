@@ -1,0 +1,19 @@
+diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
+--- a/src/system/xthread.cpp
++++ b/src/system/xthread.cpp
+@@ -40,7 +40,14 @@
+ REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
+                     "Ignores game-specified thread priorities");
+ 
+-REXCVAR_DEFINE_BOOL(ignore_thread_affinities, false, "Kernel",
++// Without affinities Windows on ARM ran every guest thread on one CPU. x64 spreads them well, and
++// tying each to one CPU there cost half the frame rate and froze the game for up to 0.6 s.
++#if REX_ARCH_ARM64
++constexpr bool kIgnoreThreadAffinities = false;
++#else
++constexpr bool kIgnoreThreadAffinities = true;
++#endif
++REXCVAR_DEFINE_BOOL(ignore_thread_affinities, kIgnoreThreadAffinities, "Kernel",
+                     "Ignores game-specified thread affinities");
+ 
+ namespace rex::system {

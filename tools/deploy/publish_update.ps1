@@ -107,7 +107,10 @@ if (-not ($files | Where-Object { $_.path -eq $launcherName })) { throw "$launch
 # What the launcher copies from its payload into the game's install folder.
 # FidelityFX is disabled on ARM64 and its DLL is not in the ARM64 payload.
 $install = [ordered]@{ "payload/nhllegacy.exe" = "nhllegacy.exe"; "payload/rexruntime.dll" = "rexruntime.dll" }
-if (-not $arm64) { $install["payload/amd_fidelityfx_vk.dll"] = "amd_fidelityfx_vk.dll" }
+if (-not $arm64) {
+    $install["payload/amd_fidelityfx_vk.dll"] = "amd_fidelityfx_vk.dll"
+    $install["payload/shaderc_shared.dll"] = "shaderc_shared.dll"
+}
 $install["payload/tunables_schema.tsv"] = "tunables_schema.tsv"
 $manifest = [ordered]@{
     version = $Version; published = (Get-Date).ToUniversalTime().ToString("o"); files = $files; install = $install

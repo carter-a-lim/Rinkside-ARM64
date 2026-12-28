@@ -374,7 +374,7 @@ patch.
   loses its 2x vertical MSAA (use supersampling for AA). `NHL_VK_PASS_TRACE=1`
   logs `[nhl-sp-trace]` configs and `[nhl-sp]` counters; `[nhl-vk-fps]`
   gained `sp_skip=`.
-- **`NHL_PRESENT_AHEAD` default 2** (was 1; the env override is clamped to
+- **`NHL_PRESENT_AHEAD` default 2, ARM64 only** (x64 keeps 1; the env override is clamped to
   at least 1; the live `ahead=N` diag token overrides it).
 - **OOM guards sites 9-13** (`tools/codegen/guard_patch_sites.py`,
   `shared/runtime/guard_patches.cpp`, `shared/runtime/guard_patched.gen.cpp`):
@@ -428,7 +428,9 @@ whole list on a clean `bd9b5191` checkout):
   default `true`, `XThread::SetActiveCpu` never pins and the whole game
   collapses onto one host CPU (all 11,994 in-gap ETW samples on CPU 4,
   1.00 core of 12), giving periodic stalls; with `false` each guest thread
-  is pinned to `1 << cpu_index` (CPUs 0-5) and no variable is needed.
+  is pinned to `1 << cpu_index` (CPUs 0-5) and no variable is needed. ARM64
+  only: on x64 pinning halves the frame rate and causes freezes, so
+  `rexglue-x64-free-threads.patch` turns it off there.
 - `src/codegen/builders/system.cpp`: PPC `lwsync`/`sync`/`eieio` now emit
   ARM64 fences (`std::atomic_thread_fence(std::memory_order_acq_rel)` /
   `seq_cst`; upstream `bd833a2a`). They were x86 no-ops, so the guest's
@@ -457,7 +459,7 @@ All names are read in the code listed. Set them before launching the game.
 |---|---|---|
 | `NHL_SINGLE_PASS` | Single-pass scene rendering; default on. `0`, `false`, `no` or `off` disables it. The live `sp=0\|1` diag token overrides it | `shared/renderer/core/nhl_vk_backend.cpp`, `nhl_vk_backend.h` |
 | `NHL_VK_PASS_TRACE` | `1`: log `[nhl-sp-trace]` (first 16 distinct half-surface register configs) and the 1 Hz `[nhl-sp]` counters | `shared/renderer/core/nhl_vk_backend.cpp` |
-| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits; default 2, minimum 1. The live `ahead=N` diag token overrides it | `shared/renderer/core/nhl_vk_backend.cpp`, `nhl_present_pacing.h` |
+| `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits; default 2 (x64: 1), minimum 1. The live `ahead=N` diag token overrides it | `shared/renderer/core/nhl_vk_backend.cpp`, `nhl_present_pacing.h` |
 | `NHL_PERF_TRACE` | `1`: once a second `[nhl-wait]` (game `WaitForPresenter`), `[vk-paint]` (SDK presenter paint) and `[vk-cp]` (SDK command-processor fence waits). Off by default | `nhl_vk_backend.cpp`, SDK `vulkan_presenter.cpp`, `command_processor.cpp` |
 | `NHL_VK_DIAG_FILE` | `<path>`: re-read about once a second; tokens `addr=<hex> dims=<w>x<h> blend alphatest dxt3 noatoc log perf=<bits> crowd=<0..2> sp=0\|1 ahead=N` | `shared/renderer/core/nhl_vk_backend.cpp` |
 | `NHL_CPU_SAMPLE` / `NHL_CPU_SAMPLE_SECONDS` / `NHL_CPU_SAMPLE_STACKS` / `NHL_CPU_SAMPLE_TRIGGER` | Built-in CPU sampler: delay seconds / window seconds (default 20) / thread-name substrings to record stacks for (default `GPU Commands`) / start when the reported fps stays below `<fps>` for two consecutive seconds in gameplay instead of the delay, and stop early once fps recovers above 1.5x the trigger | `shared/diagnostics/cpu_sampler.cpp` |

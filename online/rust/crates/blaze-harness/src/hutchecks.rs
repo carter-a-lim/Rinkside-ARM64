@@ -28,7 +28,6 @@ pub const NOT_IMPLEMENTED: u32 = 6162532;
 pub const UNKNOWN: u32 = 6490212;
 pub const NO_SUCH_TRADE: u32 = 1050724;
 // What a refused bid, buy-out or card offer answers: the game shows each code's own text.
-pub const PERMISSION_DENIED: u32 = 198756; // 3 buys of this seller today
 pub const CARD_MISMATCH: u32 = 919652; // over the card's price ceiling
 pub const TRADE_CLOSED: u32 = 1181796;
 pub const TRADE_YOUR_CARD: u32 = 1247332;
@@ -61,7 +60,6 @@ pub fn err(code: u32) -> String {
         NOT_IMPLEMENTED => "CARDHOUSE_ERR_NOT_IMPLEMENTED".into(),
         UNKNOWN => "CARDHOUSE_ERR_UNKNOWN".into(),
         NO_SUCH_TRADE => "CARDHOUSE_ERR_NO_SUCH_TRADE".into(),
-        PERMISSION_DENIED => "CARDHOUSE_ERR_PERMISSION_DENIED".into(),
         CARD_MISMATCH => "CARDHOUSE_ERR_CARD_MISMATCH".into(),
         TRADE_CLOSED => "CARDHOUSE_ERR_TRADE_CLOSED".into(),
         TRADE_YOUR_CARD => "CARDHOUSE_ERR_TRADE_YOUR_CARD".into(),
@@ -269,6 +267,7 @@ pub fn cards_only(exe: &Path, out: &Path) -> serde_json::Value {
         let srv = dbchecks::start(exe, &out.join("main"), &pg, &fake, &[format!("HutStartingCredits: {}", STARTING_CREDITS - DAY_1).as_str()])?;
         report.section("HUT: training", || training(&report, &srv, &pg));
         report.section("HUT: the head coach", || coach(&report, &srv, &pg));
+        report.section("HUT: equip best", || equip_best(&report, &srv, &pg));
         report.section("HUT: coach cards", || coach_cards(&report, &srv, &pg, exe, &out.join("coach"), &fake));
         report.section("HUT: whole cards", || whole_cards(&report, &srv, &pg));
         report.section("HUT: Change Team cards", || change_team(&report, &srv, &pg, exe, &out.join("team"), &fake));
@@ -703,9 +702,9 @@ fn trades(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     pg.sql(&format!("INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) \
         SELECT {zdb}, 100, 0, {ca}, {cc}, EXTRACT(EPOCH FROM now())::bigint FROM generate_series(1, 3)"))?;
     let fourth = bid(&mut c, own, 50)?;
-    let other = bid(&mut b, own, 50)?;
-    report.check("HUT: trades: a club that bought 3 cards of one seller today cannot buy a fourth, another club can",
-        fourth.error == PERMISSION_DENIED && other.error == 0, format!("{} {}", err(fourth.error), err(other.error)));
+    let other = bid(&mut b, own, 60)?;
+    report.check("HUT: trades: a club that bought 3 cards of one seller today can buy a fourth, and so can another club",
+        fourth.error == 0 && other.error == 0, format!("{} {}", err(fourth.error), err(other.error)));
     pg.sql(&format!("UPDATE hut_trade_info SET created_at_seconds = created_at_seconds - 5000 WHERE trade_id = {own}"))?;
     search(&mut c, false)?;
 
@@ -1308,6 +1307,81 @@ fn training(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), S
     must(&mut c, "playGame", play(2, 2, 0, &[target]))?;
     report.check("HUT: training: a game's end clears its cards' training even when its start was not seen", stored_training(pg, target) == "{}",
         stored_training(pg, target));
+    Ok(())
+}
+
+// Equip Best Team (stickerBookSearch type 900) and My Collection's Jerseys and Logos tabs.
+fn equip_best(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (mut c, _) = sign(srv.core, ("hut_eq", 4330))?;
+    let id = c.id;
+    club(&mut c, "HUT Best")?;
+    let search = |c: &mut Client, kind: i32, state: i32| ch(c, "stickerBookSearch", Struct::new().with("CTYP", kind).with("LEAG", -1)
+        .with("TEAM", -1).with("NUMR", 0).with("STRT", 0).with("STAT", state));
+    let refused = search(&mut c, 900, 0)?;
+    report.check("HUT: equip best: a club without a squad is refused", refused.error != 0, err(refused.error));
+
+    // (sub type, how many, first rating): one rating lower for each next card of a kind.
+    let add = |kind: i32, db: i64, rating: i32, contracts: i32, injury: i32, state: i32, formation: i32| -> Result<i64, String> {
+        pg.sql(&format!("WITH i AS (INSERT INTO hut_cards (user_id, attributes, state_id, db_id, formation_id, free, \
+            career_remaining, injury_games, injury_type, morale, owners, preferred_position_id, discard_price, rare_flag, rating, salary_cap, \
+            list_stats, sub_type, date_issued, team_id, list_training_cards, uses_remaining, deck_type) VALUES ({id}, '{{}}', {state}, {db}, \
+            {formation}, 0, 0, {injury}, 0, 0, 1, 0, 0, 0, {rating}, 0, '{{}}', {kind}, 0, 0, '{{}}', {contracts}, 7) RETURNING card_id) \
+            SELECT card_id FROM i"))?.trim().parse().map_err(e)
+    };
+    let mut kinds: Vec<Vec<i64>> = vec![];
+    for (k, (kind, count)) in [(0, 6), (1, 6), (2, 6), (3, 4), (4, 4), (5, 3)].into_iter().enumerate() {
+        kinds.push((0..count).map(|i| add(kind, 1000 * (k as i64 + 1) + i as i64, 80 - i, 10, 0, 1, 0)).collect::<Result<_, _>>()?);
+    }
+    // Better on paper, but: the same player again (another design of his card), no contracts, injured, up for trade.
+    let twin = add(0, 1000 + (1 << 28), 79, 10, 0, 1, 0)?;
+    let out = [add(1, 9001, 99, 0, 0, 1, 0)?, add(2, 9002, 99, 10, 3, 1, 0)?, add(3, 9003, 99, 10, 0, 4, 0)?];
+    let weak_coach = add(7, COACH.0, 75, 10, 0, 1, 0)?;
+    let coaches: Vec<(i64, i64)> = pg.sql("SELECT carddbid || ' ' || (SELECT COALESCE(sum(((amount >> (3 * i)) & 7) - 2), 0) \
+            FROM generate_series(0, 9) i WHERE (attribute >> i) & 1 = 1) FROM fcc_headcoachcards")?
+        .lines().filter_map(|l| l.trim().split_once(' ').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).collect();
+    let most = coaches.iter().max_by_key(|x| x.1).ok_or("no coach cards")?;
+    let coach = if most.0 == COACH.0 { weak_coach } else { add(7, most.0, 60, 10, 0, 1, 0)? };
+    let gear = [add(11, 6300001, 50, 0, 0, 101, 0)?, add(11, 6400001, 50, 0, 0, 102, 1)?, add(11, 6300002, 50, 0, 0, 1, 0)?,
+        add(13, 6000001, 50, 0, 0, 100, 0)?, add(13, 6000002, 50, 0, 0, 1, 0)?];
+    let states = |pg: &Pg| pg.sql(&format!("SELECT string_agg(state_id::text, ',' ORDER BY card_id) FROM hut_cards WHERE user_id = {id} AND sub_type IN (11, 13)"));
+    let before = states(pg)?;
+
+    // Another club's cards, all better than ours: never ours to dress.
+    let theirs: Vec<i64> = pg.sql(&format!("WITH i AS (INSERT INTO hut_cards (user_id, attributes, state_id, db_id, formation_id, free, \
+        career_remaining, injury_games, injury_type, morale, owners, preferred_position_id, discard_price, rare_flag, rating, salary_cap, \
+        list_stats, sub_type, date_issued, team_id, list_training_cards, uses_remaining, deck_type) \
+        SELECT {id} + 1, '{{}}', 1, CASE WHEN k = 7 THEN {} ELSE 20000 + k END, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 99, 0, '{{}}', k, 0, 0, '{{}}', 99, 7 \
+        FROM unnest(ARRAY[0, 1, 2, 3, 4, 5, 7]) k RETURNING card_id) SELECT card_id FROM i", most.0))?
+        .split_whitespace().filter_map(|x| x.parse().ok()).collect();
+
+    let worst = [kinds[0][5], kinds[5][2]];
+    let sq = squad_save(&mut c, 0, "Best", 1, &[1], &worst)?;
+    let r = search(&mut c, 900, 0)?;
+    let places: Vec<i64> = pg.sql(&format!("SELECT array_to_string(players, ' ') FROM hut_squad_info WHERE user_id = {id} AND active"))?
+        .split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let manager = n(pg, &format!("SELECT manager FROM hut_squad_info WHERE user_id = {id} AND active"));
+    let set = |v: &[i64]| v.iter().copied().collect::<std::collections::BTreeSet<_>>();
+    let mut skaters: Vec<i64> = kinds[..3].iter().flat_map(|k| k[..4].to_vec()).collect();
+    skaters.extend(kinds[3..5].iter().flat_map(|k| k[..3].to_vec()));
+    report.check("HUT: equip best: the 12 best forwards and 6 best defensemen dress, the 2 best goalies are places 19-20",
+        sq.error == 0 && r.error == 0 && places.len() == 31 && set(&places[..18]) == set(&skaters) && set(&places[18..20]) == set(&kinds[5][..2]),
+        format!("{} {} places {places:?} want {skaters:?}", err(sq.error), err(r.error)));
+    let full: Vec<i64> = places.iter().copied().filter(|p| *p != 0).collect();
+    report.check("HUT: equip best: nobody twice, no second card of a player, nobody up for trade; who cannot play is no better than a reserve",
+        set(&full).len() == full.len() && !full.contains(&twin) && !full.contains(&out[2]) && out[..2].iter().all(|o| !places[..20].contains(o)),
+        format!("twin {twin} out {out:?} places {places:?}"));
+    report.check("HUT: equip best: only the club's own cards, never another club's better ones",
+        theirs.len() == 7 && !full.is_empty() && full.iter().chain([&manager]).all(|p| !theirs.contains(p))
+            && n(pg, &format!("SELECT count(*) FROM hut_squad_info s, unnest(s.players || s.manager) p JOIN hut_cards h ON h.card_id = p \
+                WHERE s.user_id = {id} AND s.active AND h.user_id <> {id}")) == 0,
+        format!("theirs {theirs:?} places {places:?} manager {manager}"));
+    report.check("HUT: equip best: the coach with the highest boosts; jerseys and logo keep their state", manager == coach && states(pg)? == before,
+        format!("manager {manager} want {coach} (weak {weak_coach}), states {before}"));
+
+    let kits = cids(&must(&mut c, "stickerBookSearch", Struct::new().with("CTYP", 102).with("LEAG", -1).with("TEAM", -1).with("NUMR", 0).with("STRT", 0))?.body, "SRES");
+    let logos = cids(&must(&mut c, "stickerBookSearch", Struct::new().with("CTYP", 101).with("LEAG", -1).with("TEAM", -1).with("NUMR", 0).with("STRT", 0))?.body, "SRES");
+    report.check("HUT: collection: the Jerseys search (102) has every home and away jersey, the Logos search (101) every logo",
+        set(&kits) == set(&gear[..3]) && set(&logos) == set(&gear[3..]), format!("jerseys {kits:?} logos {logos:?} want {gear:?}"));
     Ok(())
 }
 

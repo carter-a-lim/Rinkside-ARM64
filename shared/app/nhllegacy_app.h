@@ -404,6 +404,11 @@ class NhllegacyApp : public rex::ReXApp {
         start_mode = std::clamp(int(std::strtol(e, nullptr, 10)), 0, 2);
       }
       display_mode_.store(start_mode, std::memory_order_relaxed);
+#ifdef NHL_HAVE_VULKAN_BACKEND
+      // Only then: it nearly halves the frame rate on NVIDIA cards. Fullscreen picked later in
+      // the session is borderless until the next start.
+      if (start_mode == nhl::kExclusiveFullscreen) rex::ui::vulkan::AllowFullscreenExclusive();
+#endif
       if (start_mode != nhl::kWindowed) {
         REXCVAR_SET(fullscreen, true);
         REXLOG_INFO("[nhl-display] starting {}", start_mode == nhl::kBorderless ? "borderless" : "fullscreen");

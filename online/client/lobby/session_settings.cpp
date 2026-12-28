@@ -56,6 +56,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/network/online.h"
+#include "online/client/match/private_roster.h"
 
 REX_EXTERN(__imp__sub_831E76E0);
 REX_EXTERN(__imp__sub_831E99E8);
@@ -506,11 +507,32 @@ void ShowMidJoins(uint8_t *base, uint32_t adaptor_settings) {
     REXLOG_INFO("[session-settings] {}: MidJoins {} (value {})", name, on ? "shown" : "hidden", SettingValue(joins, base));
 }
 
+// The extra row is local to the creation screen. Never register a save
+// name or file as a matchmaking attribute.
+void RosterSettings(uint8_t* base, uint32_t self, bool reset) {
+  if (!self || !nhl::online::Enabled()) return;
+  const uint32_t g = REX_LOAD_U32(self + 24), v = REX_LOAD_U32(self + 28);
+  const std::string view = v ? Text(base, v + 52) : "";
+  int mode = view == "VPAF" ? 1 : 0;
+  if (g && (view == "O_V_ROOM" || view == "OCS")) {
+    const uint32_t n = REX_LOAD_U32(g + 36), data = REX_LOAD_U32(g + 32);
+    bool invite = false, teams = false;
+    for (uint32_t i = 0; i < n && i < 64 && data; ++i) {
+      const auto e = REX_LOAD_U32(data + 4 * i);
+      if (IsText(base, e + 20, "O_PR")) invite = SettingValue(e, base) == 1;
+      if (IsText(base, e + 20, "CLBRULE")) teams = SettingValue(e, base) == 0;
+    }
+    if (invite && teams) mode = 3;
+  }
+  nhl::online::custom::Settings(mode, reset);
+}
+
 REX_EXTERN(__imp__sub_8327BE20);
 extern "C" REX_FUNC(sub_8327BE20) {
   ShowEjections(base, ctx.r3.u32);
   ShowSkaters(base, ctx.r3.u32);
   ShowMidJoins(base, ctx.r3.u32);
+  RosterSettings(base, ctx.r3.u32, false);
   __imp__sub_8327BE20(ctx, base);
 }
 
@@ -554,4 +576,5 @@ extern "C" REX_FUNC(sub_8327BD60) {
   const uint32_t self = ctx.r3.u32;
   __imp__sub_8327BD60(ctx, base);
   StartClubRulesOn(base, self);
+  RosterSettings(base, self, true);
 }

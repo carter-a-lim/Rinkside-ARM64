@@ -61,10 +61,17 @@
             <p class="lede" id="playLede"></p>
             <div class="cta" id="playCta"></div>
             <ul class="live-line" id="playLive" aria-label="Online right now" hidden></ul>
-            <button type="button" class="rank-tag" id="playRank" hidden>
-              <img id="playRankImg" alt="" width="44" height="44">
-              <span><b id="playElo">0</b><small id="playRankName"></small></span>
-            </button>
+            <div class="play-stats" id="playStats" hidden>
+              <button type="button" class="rank-tag" id="playRank" hidden>
+                <img id="playRankImg" alt="" width="44" height="44">
+                <span><b id="playElo">0</b><small id="playRankName"></small></span>
+              </button>
+              <div class="playtime" id="playTime" hidden>
+                <span class="playtime-label">Time played</span>
+                <span class="playtime-line">Last two weeks: <b id="playTimeRecent"></b></span>
+                <span class="playtime-line">Total: <b id="playTimeTotal"></b></span>
+              </div>
+            </div>
           </div>
           <div class="play-foot" id="playHelp" hidden>
             <ol class="mini-steps" aria-label="Finding a game">
@@ -125,6 +132,12 @@
               <div><dt>Goals for</dt><dd id="stGf"></dd></div>
               <div><dt>Goals against</dt><dd id="stGa"></dd></div>
             </dl>
+            <!-- The colour of the player's name in games, of the ones they unlocked -->
+            <section class="sec" id="nameColors" hidden>
+              <h2>Name color</h2>
+              <p class="muted">Your gamertag on the ice and in chat, as everyone sees it.</p>
+              <div class="nc-grid" id="ncGrid"></div>
+            </section>
             <!-- The player card backgrounds, and the random one every 5 EASHL games -->
             <section class="sec" id="banners">
               <h2>Banners</h2>
@@ -400,6 +413,7 @@
           <section class="sec" id="gfxSec" hidden>
             <h2>Graphics</h2>
             <p class="muted">Applied the next time the game starts. The in-game F1 menu changes the same settings.</p>
+            <div class="row" id="engineRow" hidden><div class="txt"><b>Graphics engine</b><small>New is RinkSide's own engine, made for higher frame rates. It is still being tested on different graphics cards. If it can't run on your PC, the game goes back to Standard.</small><small id="engineFailed" hidden>The new engine didn't work the last time, so the game uses Standard again.</small></div><div id="selEngine"></div></div>
             <div class="row"><div class="txt"><b>Frame rate</b><small>How many pictures per second the game draws. Higher feels smoother but works your PC harder. Game default is what the console did (30 or 60). Uncapped turns V-Sync off; the game speed stays the same.</small></div><div id="selFps"></div></div>
             <div class="row"><div class="txt"><b>V-Sync</b><small>Keeps each picture in step with your monitor, so there is no tearing (a split line across the screen while the camera moves). Adds a little input delay; turn it off for the most responsive controls.</small></div><button type="button" class="switch" id="vsyncSwitch" aria-label="V-Sync"></button></div>
             <div class="row"><div class="txt"><b>Display</b><small>Windowed: a normal window. Borderless: a window that fills the screen, with instant alt-tab. Fullscreen: the lowest input delay, but alt-tab minimizes the game.</small></div><div id="selDisplay"></div></div>

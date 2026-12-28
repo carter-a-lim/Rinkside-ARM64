@@ -326,10 +326,6 @@ public static class HutTradeManager
             await HutManager.IncrementVersionInfo(bump.User, bump.Type);
     }
 
-    // Buys one club may make from one seller in a day: a second account cannot be fed coins
-    // through a run of overpriced listings.
-    public const int PairBuysPerDay = 3;
-
     // The most coins a card may be listed, bid or offered for: a ceiling by rating (rares half
     // again), so a junk card cannot carry a second account's coins across. It sits above what packs
     // make such a card worth: a real sale is never refused. Selling cheap is the seller's business.
@@ -422,8 +418,8 @@ public static class HutTradeManager
             (seller, listedCard, listedPrice) = (r.GetInt64(0), r.GetInt64(1), r.GetInt32(2));
         }
 
-        // Not one's own listing; no more coins than the card can be listed for; a few buys a day
-        // from one seller (coins moved between two accounts of one player).
+        // Not one's own listing; no more coins than the card can be listed for
+        // (coins moved between two accounts of one player).
         if (seller == userId) return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_TRADE_YOUR_CARD));
         // The listing's own prices were held to the ceiling when it went up: a new card set that rates
         // the player lower since must not make its Buy Now an error until it runs out.
@@ -434,21 +430,6 @@ public static class HutTradeManager
             Logger.Warn($"HUT: {userId} offer of {request.mCredits} on trade {request.mTradeId} refused (seller {seller}, ceiling {ceiling})");
             return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_CARD_MISMATCH));
         }
-        await using (var pairCmd = new NpgsqlCommand(
-                         "SELECT COUNT(*) FROM hut_sales WHERE seller_id = @seller AND buyer_id = @buyer AND credits > 0 AND sold_at_seconds > @since",
-                         conn, tx))
-        {
-            pairCmd.Parameters.AddWithValue("seller", seller);
-            pairCmd.Parameters.AddWithValue("buyer", userId);
-            pairCmd.Parameters.AddWithValue("since", (long)UltimateTeam.TimeNowSeconds() - 86_400);
-            var bought = (long)(await pairCmd.ExecuteScalarAsync())!;
-            if (bought >= PairBuysPerDay)
-            {
-                Logger.Warn($"HUT: {userId} offer on trade {request.mTradeId} refused: {bought} buys from {seller} today");
-                return (0, new BlazeRpcException(Blaze3RpcError.CARDHOUSE_ERR_PERMISSION_DENIED));
-            }
-        }
-
         // A bid must beat the bids standing (state 7); refused and refunded offers do not count.
         const string sql = @"
             INSERT INTO hut_offer_info (
@@ -703,7 +684,7 @@ public static class HutTradeManager
             bumps.Add((buyerId, HutManager.VersionType.Escrow));
         }
 
-        // The Auction Assistant's prices and the buys a day from one seller read it.
+        // The Auction Assistant's prices read it.
         await using (var cmd = new NpgsqlCommand(
                          "INSERT INTO hut_sales (db_id, credits, cards, seller_id, buyer_id, sold_at_seconds) " +
                          "SELECT db_id, @credits, @cards, @seller, @buyer, @now FROM hut_cards WHERE card_id = @card", conn, tx))

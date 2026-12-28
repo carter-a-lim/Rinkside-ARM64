@@ -17,6 +17,10 @@ enum class Icons { Xbox, PlayStation, Switch };
 // (a Sony HID game controller), else Xbox.
 Icons ActiveIcons();
 
+// The proxy-art icon stem the set draws a button prompt with: the icon itself, except on
+// the Switch set the face buttons are swapped (a<->b, x<->y) to show the pad's own labels.
+std::string_view ArtStem(Icons icons, std::string_view stem);
+
 // A PlayStation controller (DualShock 3/4, DualSense) is connected (a Sony HID game controller).
 bool PlayStationPad();
 

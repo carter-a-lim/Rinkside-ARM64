@@ -64,7 +64,8 @@ Open **Controller Settings** from **Customize → Settings** or the pause menu, 
 **Keyboard settings** in the title bar. Pick a key from a dropdown to apply and save it immediately. Picking a key in use swaps the bindings.
 **Restore keyboard defaults** resets only the keyboard layout.
 
-In menus, WASD or the arrows move, Space selects and Esc goes back. Those keys stay fixed.
+In menus, WASD or the arrows move, Space selects, Esc goes back, Q / E are the bumpers
+and 1 / 3 or Page Up / Page Down are the triggers. Those keys stay fixed.
 The default match layout works with the game's control presets, including NHL 94.
 
 | Default match keys | Controller action |

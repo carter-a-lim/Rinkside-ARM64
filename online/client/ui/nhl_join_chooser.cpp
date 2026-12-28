@@ -108,8 +108,10 @@ struct Page {
 }  // namespace
 
 float DrawButtonIcon(ImDrawList* d, rex::ui::ImGuiDrawer* drawer, const char* button, float x, float middle, float size) {
-  const Logo* icon = LogoFor(drawer, std::string("external/ion_sports07/platform/proxy/art/") + button + ".big",
-                             nhl::ps_buttons::PlayStationPad());
+  const auto icons = nhl::ps_buttons::ActiveIcons();
+  const Logo* icon = LogoFor(drawer, std::string("external/ion_sports07/platform/proxy/art/") +
+                                         std::string(nhl::ps_buttons::ArtStem(icons, button)) + ".big",
+                             icons == nhl::ps_buttons::Icons::PlayStation);
   if (!icon) return 0;
   const float w = size * icon->aspect;
   if (d) d->AddImage(reinterpret_cast<ImTextureID>(icon->texture.get()), {x, middle - size / 2}, {x + w, middle + size / 2});

@@ -27,6 +27,26 @@ pub(super) fn fail(command: u16, e: HutError) -> Fail {
     }
 }
 
+/// A player taken out of an online game for being away (afk_kick.rs): their game ends as a loss without
+/// coins. False: no game of theirs is being played. It takes the start, so their own end counts for nothing.
+pub(super) async fn afk_loss(srv: &Arc<Server>, p: &crate::state::Player) -> Result<bool, String> {
+    let Some(hut) = srv.hut.get() else { return Ok(false) };
+    if hut.clubs.lock().unwrap().get(&p.id()).is_none_or(|c| c.started.is_none()) {
+        return Ok(false);
+    }
+    // An earlier game's: this one's report is still to come.
+    hut::seasons::take_goals(p.id());
+    let c = Ctx { srv, hut, user: p.id(), name: &p.name };
+    let end = PlayGameRequest {
+        state: PlayGameState::CARDHOUSE_PGSTATE_ENDING, match_result: MatchResult::CARDHOUSE_MATCHRESULT_LOST, ..Default::default()
+    };
+    match c.play_game(end).await {
+        Ok(_) => Ok(true),
+        Err(HutError::Code(code)) => Err(format!("error {code:X}")),
+        Err(HutError::Other(why)) => Err(why.to_string()),
+    }
+}
+
 pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct) -> Answer {
     let Some(hut) = srv.hut.get() else { return Err(Fail::Code(ERR_SYSTEM)) };
     let me = srv.player_of(conn).ok_or(Fail::Code(ERR_AUTHENTICATION_REQUIRED))?;
@@ -113,6 +133,10 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
         800 => c.sticker_book_stats(StickerBookStats2Request::from_struct(req)?).await,
         802 => {
             let q = StickerBookSearchRequest::from_struct(req)?;
+            if q.collection_search_card_type.0 == hut::best::EQUIP_BEST {
+                hut.equip_best(c.user).await.map_err(|e| fail(802, e))?;
+                return Ok(StickerBookSearchResponse { search_results: Some(vec![]), auction_history: Some(vec![]) }.to_struct());
+            }
             let cards = hut.sticker_search(c.user, &q).await.map_err(|e| fail(802, e))?;
             let mut ids: Vec<i32> = cards.iter().map(|c| c.card_db_id as i32).collect();
             ids.sort_unstable();

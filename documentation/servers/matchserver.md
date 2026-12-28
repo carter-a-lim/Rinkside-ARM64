@@ -214,6 +214,7 @@ Path order below follows `_dispatch`. Prefix match rules are noted; first match 
 | GET | `/api/players/<name>/last-ranked` | none | latest ranked game summary (rank before/after, `promoted`, `to_next`); 404 when none |
 | GET | `/api/players/<name>/otp` | none | Team Play line (every finished team game, Club Rules on or off) for the in-game lobby player card: `{games, wins, losses, otl, points, goals, assists, level, level_xp, level_next, xp, last_game, last_xp_*}` from Blaze (goals and assists: the EASHL scorer banner; level fields: the player level, blaze.md "EASHL player level", passed on only when Blaze sends them) (`OtpLines`, cached `OTP_TTL` 60 s; `?fresh=1`, the post-match level card: at most `OTP_FRESH_TTL` 3 s old); 404 unknown player, 503 without `--blaze-api`/key or when no Blaze slot answers |
 | GET | `/api/players/<name>/vs/<opponent>` | none | head-to-head ranked record |
+| GET/POST | `/api/name-colors` | token | Rust server only: the colors for the player's name (see Name colors): GET -> `{equipped, colors: [{id, name, color, glow, how, unlocked}]}`; POST `{"id"}` picks one -> `{"equipped": id}`; 403 when locked, 400 for an unknown one |
 | GET/POST | `/api/card-backgrounds` | token | player card backgrounds (`CARD_BACKGROUNDS`, the game's `kBackgrounds` ids and challenges): GET -> `{equipped, line, backgrounds: [{id, stat, need, progress, unlocked}]}` (`stat` a total of the player's EASHL line from `OtpLines` or `"level"`, its player level, `"granted"` by hand, `"random"` redeemed (progress 1 once held), `""` everyone's; `line` false when the line can't be read: only those two count then); POST `{"id"}` equips: 400 unknown, 503 a challenge one while the line can't be read, 403 locked, else `{equipped}` (`users.card_bg`). A `"secret"` one is left out of GET until unlocked. GET also has `redeem: {games, every, earned, used, available, next_in, left}` (random ones, below); `?fresh=1` (the launcher) reads the EASHL line at most 3 s old |
 | POST | `/api/card-backgrounds/redeem` | token | a random background for every `REDEEM_EVERY` (5) EASHL games of the player's career, games from before this feature included: picks one of the `"random"` ones they don't hold, keeps it as a `scorer_cards` grant and counts it in `card_redeems`, in one transaction -> `{"unlocked": id, "redeem": {...}}`; 409 `play N more EASHL games for the next one` or `you have every random banner already`; 503 when the line can't be read (nothing is spent). One an admin grants isn't counted; one an admin revokes stays used and can be drawn again (`card_bg.rs`: `redeem_state`, `not_held`; `Accounts.redeem_card`). Harness: `moderation.card_redeem` |
 | POST | `/api/card-backgrounds/secret` | token | `{"code"}`: a secret code (`CARD_SECRETS`; the game's Konami code, `UUDDLRLRBA`) unlocks its background for good as a `scorer_cards` grant -> `{"unlocked": id}`; 404 `nothing here` for any other code |
@@ -316,6 +317,15 @@ a rating not gained in the period, leads nothing. The EASHL boards come from Bla
 fetched in the background when something asks and kept 5 minutes; without them the ranked leaders still show. `Leaders::profile`
 puts the colour in a profile's `tag` (names on the ice and in chat, share picture) and lists the places in `leader`;
 `/api/online` has `leaders: {name: {color, glow}}` for the game's menus, online or not, when there are any.
+
+### Name colors (Rust server only: `matchserver/src/name_color.rs`)
+A player picks the color of their name on the launcher's or the F1 menu's Profile page (`users.name_color`), of the ones they
+unlocked: `rank`, their current rank's, which changes when the rank does (the other ranks are listed, always locked), `gold` /
+`silver` / `bronze` only while they hold that place on a board, `role` while they have a role. `auto`, the default, is the
+leaderboard place's, else the role's, else the rank's. A pick that is locked now counts as `auto`, stays stored and comes back
+when it's unlocked again. The profile's `tag` is the result, so the ice, chat, Blaze's ranked labels and the share picture follow it;
+`name_color` names the pick. A leader who picked a rank's or role's color is left out of `/api/online`'s `leaders`
+(the menus only color leaders).
 
 ### Records
 Matches, stats and clubs in the accounts DB. `server_result` inserts a match as `reported` then `_apply_locked` marks it `confirmed`; only `ranked_versus` runs `_count_locked`
@@ -481,7 +491,7 @@ Static files served by `Handler._static` (path traversal blocked by checking `WE
 
 | Table | Created in | Columns (summary) |
 |---|---|---|
-| `users` | `Accounts` | `id`, `username` (UNIQUE NOCASE), `pw_salt`, `pw_hash` (scrypt), `created`, `role`, `verified`, `discord_id` (unique when set), `discord_name`, `discord_avatar`, `discord_checked`, `avatar_blocked` (picture an admin took down), `card_bg` (equipped card background, default `classic`; grants are `scorer_cards`), `pw_set`, `id_name` (unique when set), `renamed_at`, `main_id` (unique when set; staging) |
+| `users` | `Accounts` | `id`, `username` (UNIQUE NOCASE), `pw_salt`, `pw_hash` (scrypt), `created`, `role`, `verified`, `discord_id` (unique when set), `discord_name`, `discord_avatar`, `discord_checked`, `avatar_blocked` (picture an admin took down), `card_bg` (equipped card background, default `classic`; grants are `scorer_cards`), `name_color` (picked name color, default `auto`), `pw_set`, `id_name` (unique when set), `renamed_at`, `main_id` (unique when set; staging) |
 | `card_redeems` | `Accounts` | `id`, `user_id`, `card`, `redeemed` (one row per random card background redeemed; index on user) |
 | `sessions` | `Accounts` | `token_hash` (sha256), `user_id`, `expires` |
 | `game_tickets` | `Accounts` | `ticket_hash`, `user_id`, `expires`, `version`, `platform` |

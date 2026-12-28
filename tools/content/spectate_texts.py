@@ -78,6 +78,13 @@ TEXTS = {
     "RS_FORFEIT_CONFIRM": "Are you sure you want to start a vote to forfeit?",
     # Blaze refused a new game: a draining slot or an outdated game (online/client/network/version_refusal.cpp).
     "RS_VERSION_OUT_OF_SYNC": "Client version and server version out of sync, please update your game.",
+    # HUT My Team: the jersey pages, the button in Line Assistant's place and its question.
+    "RS_HUT_HOME_JERSEY": "Home Jersey",
+    "RS_HUT_AWAY_JERSEY": "Away Jersey",
+    "RS_HUT_EQUIP_BEST": "Equip Best Team",
+    "RS_HUT_EQUIP_BEST_CONFIRM":
+        "Equip your best team? The best players and head coach you own will replace your current lines. "
+        "Your jerseys, logo and arena stay.",
 }
 
 

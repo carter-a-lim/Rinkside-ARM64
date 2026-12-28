@@ -191,7 +191,13 @@ EJECTION_TEXTS = {
 # Create Game Session's OTP Club Rules row reads "Use EASHL Player" (on: everyone plays their
 # EASHL pro; off: any player, as before). Only the row's name changes, in English in every
 # language; its help text ("Turn on to play with your online Pro.") already says what it does.
-RENAMED_TEXTS = {"TXT_OTP_CLUB_RULES_HEADER": "Use EASHL Player"}
+# The Redeem Coins screen told players to look in HUT's Extras menu; its button redeems now
+# (tools/content/ui_patch.py PUCK_REDEMPTION).
+RENAMED_TEXTS = {
+    "TXT_OTP_CLUB_RULES_HEADER": "Use EASHL Player",
+    "TXT_REDEEM_BLURB": "Playing other modes earns Hockey Ultimate Team Coins. Select 'Redeem Coins' to enter "
+                        "Hockey Ultimate Team and add them to your club.",
+}
 
 
 def renamed_texts(text):
@@ -261,7 +267,6 @@ def server_error_texts(text):
 # again.". These are the reasons RinkSide's servers give (online/rust/crates/blazeserver/src/hut/trade.rs
 # insert_offer, HutTradeManager.InsertOffer), in English for every language.
 HUT_TRADE_ERRORS = {
-    "CARDS_CB_ERR_PERMISSON_DENIED": "You have bought 3 items from this team in the last 24 hours. Please wait, or buy from another team.",
     "CARDS_CB_ERR_CARD_MISMATCH": "Your offer is more than this item can be sold for. Please offer fewer Coins.",
     "CARDS_CB_ERR_TRADE_YOUR_CARD": "This is your own auction. You cannot bid on it.",
     "CARDS_CB_ERR_TRADE_CARD_ALREADY_OFFERED": "An item in your offer is already up for trade. Please remove it and try again.",

@@ -171,6 +171,14 @@ const SCHEMA: &[&str] = &[
                 PRIMARY KEY (user_id, game_id)
             );",
     "ALTER TABLE eashl_walkovers ADD COLUMN IF NOT EXISTS post SMALLINT;",
+    // A team match a player lost by being away from the controller (components/afk_kick.rs); post as in reports_otp.
+    "CREATE TABLE IF NOT EXISTS afk_losses (
+                game_id NUMERIC(20,0) NOT NULL,
+                user_id NUMERIC(20,0) NOT NULL,
+                post SMALLINT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, game_id)
+            );",
     // Clubs.cs
     "CREATE TABLE IF NOT EXISTS clubs (
                 club_id BIGSERIAL PRIMARY KEY,

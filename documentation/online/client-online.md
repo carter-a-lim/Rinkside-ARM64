@@ -46,6 +46,7 @@ Related: [../game/simulation-and-netplay.md](../game/simulation-and-netplay.md),
 | Sign-in country step wait | `online/client/profile/sign_in.cpp` `sub_82E6DF78`, `SignInStarted` |
 | Which Blaze game / mode are we in (EASHL?, relay?, 3v3?) | `online/client/match/match_rules.cpp` `UpdateMatchRules`, `EashlRules`, `EashlFights`, `TeamPlayGame`, `LobbySession` |
 | No game misconduct for majors (EASHL) | `match_rules.cpp` `sub_83481650` |
+| EASHL practice with one player: the match's link to the relay | `solo_practice.cpp` `sub_83140A60`, `sub_82E63798`; `match_rules.cpp` `ClubPractice` |
 | OTP Club Rules byte forcing per lobby session | `match_rules.cpp` `SetOwnClubRules`, `sub_8313A340`, `sub_8313A320`, `sub_831408C0` |
 | Create Game Session rows: Ejections, Skaters, Club Rules default (its row reads "Use EASHL Player": `tools/content/roster_default.py` `RENAMED_TEXTS`) | `online/client/lobby/session_settings.cpp` |
 | Each human starts at the position they picked (lobby sessions) | `online/client/lobby/lobby_positions.cpp` `OnAptTrace`, `Place`, `sub_8313D6F0` |
@@ -256,8 +257,9 @@ one from the same sender replaces its pending one, and at most 8 wait in all. `g
 ### Datagram path (peer game traffic)
 - DirtySock CommUDP/VDP sockets use native handles directly. `SendDatagram` rewrites the destination: DirtySock reaches peers
   through the XLSP mapping, so the wire address is the Blaze server's (or 127.0.0.1) and is redirected to the real peer
-  (`g_last_peer`, or `PeerFor(t_tunnel_client)` for a host with 2+ clients). Ports 17500-17999 are the server's own (QoS and
-  dedicated game servers) and are not redirected. Tunnel addresses (10.66/16) are sent wrapped as kind 4 DATA.
+  (`g_last_peer`, or `PeerFor(t_tunnel_client)` for a host with 2+ clients). Ports 17500-27699 are the server's own (QoS and
+  dedicated game servers, `IsServerPort` in `peer_address.h`) and are not redirected. Clients up to 0.37.0 know only 17500-17999: with match
+  ports above that, a player's next match after a peer-hosted one never reached its server until a restart (production, 2026-12-26). Tunnel addresses (10.66/16) are sent wrapped as kind 4 DATA.
 - Arriving datagrams set `g_last_peer` (`LearnLastPeer`) only while `g_resolved_peer` is 0: a joiner that resolved its host
   keeps sending there whoever else sends to it; a host (it never resolves its joiner) learns the joiner from its packets.
   `g_resolved_peer` is cleared when the Blaze game is left (`SetInGame(false)`) and on an `XSessionCreate` with the host flag.
@@ -320,8 +322,72 @@ and calls `nhl_gmc32_enter()` (online/client/gm-connected/gmc32.h). Details: [gm
 - The player's own roster is kept (`g_player_roster`, or the roster save that was loaded: hooks `sub_82BB6F98` / `sub_827AE8F8`
   from 0x82BB702C) and loaded back at the main menu: `OnAssetOpen` sees `nhlmainmenubackground.big`, then the hook on
   `sub_8314E1A0` (front-end task update, game thread) calls `RestorePlayerRoster` once out of every Blaze game (`g_in_game`).
-- Gotcha: custom rosters are offline only; online always runs the one built-in roster. Tools: `tools/content/roster_default.py`,
-  `tools/content/roster_xbox.py`.
+- Ranked and public play always use the live roster. See `tools/content/roster_default.py` and `tools/content/roster_xbox.py`.
+
+### Private roster saves
+
+In **Online Versus > Play vs Friend** or **Private Online Team Play** with **Use EASHL Player** off,
+the creator selects **Custom Roster** in the game's settings before creating the session.
+Use left and right to choose a saved roster by display name. Each new session starts at **Off**
+for the live roster. Then invite friends from team or side selection as usual (click the left
+stick). This requires a compatible Rust Blaze server and the game tunnel.
+
+When a guest accepts from the main menu, a matching local roster skips the download and save screen.
+Otherwise the download opens the regular **Save > Roster** list automatically. Choose **Create new
+Roster** or an existing slot, edit the suggested host name if desired and follow the normal confirmation
+prompts. Back out of the list to join. Backing out without saving uses the roster for this game only.
+The host waits while anyone is downloading, at the save screen or still loading.
+
+Only accept invites from trusted hosts. `match/private_roster.cpp` appends an RSR1 manifest
+to the normal session info. The tunnel carries the invite and 9-byte acceptance, reservation, save-screen and cancellation
+signals on virtual port 49315. An unanswered invite leaves the game open. The host blocks advance on acceptance
+and waits for Blaze to confirm a reservation before the guest can transfer or join.
+
+`network/roster_transfer.h` looks for an exact SHA-256 match in the guest's roster saves. Otherwise the guest
+pulls missing 1100-byte pieces over the probed peer socket (kind 22, 32 pieces per request). There is no file
+relay. A failed direct path times out if the guest needs the file. The host sends only the selected native
+`RosterFile` save, up to 16 MiB, plus its display name in the first piece. No database or profile folder
+is shared. Both players need compatible game content. For an optional save, `sub_82BB7F58` preserves
+the verified compressed section while the game's slot writer handles the name, overwrite and checksums.
+This keeps a renamed save reusable across restarts.
+
+The guest performs the initial live check as usual. Once the game id and roster version agree, the game
+thread checks the save CRCs, inflates it with `sub_82BB6EE0`, validates the table layout and loads the save
+on the live base. The normal joined-game checksum must pass before the guest can report ready. Leaving
+the session restores the live base, then the usual main-menu path restores the player's offline roster.
+
+To reproduce with two clients, enable `NHL_ONLINE_TRACE=1` and put a roster save only in the host profile.
+Select it, invite the guest, and try advancing during transfer. Save under another name, then back out.
+Restart both clients, repeat the invitation and check that the guest skips the save list. Look for `verified ... bytes direct from host`,
+equal `[private-roster] loaded RosterFile` versions, a successful joined roster check and `Custom roster loaded`.
+Advance both controllers and check `[match-load] stage 27 passed` on both. Repeat with identical saves and
+look for `matching local RosterFile, no download`. Check that a fresh lobby defaults to Off and that ranked
+and public lobbies have no selector. Check for paired inputs on both Versus clients.
+In Team Play let the match run until both logs contain the two `[match-roster]` lines.
+Save one log per client per run, then check the transfer and match startup and
+record the result with `python3 tools/tests/private_roster_match.py direct host.log guest.log > match.json`
+(use `local` for the second run).
+
+For the three-player Private Team Play check, use separate profiles and a common clock.
+Give the second player a renamed copy of the host's save and leave the third player's roster
+list empty. Enable `NHL_APT_TRACE=1` and `NHL_ONLINE_TRACE=1` on each client and set Blaze
+to `LogLevel: Debug`. Invite both guests. Accept on the empty profile first and on the other
+profile a second later, so both reservations overlap. Try Start after the second player has
+joined but while the third is downloading, again on the save list, and again just after the
+third player backs out while still joining. Record controller events in `inputs.log` with
+one local timestamp and input per line, e.g. `2026-12-26 09:12:32.757 host start`.
+Once the host can ready up, advance all three players through position lock to the opening draw.
+
+Collect one match in a directory with `host.log`, `cache.log`, `guest.log` (the downloader),
+`blaze.log` and `inputs.log`. Optionally include `expected.json`, an array of uppercase player
+names in team 0 then team 1 lineup order. Run `python3 tools/tests/private_roster_otp.py DIR`
+to check the pending count, blocked inputs, roster sources, match start and all three lineups.
+
+Use a running game server provider for this Team Play check. If Blaze logs
+`Dedicated asked, no game server instance: peer hosted`, check the intro's `[waiting]` slot mask.
+In three-client Mac runs the fallback showed `001 of 001` and disconnected before play with
+both the live and a custom roster. With a dedicated game server the same clients showed
+`007 of 007` and reached puck drop. The roster file still travels directly between players.
 
 ## 1.7 Other front-end hooks (UI only unless noted)
 | Hook | Purpose |
@@ -815,7 +881,7 @@ These are the flows as the code in this area handles them. Server sides are in [
 
 ## 13.2 Online Versus (mode 1) and HUT online (mode 6): peer hosted
 - Lobby: EASHL > Lobby or Versus lobby (documentation/online/community-lobby.md): Create Session -> Blaze `createGame` (peer to peer) with `OSDK_roomId`, `OSDK_categoryId`, `OSDK_gameMode`, `OSDK_rosterVersion`; join -> `joinGame`.
-- Roster: `sub_831E74F8` forces the shared online roster, so versions match.
+- Roster: `sub_831E74F8` checks the shared live roster or the selected Play vs Friend save (section 1.6).
 - Traffic: DirtySock UDP between peers through the game tunnel (kind 4 DATA); `SendDatagram` redirects server-addressed packets to the peer; encrypted ProtoTunnel stream is opaque to the server.
 - Lockstep: 2-player comm; a late input freezes both (unless the repeat is on, the default, and the game is relay hosted, `dist+0x5E0` != 0).
 - Desync: the game's own check with a rewind at a forced faceoff (2 players: `sync_vote.cpp` leaves it alone). `tunnel_reuse.cpp` protects later dedicated games from the tunnel this leaves behind.

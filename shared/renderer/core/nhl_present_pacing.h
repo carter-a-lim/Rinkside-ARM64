@@ -28,7 +28,8 @@ namespace nhl::graphics {
 // from VkSwapCount() at that time).
 void NotePresentedSwap(uint64_t swap);
 
-// Command-processor thread, after guest swap number `swap` was issued.
-void WaitForPresenter(uint64_t swap);
+// Command-processor thread, after guest swap number `swap` was issued. max_ahead: at most this
+// many unshown swaps, whatever NHL_PRESENT_AHEAD says.
+void WaitForPresenter(uint64_t swap, uint32_t max_ahead = UINT32_MAX);
 
 }  // namespace nhl::graphics

@@ -18,6 +18,7 @@
 // gone on for <s> seconds: the fallback to the tunnel must keep the match going.
 
 #include <cstdint>
+#include <cstddef>
 
 namespace nhl::online::direct {
 
@@ -47,5 +48,8 @@ bool Send(uint32_t dest_vip, uint16_t dport, uint16_t sport, const uint8_t* data
 // in the last few seconds): the direct pings' while it goes direct, else the tunnel's (both games'
 // round trips to the server added). The slowest such player; -1: none, or the tunnel's not known.
 int PeerPingMs();
+
+// Direct only, even when the tunnel is faster for gameplay. No fallback.
+void SendRoster(uint32_t vip, const uint8_t* data, size_t size);
 
 }  // namespace nhl::online::direct

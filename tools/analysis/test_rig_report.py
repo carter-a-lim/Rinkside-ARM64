@@ -49,6 +49,27 @@ class RigReportTest(unittest.TestCase):
         self.assertEqual(v["silent"], (False, "no sync records seen"))
         self.assertEqual(code, 1)
 
+    def test_non_checker_faceoff_restores(self):
+        def faceoff(x, tick, digest, skipped=0):
+            return (f"[faceoff-state] kind=archive X={x} R={x+1} hash={x:016x} take_tick={tick} source=own\n"
+                    f"[faceoff-state] kind=hash R={x+2} fnv1a={digest:016x} trajectories={41-skipped} skipped={skipped}\n")
+
+        # Slot 1 saw no checker messages. The archives changed at both rewinds.
+        first = faceoff(10046, 284625, 1)
+        repeat = faceoff(10898, 284625, 1)
+        _, v = self.run_folder({
+            "guest": {"p2.log": first + repeat + faceoff(12611, 341154, 2) + faceoff(14558, 341154, 2)},
+            "clean": {"relay.log": "Play started\n",
+                      "p2.log": faceoff(10, 0, 1) + faceoff(30, 0, 1) + first + first
+                                + faceoff(10100, 285000, 1) + faceoff(10200, 285000, 2)
+                                + faceoff(10300, 285000, 2, skipped=1)
+                                + "[det] script clock: match load at stream index 0\n" + repeat},
+            "rematch": {"p2.log": first + "[det] script clock: match load at stream index 0\n" + repeat},
+        })
+        self.assertEqual(v["guest"], (False, "repeated_faceoffs 2"))
+        self.assertEqual(v["clean"], (True, "in step"))
+        self.assertEqual(v["rematch"], (False, "no sync records seen"))
+
     def test_synth_not_started(self):
         _, v = self.run_folder({"load": {"relay.log": "Play started\n",
                                          "synth.txt": "match 0: started\nmatch 1: NOT STARTED, x\n"}})

@@ -1,3 +1,4 @@
+#include "online/client/match/private_roster.h"
 #include "shared/renderer/core/nhl_overlay.h"
 #include "shared/renderer/core/nhl_team_logo.h"
 
@@ -38,6 +39,7 @@
 #include "shared/renderer/core/nhl_input_gate.h"
 #include "online/client/ui/nhl_lobby_pictures.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
+#include "online/client/ui/nhl_name_colors.h"
 #include "online/client/ui/nhl_scorer_backgrounds.h"
 #include "online/client/ui/nhl_level_badge.h"
 #include "online/client/ui/nhl_scorer_banner.h"
@@ -576,8 +578,6 @@ void NhlEnhancementsDialog::FeedKeys(ImGuiIO& io, bool ours) {
       if (key(ImGuiKey_Enter,VK_RETURN) || key(ImGuiKey_KeypadEnter,VK_RETURN)) b |= kPadA;
       if (key(ImGuiKey_I,'I')) b |= X_INPUT_GAMEPAD_LEFT_THUMB;
       if (key(ImGuiKey_H,'H')) b |= kPadBack;
-      if (key(ImGuiKey_PageUp,VK_PRIOR)) triggers |= 1;
-      if (key(ImGuiKey_PageDown,VK_NEXT)) triggers |= 2;
     }
     if (key(ImGuiKey_Space, VK_SPACE)) b |= X_INPUT_GAMEPAD_A;
     if (key(ImGuiKey_Escape, VK_ESCAPE) || key(ImGuiKey_Backspace, VK_BACK)) b |= X_INPUT_GAMEPAD_B;
@@ -585,6 +585,8 @@ void NhlEnhancementsDialog::FeedKeys(ImGuiIO& io, bool ours) {
     if (key(ImGuiKey_Y, 'Y')) b |= X_INPUT_GAMEPAD_Y;
     if (key(ImGuiKey_Q, 'Q')) b |= X_INPUT_GAMEPAD_LEFT_SHOULDER;
     if (key(ImGuiKey_E, 'E')) b |= X_INPUT_GAMEPAD_RIGHT_SHOULDER;
+    if (key(ImGuiKey_1, '1') || key(ImGuiKey_PageUp, VK_PRIOR)) triggers |= 1;
+    if (key(ImGuiKey_3, '3') || key(ImGuiKey_PageDown, VK_NEXT)) triggers |= 2;
     if (!g_menu_enter.load() && key(ImGuiKey_Tab, VK_TAB)) b |= kPadStart;
     // PRESS START takes any key (not modifiers, so Alt+Tab is safe, nor F-keys: F1 is this menu).
     if (nhl::menu_kbm::OnTitle() || nhl::menu_kbm::TitleOverlay() || nhl::menu_kbm::AwaitingPress())
@@ -775,6 +777,15 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   if (front_art_ && !visible_) {
     FrontCanvas editor{*front_art_};
     DrawLobbyForm(editor,eligible ? form : online::RoomForm::None,pad.buttons & ~previous_buttons_,front_.user,front || !eligible);
+  }
+  if (const auto status = online::custom::Status(); !status.empty()) {
+    auto* dl = ImGui::GetForegroundDrawList();
+    const float scale = io.DisplaySize.y / 720.f;
+    const float size = 18.f * scale;
+    const float w = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, status.c_str()).x;
+    const float left = (io.DisplaySize.x - w) * .5f;
+    dl->AddRectFilled({left-16*scale, 8*scale}, {left+w+16*scale, 46*scale}, IM_COL32(8, 14, 22, 240));
+    dl->AddText(ImGui::GetFont(), size, {left, 18*scale}, IM_COL32_WHITE, status.c_str());
   }
   const bool prompt = editing || (!visible_ && (DrawInvitePicker(io, pad) || DrawInvitePrompt(io, pad)));
   // These shortcuts belong only to recognized interactive pages. Reserve
@@ -1412,8 +1423,9 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
             ? "Borderless: a window that fills the whole screen. Switching to other programs "
               "(alt-tab) is instant. F11 switches between a window and fullscreen."
         : mode == nhl::kExclusiveFullscreen
-            ? "Fullscreen: the game takes over the screen for the lowest input delay, but "
-              "switching to other programs (alt-tab) minimizes it. F11 switches back to a window."
+            ? "Fullscreen: the game takes over the screen, from the next start on. NVIDIA cards are "
+              "faster in Borderless. Switching to other programs (alt-tab) minimizes the game. F11 "
+              "switches back to a window."
             : "Windowed: the game in a normal window you can move and resize. F11 switches to "
               "fullscreen.";
     RowBegin("Display", help, combo_w);
@@ -2615,6 +2627,8 @@ void NhlEnhancementsDialog::DrawProfileTab() {  const rinkside::Palette& pal = r
     }
     ImGui::Dummy(ImVec2(avail, h));
   }
+
+  nhl::ui::name_colors::Draw(pr.username, g_menu_bold);
 
   // Your goal card: preview, browse, equip (unlockable backgrounds).
   scorer_card_picker::Draw(imgui_drawer(), pr.username, x0, avail);

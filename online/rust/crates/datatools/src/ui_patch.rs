@@ -249,6 +249,25 @@ const FUT_MENU: &str = "fe/ion/game/menus/cards/futmenuitems.big";
 // Hockey Ultimate Team's menu items to drop: Team of the Week (ui_patch.py's DROPPED_FUT_ITEMS).
 // Packs up to 0.33.12 also dropped Trading, Stats and Tournaments, which are back.
 const DROPPED_FUT_ITEMS: [&str; 1] = ["a201a2f5a20675b502435ab0f1"];
+// The Redeem Coins screen sets _global.gRedeemCoins and HUT's menu redeems (ui_patch.py PUCK_REDEMPTION, redeem_on_menu).
+const PUCK_REDEMPTION: &str = "fe/ion/game/screens/puckrewards/puckredemptionscreen.big";
+const REDEEM_FLAG: &str = "gRedeemCoins";
+const REDEEM_ENTER_TRACE: &str = "ae01af03af04af05af06a29d4726";
+const REDEEM_ENTER_CALL: &str = "59b901b29e";
+const REDEEM_ENTER_NAME: usize = 0x9D;
+const REDEEM_ENTER_ITEM: usize = 163;
+const FUT_DEMO_HEADER: &str = "000000000007002a";
+const FUT_DEMO_HEADER_GLOBAL: &str = "000000000007012a";
+const FUT_DEMO_SIZE: usize = 0xC4;
+const FUT_DEMO_BODY: &str = "aec2";
+const FUT_DEMO_NAME: usize = 0x16A;
+const FUT_DEMO_DELETE: &str = "a3016a3b17";
+const FUT_SHOW_HELP: &str = "59b901af84b28a";
+const FUT_SHOW_CHECK: &str = "59b901af09b2e5";
+const FUT_FLAG_ITEM: usize = 127;
+const FUT_ION_SCENARIO: usize = 9;
+const FUT_REWARDS_AVAILABLE: usize = 10;
+const FUT_GRANT: usize = 0x14B;
 
 fn no_op(length: usize) -> R<Vec<u8>> {
     if length < 2 {
@@ -874,10 +893,76 @@ fn patch_carousel(raw: &[u8]) -> R<Patched> {
     Ok((out, 1, how))
 }
 
+/// (script, constant file) of HUT's menu, which redeems the coins the Redeem Coins screen was left for.
+fn redeem_on_menu(script: &[u8], c: &[u8]) -> R<(Vec<u8>, Vec<u8>)> {
+    let bad = || "Hockey Ultimate Team's menu callback was not found (unexpected game version?)".to_string();
+    let (header, check, help, delete) = (hx(FUT_DEMO_HEADER), hx(FUT_SHOW_CHECK), hx(FUT_SHOW_HELP), hx(FUT_DEMO_DELETE));
+    let tail = cat(&[&check, &help]);
+    let found: Vec<usize> = (0..script.len().saturating_sub(26))
+        .filter(|&i| {
+            script[i..].starts_with(&header)
+                && be32(script, i + 12) as usize == FUT_DEMO_SIZE
+                && script[i + 20..].starts_with(&hx("12345678"))
+                && script[i + 24..].starts_with(&hx(FUT_DEMO_BODY))
+        })
+        .collect();
+    let names = [
+        (FUT_FLAG_ITEM, "Quit to main menu"),
+        (FUT_ION_SCENARIO, "ION_Scenario"),
+        (FUT_REWARDS_AVAILABLE, "IsScenarioRewardsAvailable"),
+        (FUT_GRANT, "_GrantPuckRewards"),
+        (FUT_DEMO_NAME, "ModifyItemsForDemo"),
+    ];
+    if found.len() != 1
+        || count(script, &tail) != 1
+        || count(script, &delete) != 1
+        || names.iter().any(|(i, was)| const_string(c, *i).as_deref() != Some(*was))
+    {
+        return Err(bad());
+    }
+    let body = found[0] + 24;
+    let flag = cat(&[&push_reg(1), &push_const(FUT_FLAG_ITEM)]);
+    let code = assemble(
+        &[
+            B(help.clone()),
+            B(cat(&[&flag, GET_MEMBER, &[0x12]])),
+            If("end"),
+            B(cat(&[&[0x59], &push_reg(1), &push_const(FUT_ION_SCENARIO), GET_MEMBER, &push_const(FUT_REWARDS_AVAILABLE), &[0x52, 0x12]])),
+            If("end"),
+            B(cat(&[&flag, &[0x74], SET_MEMBER])),
+            B(cat(&[&[0x59], &push_const(FUT_GRANT), &[0x5B]])),
+            Label("end"),
+        ],
+        body,
+    );
+    let mut out = script.to_vec();
+    out.splice(found[0]..found[0] + header.len(), hx(FUT_DEMO_HEADER_GLOBAL));
+    out.splice(body..body + FUT_DEMO_SIZE, cat(&[&code, &no_op(FUT_DEMO_SIZE - code.len())?]));
+    let call = cat(&[&[0x59], &push_const(FUT_DEMO_NAME), &[0x5B]]);
+    let at = index(script, &tail)? + check.len();
+    out.splice(at..at + help.len(), cat(&[&call, &no_op(help.len() - call.len())?]));
+    let out = replace(&out, &delete, &no_op(delete.len())?);
+    Ok((out, set_string(c, FUT_FLAG_ITEM, REDEEM_FLAG)?))
+}
+
+fn patch_puck_redemption(raw: &[u8]) -> R<Patched> {
+    let (script, c) = (entry_data(raw, "0")?, entry_data(raw, "1")?);
+    let (trace, call) = (hx(REDEEM_ENTER_TRACE), hx(REDEEM_ENTER_CALL));
+    let old = cat(&[&trace, &call]);
+    if count(&script, &old) != 1 || const_string(&c, REDEEM_ENTER_ITEM).as_deref() != Some("OnUpdateRostersSuccess()") {
+        return Err("the Redeem Coins screen's way into Hockey Ultimate Team was not found (unexpected game version?)".into());
+    }
+    let new = cat(&[&push_reg(1), &push_const(REDEEM_ENTER_NAME), &[0x73], SET_MEMBER]);
+    let script = replace(&script, &old, &cat(&[&new, &no_op(trace.len() - new.len())?, &call]));
+    let (out, how) = replace_entry(raw, "0", &script)?;
+    Ok((big_replace(&out, "1", &refpack_encode(&set_string(&c, REDEEM_ENTER_ITEM, REDEEM_FLAG)?))?, 1, how))
+}
+
 fn patch_fut_menu(raw: &[u8]) -> R<Patched> {
     let script = drop_items(entry_data(raw, "0")?, &DROPPED_FUT_ITEMS, "a Hockey Ultimate Team menu item was not found (unexpected game version?)")?;
+    let (script, c) = redeem_on_menu(&script, &entry_data(raw, "1")?)?;
     let (out, how) = replace_entry(raw, "0", &script)?;
-    Ok((out, DROPPED_FUT_ITEMS.len(), how))
+    Ok((big_replace(&out, "1", &refpack_encode(&c))?, DROPPED_FUT_ITEMS.len() + 1, how))
 }
 
 fn patch_hut_select_teams(raw: &[u8]) -> R<Patched> {
@@ -1212,11 +1297,12 @@ fn replace_entry(raw: &[u8], name: &str, patched: &[u8]) -> R<(Vec<u8>, String)>
 
 type Patch = fn(&[u8]) -> R<Patched>;
 
-const PATCHES: [(&str, Patch, &str); 17] = [
+const PATCHES: [(&str, Patch, &str); 18] = [
     (MATCHMAKING, patch_matchmaking, "Online Versus with Quick Match and Play a Friend only"),
     (ONLINE_HELPERS, patch_online_helpers, "online period lengths with 3 minutes"),
     (MAIN_MENU, patch_main_menu, "main menu Play, Leaderboards, Lobby, Customize, Featured: Online Versus, EASHL, HUT, GM Connected; Play > Online without Arena and Online Team Play"),
-    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week"),
+    (FUT_MENU, patch_fut_menu, "Hockey Ultimate Team without Team of the Week; redeems the coins the Redeem Coins screen was left for"),
+    (PUCK_REDEMPTION, patch_puck_redemption, "the main menu's Redeem Coins redeems on entering Hockey Ultimate Team"),
     (HUT_SELECT_TEAMS, patch_hut_select_teams, "Hockey Ultimate Team's Select Jerseys with the jerseys' own names"),
     (HUT_HUB, patch_hut_hub, "Hockey Ultimate Team's hub without the Getting Started overlay"),
     (HUT_COLLECTION, patch_hut_collection, "Hockey Ultimate Team's My Collection with a PWHL tab"),

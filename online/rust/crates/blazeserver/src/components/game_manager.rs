@@ -19,6 +19,7 @@ use crate::net::Conn;
 use crate::state::games::{self, *};
 use crate::state::midmatch::{Claim, SeatId};
 use crate::state::midmatch_flow;
+use crate::state::private_roster;
 use crate::state::observers::{self, Ticket};
 use crate::state::{Player, Server};
 
@@ -287,12 +288,17 @@ pub async fn join_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
     }
     let (id, in_game) = {
         let mut gm = srv.gm.lock().unwrap();
-        let found = Some(r.game_id as u64).filter(|id| gm.games.contains_key(id))
-            .or_else(|| find_by_inviter(srv, &gm, &r)).or_else(|| find_by_xnet_session(&gm, r.game_id));
+        let found = if private_roster::tagged(r.user.external_id) {
+            gm.games.values().find(|g| lobby(g.data.game_state) && g.roster_save.allows(p.user.external_id, r.user.external_id)).map(Game::id)
+        } else { Some(r.game_id as u64).filter(|id| gm.games.contains_key(id))
+            .or_else(|| find_by_inviter(srv, &gm, &r)).or_else(|| find_by_xnet_session(&gm, r.game_id)) };
         log_info!("GameManager", "{}: joinGame {:08X} (method {}, user {:016X}) -> {}", conn.id, r.game_id, r.join_method.0, r.user.external_id,
             found.map_or("no such game".to_string(), |g| format!("game {g}")));
         let id = found.ok_or(code(GM_ERR_INVALID_GAME_ID))?;
         let game = &gm.games[&id];
+        if game.roster_save.active() && !game.roster_save.allows(p.user.external_id, r.user.external_id) {
+            return Err(code(GM_ERR_GAME_ENTRY_CRITERIA_FAILED));
+        }
         if let Some(old) = outdated_member(srv, game) {
             log_info!("Slots", "{}: joinGame {id} refused (member {old} is outdated)", p.name);
             return Err(code(GM_ERR_PROTOCOL_MISMATCH));
@@ -351,7 +357,7 @@ pub async fn join_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
         }
         (id, in_game)
     };
-    let done = games::join(srv, id, &p, joined_reason(), None).await;
+    let done = games::join_invited(srv, id, &p, joined_reason(), None, r.user.external_id).await;
     if in_game {
         let outcome = match done {
             Ok(()) => "joined".to_string(),
@@ -442,6 +448,9 @@ pub fn advance_game_state(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answe
     let mut gm = srv.gm.lock().unwrap();
     let Some(game) = gm.games.get_mut(&(r.game_id as u64)) else { return Ok(Struct::new()) };
     check_host_only(srv, "AdvanceGameState", game, &p)?;
+    if game.roster_save.loading() && !lobby(r.new_game_state) {
+        return Err(code(GM_ERR_INVALID_GAME_STATE_ACTION));
+    }
     if r.new_game_state == GameState::IN_GAME && game.data.game_state != GameState::IN_GAME {
         let names: Vec<&str> = game.members.iter().map(|m| m.player.name.as_str()).collect();
         crate::state::events::push(srv, serde_json::json!({"kind": "match_started", "game": game.id(),
@@ -477,11 +486,16 @@ pub fn set_game_settings(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer
     let Some(game) = gm.games.get_mut(&(r.game_id as u64)) else { return Ok(Struct::new()) };
     check_host_only(srv, "SetGameSettings", game, &p)?;
     let settings = lobby_drop_in_settings(&game.data.game_attribs, r.game_settings);
+    if game.roster_save.active() && (private_roster::public(settings)
+        || (game.roster_save.loading() && settings.0 & GameSettings::OpenToInvites.0 == 0)) {
+        return Err(code(GM_ERR_INVALID_GAME_STATE_ACTION));
+    }
     game.data.game_settings = settings;
     // The lobby's settings, unless this closes the game (no OpenTo* flag).
     if settings.0 & (GameSettings::OpenToBrowsing.0 | GameSettings::OpenToMatchmaking.0 | GameSettings::OpenToInvites.0 | GameSettings::OpenToJoinByPlayer.0) != 0 {
         game.lobby_settings = settings;
     }
+    private_roster::refresh(game);
     let change = NotifyGameSettingsChange { game_settings: settings, game_id: r.game_id };
     for m in &game.members {
         notify(&m.player, N_GAME_SETTINGS_CHANGE, &change, false);
