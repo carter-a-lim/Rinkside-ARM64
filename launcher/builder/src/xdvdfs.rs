@@ -1,11 +1,10 @@
-//! Xbox 360 disc images (XDVDFS / GDFX), read over a memory mapping so the
-//! image is streamed, never loaded into RAM. Same layout rules as the SDK's
+//! Xbox 360 disc images (XDVDFS / GDFX), read with small, positioned file I/O
+//! buffers so the image is streamed and never mapped into RAM. Same layout rules as the SDK's
 //! DiscImageDevice (src/filesystem/devices/disc_image_device.cpp): the volume
 //! descriptor ("MICROSOFT*XBOX*MEDIA") sits in sector 32 of the game
 //! partition, which starts at one of a few known offsets; directories are
 //! binary trees of little-endian entries.
 
-use memmap2::Mmap;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,7 +13,14 @@ use std::path::Path;
 const SECTOR: u64 = 2048;
 const MAGIC: &[u8] = b"MICROSOFT*XBOX*MEDIA";
 /// Game partition starts: plain image, XGD2/XGD3 partitions, XGD1.
-const PARTITION_OFFSETS: [u64; 6] = [0x0000_0000, 0x0000_FB20, 0x0002_0600, 0x0208_0000, 0x0FD9_0000, 0x1830_0000];
+const PARTITION_OFFSETS: [u64; 6] = [
+    0x0000_0000,
+    0x0000_FB20,
+    0x0002_0600,
+    0x0208_0000,
+    0x0FD9_0000,
+    0x1830_0000,
+];
 const ATTR_DIRECTORY: u8 = 0x10;
 /// Deeper than any real disc; stops a damaged image from recursing forever.
 const MAX_DEPTH: u32 = 256;
@@ -28,7 +34,6 @@ pub struct DiscFile {
 }
 
 pub struct DiscImage {
-    map: Mmap,
     file: File,
     pub game_offset: u64,
     pub files: Vec<DiscFile>,
@@ -47,40 +52,55 @@ pub enum OpenError {
 impl DiscImage {
     pub fn open(path: &Path) -> Result<Self, OpenError> {
         let file = File::open(path).map_err(|error| OpenError::Io(error.to_string()))?;
-        // SAFETY: the image is opened read-only and not expected to change
-        // while the install copies from it.
-        let map = unsafe { Mmap::map(&file) }.map_err(|error| OpenError::Io(error.to_string()))?;
-        Self::from_map(map, file)
+        Self::from_file(file)
     }
 
-    fn from_map(map: Mmap, file: File) -> Result<Self, OpenError> {
-        let data: &[u8] = &map;
-        let size = data.len() as u64;
+    fn from_file(file: File) -> Result<Self, OpenError> {
+        let size = file
+            .metadata()
+            .map_err(|error| OpenError::Io(error.to_string()))?
+            .len();
         let game_offset = PARTITION_OFFSETS
             .iter()
             .copied()
             .find(|&off| {
                 let at = off + 32 * SECTOR;
-                at + MAGIC.len() as u64 <= size && &data[at as usize..at as usize + MAGIC.len()] == MAGIC
+                let mut magic = [0u8; MAGIC.len()];
+                at + MAGIC.len() as u64 <= size
+                    && read_exact_at(&file, at, &mut magic).is_ok()
+                    && magic == MAGIC
             })
             .ok_or(OpenError::NotXdvdfs)?;
         let fs = (game_offset + 32 * SECTOR) as usize;
-        if fs + 28 > data.len() {
+        if fs + 28 > size as usize {
             return Err(OpenError::Damaged);
         }
-        let root_sector = u32::from_le_bytes(data[fs + 20..fs + 24].try_into().unwrap()) as u64;
-        let root_size = u32::from_le_bytes(data[fs + 24..fs + 28].try_into().unwrap()) as u64;
+        let mut descriptor = [0u8; 28];
+        read_exact_at(&file, fs as u64, &mut descriptor)
+            .map_err(|error| OpenError::Io(error.to_string()))?;
+        let root_sector = u32::from_le_bytes(descriptor[20..24].try_into().unwrap()) as u64;
+        let root_size = u32::from_le_bytes(descriptor[24..28].try_into().unwrap()) as u64;
         if !(13..=32 << 20).contains(&root_size) {
             return Err(OpenError::Damaged);
         }
         let root = game_offset + root_sector * SECTOR;
         let mut files = Vec::new();
-        read_dir(data, game_offset, root, root_size, "", 0, &mut HashSet::new(), &mut files)?;
-        Ok(Self { map, file, game_offset, files })
-    }
-
-    pub fn data(&self, f: &DiscFile) -> &[u8] {
-        &self.map[f.offset as usize..(f.offset + f.size) as usize]
+        read_dir(
+            &file,
+            size,
+            game_offset,
+            root,
+            root_size,
+            "",
+            0,
+            &mut HashSet::new(),
+            &mut files,
+        )?;
+        Ok(Self {
+            file,
+            game_offset,
+            files,
+        })
     }
 
     /// `f`'s bytes read from the file, not the mapping: a read error on the
@@ -92,7 +112,9 @@ impl DiscImage {
     }
 
     pub fn find(&self, path: &str) -> Option<&DiscFile> {
-        self.files.iter().find(|f| f.path.eq_ignore_ascii_case(path))
+        self.files
+            .iter()
+            .find(|f| f.path.eq_ignore_ascii_case(path))
     }
 
     pub fn total_size(&self) -> u64 {
@@ -100,9 +122,19 @@ impl DiscImage {
     }
 }
 
+/// Reading through `&File` is deliberately positioned I/O: it avoids a
+/// multi-gigabyte mmap, which Files-provider copies on iOS may reject even
+/// though normal reads from the exact same file succeed.
+fn read_exact_at(file: &File, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(offset))?;
+    reader.read_exact(out)
+}
+
 /// Reads the directory table at `table` (`table_size` bytes) into `out`.
 fn read_dir(
-    data: &[u8],
+    file: &File,
+    image_size: u64,
     game_offset: u64,
     table: u64,
     table_size: u64,
@@ -112,10 +144,12 @@ fn read_dir(
     out: &mut Vec<DiscFile>,
 ) -> Result<(), OpenError> {
     // A table listed twice (no real disc does) could fan out exponentially.
-    if depth > MAX_DEPTH || table + table_size > data.len() as u64 || !tables.insert(table) {
+    if depth > MAX_DEPTH || table + table_size > image_size || !tables.insert(table) {
         return Err(OpenError::Damaged);
     }
-    let table = &data[table as usize..(table + table_size) as usize];
+    let mut table_bytes = vec![0u8; table_size as usize];
+    read_exact_at(file, table, &mut table_bytes).map_err(|_| OpenError::Damaged)?;
+    let table = table_bytes.as_slice();
     // The tree is walked with an explicit stack (left subtree, entry, right
     // subtree) so a large directory can't overflow the call stack.
     let mut stack: Vec<(u16, bool)> = vec![(0, false)];
@@ -155,17 +189,35 @@ fn read_dir(
         if name.contains(['/', '\\']) || rinkside_core::join_rel(Path::new(""), &name).is_none() {
             return Err(OpenError::Damaged);
         }
-        let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        let path = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
         let offset = game_offset + sector * SECTOR;
         if attributes & ATTR_DIRECTORY != 0 {
             if length != 0 {
-                read_dir(data, game_offset, offset, length, &path, depth + 1, tables, out)?;
+                read_dir(
+                    file,
+                    image_size,
+                    game_offset,
+                    offset,
+                    length,
+                    &path,
+                    depth + 1,
+                    tables,
+                    out,
+                )?;
             }
         } else {
-            if offset + length > data.len() as u64 {
+            if offset + length > image_size {
                 return Err(OpenError::Damaged);
             }
-            out.push(DiscFile { path, offset, size: length });
+            out.push(DiscFile {
+                path,
+                offset,
+                size: length,
+            });
         }
     }
     Ok(())
@@ -174,6 +226,7 @@ fn read_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     /// One table entry: left, right, sector, length, attributes, name.
     fn entry(l: u16, r: u16, sector: u32, len: u32, attr: u8, name: &str) -> Vec<u8> {
@@ -222,8 +275,18 @@ mod tests {
         let disc = DiscImage::open(&path).unwrap();
         let names: Vec<&str> = disc.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names, vec!["default.xex", "media/a.bin"]);
-        assert_eq!(disc.data(disc.find("DEFAULT.XEX").unwrap()), b"XEX2!");
-        assert_eq!(disc.data(disc.find("media/a.bin").unwrap()), b"abc");
+        let mut xex = Vec::new();
+        disc.reader(disc.find("DEFAULT.XEX").unwrap())
+            .unwrap()
+            .read_to_end(&mut xex)
+            .unwrap();
+        assert_eq!(xex, b"XEX2!");
+        let mut media = Vec::new();
+        disc.reader(disc.find("media/a.bin").unwrap())
+            .unwrap()
+            .read_to_end(&mut media)
+            .unwrap();
+        assert_eq!(media, b"abc");
         assert_eq!(disc.total_size(), 8);
         drop(disc);
         let _ = std::fs::remove_file(&path);
@@ -231,7 +294,8 @@ mod tests {
 
     #[test]
     fn rejects_a_non_disc() {
-        let path = std::env::temp_dir().join(format!("rinkside-notdisc-{}.iso", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("rinkside-notdisc-{}.iso", std::process::id()));
         std::fs::write(&path, vec![0u8; 100 * 1024]).unwrap();
         assert_eq!(DiscImage::open(&path).err(), Some(OpenError::NotXdvdfs));
         let _ = std::fs::remove_file(&path);
