@@ -16,6 +16,7 @@
 #include "shared/app/ios/touch_overlay.h"
 #include "shared/app/macos/netplay.h"
 #include "shared/input/menu_kbm.h"
+#include "shared/performance/frame_pacing.h"
 
 namespace nhl::ios {
 namespace {
@@ -134,10 +135,13 @@ void TouchPad::RefreshController(int64_t now_ms) {
 
 void TouchPad::ReadGameState(int64_t now_ms) {
   (void)now_ms;
+  // On Apple InGameplay() is live play (sitcom GAME_ON, sub-state 1); menus,
+  // pause, stoppages and the intro are all outside it. The puck-carrier side
+  // read below only runs in live play.
+  const bool live = nhl::frame_pacing::InGameplay();
   // The game presents at interval 1 (gameplay rate) during play and faceoffs,
   // and 2 in menus: MatchKeysActive() is that signal on Apple, where
-  // InGameplay() is live play only (sitcom GAME_ON, sub-state 1) and is false
-  // during faceoffs and stoppages.
+  // InGameplay() is false during faceoffs and stoppages.
   menu_open_ = !nhl::menu_kbm::MatchKeysActive();
 
   // Scheme byte: 0 = Skill Stick (the default); anything else falls back to
