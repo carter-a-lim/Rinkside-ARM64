@@ -257,7 +257,7 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
 
   constexpr VkShaderStageFlags kVertex = VK_SHADER_STAGE_VERTEX_BIT, kPixel = VK_SHADER_STAGE_FRAGMENT_BIT;
   const VkDescriptorSetLayoutBinding parameters[] = {
-      {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kVertex | kPixel, nullptr},
+      {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, kVertex | kPixel, nullptr},
       {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kVertex, nullptr},
       {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kVertex, nullptr},
       {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kPixel, nullptr},
@@ -284,7 +284,7 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
   set.pBindings = tables;
   Check(vkCreateDescriptorSetLayout(device_.device, &set, nullptr, &table_layout_), "table layout");
 
-  const VkDescriptorPoolSize parameter_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
+  const VkDescriptorPoolSize parameter_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256},
                                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 256}};
   VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pool.maxSets = 64;
@@ -452,7 +452,9 @@ Renderer::Slice Renderer::Take(Ring& ring, VkDeviceSize size, VkDeviceSize align
     VkDescriptorSet set = VK_NULL_HANDLE;
     Check(vkAllocateDescriptorSets(device_.device, &allocate, &set), "parameter set");
     now_->sets.push_back(set);
-    const VkDescriptorBufferInfo memory{gpu_guest_.buffer, 0, VK_WHOLE_SIZE};
+    // Kept under the 128 MiB many drivers (phones, Adreno) allow; a larger range reads as all zeros.
+    VkDescriptorBufferInfo memory[4];
+    for (uint32_t i = 0; i < 4; ++i) memory[i] = {gpu_guest_.buffer, VkDeviceSize(i) * (kMemorySize / 4), kMemorySize / 4};
     // The largest block: 96 fetches, 32 textures, bools, loops and 256 constants.
     const VkDescriptorBufferInfo block{ring.blocks.back().buffer, 0, std::min<VkDeviceSize>(limits_.maxUniformBufferRange, 16384)};
     const VkDescriptorBufferInfo few{ring.blocks.back().buffer, 0, 64};
@@ -461,9 +463,9 @@ Renderer::Slice Renderer::Take(Ring& ring, VkDeviceSize size, VkDeviceSize align
       writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
       writes[i].dstSet = set;
       writes[i].dstBinding = i;
-      writes[i].descriptorCount = 1;
+      writes[i].descriptorCount = i == 0 ? 4 : 1;
       writes[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      writes[i].pBufferInfo = i == 0 ? &memory : i == 2 || i == 3 ? &block : &few;
+      writes[i].pBufferInfo = i == 0 ? memory : i == 2 || i == 3 ? &block : &few;
     }
     vkUpdateDescriptorSets(device_.device, 5, writes, 0, nullptr);
   }

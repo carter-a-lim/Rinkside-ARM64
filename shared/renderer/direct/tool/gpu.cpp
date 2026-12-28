@@ -83,7 +83,7 @@ bool Gpu::Run(const std::vector<uint32_t>& spirv, uint32_t groups, const Buffer&
                              {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &out},
                              {parameter_binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &parameters}};
   std::vector<VkDescriptorSetLayoutBinding> bindings;
-  for (const Slot& slot : slots) bindings.push_back({slot.binding, slot.type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+  for (const Slot& slot : slots) bindings.push_back({slot.binding, slot.type, slot.binding == 0 ? 4u : 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
   VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   set_info.bindingCount = uint32_t(bindings.size());
   set_info.pBindings = bindings.data();
@@ -119,13 +119,16 @@ bool Gpu::Run(const std::vector<uint32_t>& spirv, uint32_t groups, const Buffer&
   VkDescriptorSet set;
   vkAllocateDescriptorSets(device_, &set_allocate, &set);
   for (const Slot& slot : slots) {
-    const VkDescriptorBufferInfo buffer{slot.buffer->buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo buffers[4];
+    const uint32_t count = slot.binding == 0 ? 4 : 1;
+    for (uint32_t i = 0; i < count; ++i)
+      buffers[i] = {slot.buffer->buffer, VkDeviceSize(i) * (slot.buffer->size / 4), slot.buffer->size / 4};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = set;
     write.dstBinding = slot.binding;
-    write.descriptorCount = 1;
+    write.descriptorCount = count;
     write.descriptorType = slot.type;
-    write.pBufferInfo = &buffer;
+    write.pBufferInfo = buffers;
     vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
   }
 
