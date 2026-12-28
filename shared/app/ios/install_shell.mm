@@ -436,7 +436,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   if (_installing) return;
   UIDocumentPickerViewController* picker =
       [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeData, UTTypeFolder ]
-                                                                  asCopy:NO];
+                                                                  asCopy:YES];
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   [self presentViewController:picker animated:YES completion:nil];
