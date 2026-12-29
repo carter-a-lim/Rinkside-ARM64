@@ -242,6 +242,7 @@ void Renderer::Destroy(Image& image) {
 Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, RendererHost host, const std::vector<uint8_t>& pipelines)
     : device_(device), compiler_(std::move(compiler)), host_(std::move(host)), page_version_(kPages, 1), page_stale_(kPages, 1), page_heat_(kPages, 0), page_round_(kPages, 0),
       page_frame_(kPages, ~0ull), page_staging_(kPages) {
+  if (const char* e = std::getenv("NHL_DIRECT_RANGE_CHECK")) range_check_ = *e && *e != '0';
   limits_ = {};
   if (!LoadVulkanFunctions(device_.functions, device_.instance, device_.device)) {
     Problem("Vulkan 1.3 functions missing");
@@ -1092,6 +1093,11 @@ void Renderer::CopyOut(const CommandReader& state) {
   if (left + width > pitch || top + height > rows)
     Problem("copy of " + std::to_string(width) + "x" + std::to_string(height) + " to " + std::to_string(left) + "," + std::to_string(top) + " of a " +
             std::to_string(pitch) + "x" + std::to_string(rows) + " texture");
+  if (range_check_ && uint64_t(start) + uint64_t((pitch + 31) & ~31u) * ((rows + 31) & ~31u) * 4 > kMemorySize)
+    Problem("range: copy picture at " + std::to_string(start) + " of " + std::to_string(pitch) + "x" + std::to_string(rows) + " ends past 512 MiB");
+  if (range_check_ && (r.left < 0 || r.top < 0 || Px(r.right) > int32_t(target.image.width) || Px(r.bottom) > int32_t(target.image.height)))
+    Problem("range: copy source " + std::to_string(r.left) + "," + std::to_string(r.top) + " to " + std::to_string(r.right) + "," + std::to_string(r.bottom) +
+            " outside the " + std::to_string(target.image.width) + "x" + std::to_string(target.image.height) + " target");
   width = std::min(width, pitch - left);
   height = std::min(height, rows - top);
   const VkRect2D area = PxRect(int32_t(left), int32_t(top), int32_t(left + width), int32_t(top + height));
@@ -1613,12 +1619,14 @@ bool Renderer::GetIndices(const CommandReader& state, const DrawCommand& draw, I
   if (host_.watch) host_.watch(draw.index_base, bytes, false);
   const uint8_t* from = state.memory() + draw.index_base;
   uint8_t* to = index_heap_.data + at;
+  uint32_t largest = 0;
   if (draw.index_bytes == 2) {
     for (uint32_t i = 0; i < draw.index_count; ++i) {
       uint16_t v;
       std::memcpy(&v, from + i * 2, 2);
       if (draw.index_endian == 1 || draw.index_endian == 2) v = uint16_t(v >> 8 | v << 8);
       std::memcpy(to + i * 2, &v, 2);
+      largest = std::max(largest, uint32_t(v));
     }
   } else {
     for (uint32_t i = 0; i < draw.index_count; ++i) {
@@ -1626,12 +1634,20 @@ bool Renderer::GetIndices(const CommandReader& state, const DrawCommand& draw, I
       std::memcpy(&v, from + i * 4, 4);
       v = SwapEndian(v, draw.index_endian);
       std::memcpy(to + i * 4, &v, 4);
+      largest = std::max(largest, v);
     }
   }
-  return out = indices_[{draw.index_base, draw.index_count, draw.index_bytes, draw.index_endian}] = {index_heap_.buffer, at, version, version_}, true;
+  return out = indices_[{draw.index_base, draw.index_count, draw.index_bytes, draw.index_endian}] = {index_heap_.buffer, at, version, version_, largest}, true;
 }
 
 // Draws.
+
+std::string Renderer::RangeWhere(const std::array<uint32_t, 6>& pipe_key, const ShaderCode* vertex_code, const ShaderCode* pixel_code) const {
+  std::ostringstream text;
+  text << "pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " pipeline " << pipe_key[0] << "." << pipe_key[1] << "." << pipe_key[2] << "." << pipe_key[3]
+       << " vs " << std::hex << vertex_code->hash << " ps " << (pixel_code ? pixel_code->hash : 0ull);
+  return text.str();
+}
 
 void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   if (!ok_) return;
@@ -1827,6 +1843,37 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, all ? 2 : 1, sets, 4, offsets);
 
   const int32_t first_vertex = int32_t(r[0x2102] << 8) >> 8;
+  if (range_check_) {
+    // Every guest range this draw names, against the 512 MiB of console memory and the draw's own fetch window.
+    const std::string where = RangeWhere(pipe_key, vertex_code, pixel_code);
+    for (uint8_t fetch : vertex->converted.vertex_fetches) {
+      const uint32_t* constant = r + reg::kFetchConstants + fetch * 2;
+      const uint64_t first = (constant[0] & kMemoryMask) >> 2, words = (constant[1] >> 2) & 0xFFFFFF;
+      if (first + words > (kMemorySize >> 2))
+        Problem("range: draw vertex fetch " + std::to_string(fetch) + " window " + std::to_string(first) + "+" + std::to_string(words) +
+                " words past 512 MiB, " + where);
+    }
+    const Shader* const checked[2] = {vertex, pixel};
+    for (const Shader* shader : checked) {
+      if (!shader) continue;
+      for (const TextureUse& use : shader->converted.textures) {
+        uint32_t fetch[6];
+        std::memcpy(fetch, r + reg::kFetchConstants + use.slot * 6, sizeof(fetch));
+        TextureDescription description;
+        if (!description.Decode(fetch)) continue;
+        for (uint32_t level = description.first_level; level <= description.last_level; ++level) {
+          TextureLevel where_level;
+          if (!GetTextureLevel(description, level, where_level)) break;
+          const uint64_t end = uint64_t(where_level.address) + uint64_t(where_level.layer_bytes) * std::max(description.layers, 1u);
+          if (end > kMemorySize) {
+            Problem("range: draw texture slot " + std::to_string(use.slot) + " level " + std::to_string(level) + " ends at " + std::to_string(end) +
+                    " past 512 MiB, " + where);
+            break;
+          }
+        }
+      }
+    }
+  }
   if (draw.primitive == kQuads) {
     if (draw.indexed || draw.index_count / 4 > kMaxQuads) return Problem("indexed or too many quads");
     if (bound_.index_buffer != quads_.buffer) {
@@ -1844,8 +1891,24 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
       bound_.index_type = type;
     }
     vkCmdDrawIndexed(commands, draw.index_count, 1, uint32_t(indices.offset / draw.index_bytes), first_vertex, 0);
+    if (range_check_)
+      for (uint8_t fetch : vertex->converted.vertex_fetches) {
+        const uint32_t* constant = r + reg::kFetchConstants + fetch * 2;
+        const uint64_t words = (constant[1] >> 2) & 0xFFFFFF;
+        if (uint64_t(indices.max_index) + 1 > words)
+          Problem("range: draw index " + std::to_string(indices.max_index) + " past vertex fetch " + std::to_string(fetch) + " of " +
+                  std::to_string(words) + " words, " + RangeWhere(pipe_key, vertex_code, pixel_code));
+      }
   } else {
     vkCmdDraw(commands, draw.index_count, 1, uint32_t(first_vertex), 0);
+    if (range_check_ && first_vertex >= 0)
+      for (uint8_t fetch : vertex->converted.vertex_fetches) {
+        const uint32_t* constant = r + reg::kFetchConstants + fetch * 2;
+        const uint64_t words = (constant[1] >> 2) & 0xFFFFFF;
+        if (uint64_t(first_vertex) + draw.index_count > words)
+          Problem("range: draw vertices " + std::to_string(first_vertex) + "+" + std::to_string(draw.index_count) + " past vertex fetch " +
+                  std::to_string(fetch) + " of " + std::to_string(words) + " words, " + RangeWhere(pipe_key, vertex_code, pixel_code));
+      }
   }
   ++counts_.draws;
   if (draws_.size() >= kDrawRecords) draws_.pop_front();

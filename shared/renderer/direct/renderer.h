@@ -214,6 +214,7 @@ class Renderer : public CommandReader::Sink {
     VkBuffer buffer;
     VkDeviceSize offset;
     uint64_t version, checked;
+    uint32_t max_index = 0;
   };
   struct KeyHash {
     template <typename T, size_t N>
@@ -223,6 +224,7 @@ class Renderer : public CommandReader::Sink {
   };
 
   void Problem(const std::string& what) { ++problems_[what]; }
+  std::string RangeWhere(const std::array<uint32_t, 6>& pipe_key, const ShaderCode* vertex_code, const ShaderCode* pixel_code) const;
   bool Check(VkResult result, const char* what);
 
   uint32_t MemoryType(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) const;
@@ -278,6 +280,7 @@ class Renderer : public CommandReader::Sink {
   ShaderCompiler compiler_;
   RendererHost host_;
   bool ok_ = false;
+  bool range_check_ = true;  // Check every guest range a draw or copy names (NHL_DIRECT_RANGE_CHECK=0 turns it off).
   VkPhysicalDeviceMemoryProperties memory_types_;
   VkPhysicalDeviceLimits limits_;
   std::map<std::string, uint32_t> problems_;
