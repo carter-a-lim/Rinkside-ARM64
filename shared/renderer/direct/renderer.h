@@ -285,7 +285,7 @@ class Renderer : public CommandReader::Sink {
   ShaderCompiler compiler_;
   RendererHost host_;
   bool ok_ = false;
-  bool range_check_ = true;  // Check every guest range a draw or copy names (NHL_DIRECT_RANGE_CHECK=0 turns it off).
+  bool range_check_ = false;  // Check every guest range a draw or copy names (NHL_DIRECT_RANGE_CHECK=1 turns it on).
   VkPhysicalDeviceMemoryProperties memory_types_;
   VkPhysicalDeviceLimits limits_;
   std::map<std::string, uint32_t> problems_;
