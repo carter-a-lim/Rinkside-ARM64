@@ -23,6 +23,16 @@
 #include <rex/ui/vulkan/presenter.h>
 #include <rex/ui/vulkan/provider.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "shared/renderer/core/frame_log.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
 #include "shared/renderer/core/nhl_settings.h"
@@ -155,10 +165,31 @@ void Failed(const char* why) {
   RemoveStartingFile();
 }
 
+// The Adreno driver loses the device after some minutes of play (the GPU stops answering, then
+// vkQueueSubmit fails). Aborting left the player with a crash report and a stack; a loss is not a
+// crash: one line in the log, the next launch uses the standard renderer, and the game closes
+// cleanly so the player only has to start it again.
 [[noreturn]] void DeviceLost() {
-  Failed("graphics device lost");
-  rex::FatalError(g_from_settings ? "The new graphics engine stopped working on this PC. Start the game again: it will use the standard engine."
-                                  : "Graphics device lost in the direct renderer");
+  static std::atomic<bool> told{false};
+  if (!told.exchange(true)) {
+    REXLOG_ERROR("[nhl-direct] graphics device lost, the standard renderer is used from the next launch");
+    if (g_from_settings) nhl::SaveDirectRendererFailed();
+    RemoveStartingFile();
+#ifdef _WIN32
+    if (!std::getenv("NHL_CRASH_NO_DIALOG"))
+      MessageBoxW(nullptr,
+                  g_from_settings
+                      ? L"The new graphics engine stopped working on this PC (the graphics device was lost).\n\n"
+                        L"Start the game again: it will use the standard engine."
+                      : L"The graphics device was lost in the new graphics engine.\n\nStart the game again.",
+                  L"RinkSide", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+#endif
+    rex::ShutdownLogging();
+#ifdef _WIN32
+    ::TerminateProcess(::GetCurrentProcess(), 0u);
+#endif
+  }
+  std::abort();
 }
 
 class DirectCommandProcessor final : public rex::graphics::CommandProcessor, public nhl::direct::CommandReader::Host {
