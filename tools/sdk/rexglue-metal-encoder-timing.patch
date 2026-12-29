@@ -1,0 +1,475 @@
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index ecb3af3..a75b9cd 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -1799,6 +1799,283 @@ static void NoteGeometryEmulationDraw(uint32_t geometry_type,
+ // FAULTED encoder lines, and 2 queue revokes -- most plausibly ~2 episodes
+ // with a large collateral radius, certainly not 45 independent faults and not
+ // necessarily 5 either. `grep -c` on any single one of these is misleading.
++// XE_METAL_ENCODER_TIMING=1: GPU time of every blit/compute encoder on the
++// frame command buffer from start/end-of-encoder timestamp samples
++// (MTLBlitPassSampleBufferAttachmentDescriptor /
++// MTLComputePassSampleBufferAttachmentDescriptor
++// startOfEncoderSampleIndex/endOfEncoderSampleIndex), summed per encoder
++// label and logged with the per-128-swap stats. MetalPassTiming spans only
++// the four stage boundaries of draw render passes; tile load/store and the
++// blit/compute encoders (packs, materializes, clears, resolves) are outside
++// it and are the "GPU busy - stage spans" remainder. Separate state and
++// sample buffer from PassTimingState (the pass buffer is already at Apple's
++// 4096-sample / 32 KiB cap), so the pass timing is untouched. Encoders are
++// created through the existing CbEncoderRing hooks; labels are captured at
++// endEncoding because the call sites set `encoder.label` after creation.
++// Off by default: no hook is installed and no code path changes unless the
++// variable is 1.
++namespace {
++struct EncoderTimingAgg {
++  uint64_t ticks = 0;
++  uint64_t encoders = 0;
++  bool compute = false;
++};
++struct EncoderTimingState {
++  // Two samples per encoder; 1024 slots = 2048 samples (16 KiB).
++  static constexpr uint32_t kEncoders = 1024;
++  id<MTLCounterSampleBuffer> buffer = nil;
++  bool init_tried = false;
++  struct Slot {
++    std::string key;
++    bool compute = false;
++  };
++  std::array<Slot, kEncoders> slots{};
++  std::atomic<uint64_t> next{0};   // CP thread
++  uint64_t committed = 0;          // CP thread
++  std::atomic<uint64_t> resolved{0};
++  std::mutex mutex;  // guards agg and invalid
++  std::unordered_map<std::string, EncoderTimingAgg> agg;
++  uint64_t invalid = 0;
++  uint64_t overruns = 0;  // CP thread
++  MTLTimestamp cal_gpu = 0;
++  std::chrono::steady_clock::time_point cal_time;
++  // Encoders waiting for endEncoding to learn their label (encoder -> slot).
++  struct Pending {
++    std::atomic<void*> encoder{nullptr};
++    uint32_t slot = 0;
++    bool compute = false;
++  };
++  std::array<Pending, 64> pending{};
++  std::atomic<void*> frame_cb{nullptr};
++};
++EncoderTimingState& EncoderTiming() {
++  static EncoderTimingState state;
++  return state;
++}
++bool EncoderTimingEnabled() {
++  static const bool enabled = [] {
++    const char* v = std::getenv("XE_METAL_ENCODER_TIMING");
++    return v && v[0] == '1' && !v[1];
++  }();
++  return enabled;
++}
++void EncoderTimingNoteFrameCommandBuffer(void* command_buffer) {
++  EncoderTiming().frame_cb.store(command_buffer, std::memory_order_release);
++}
++void EncoderTimingEnsureInit(id<MTLDevice> device) {
++  EncoderTimingState& et = EncoderTiming();
++  if (et.init_tried) {
++    return;
++  }
++  et.init_tried = true;
++  id<MTLCounterSet> timestamps = nil;
++  for (id<MTLCounterSet> set in device.counterSets) {
++    if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) {
++      timestamps = set;
++    }
++  }
++  if (timestamps &&
++      [device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
++    MTLCounterSampleBufferDescriptor* desc =
++        [[MTLCounterSampleBufferDescriptor alloc] init];
++    desc.counterSet = timestamps;
++    desc.storageMode = MTLStorageModeShared;
++    desc.sampleCount = EncoderTimingState::kEncoders * 2;
++    desc.label = @"xe encoder timing";
++    NSError* error = nil;
++    et.buffer = [device newCounterSampleBufferWithDescriptor:desc
++                                                       error:&error];
++    if (!et.buffer) {
++      REXLOG_WARN("MetalEncoderTiming: no sample buffer ({})",
++                  error ? [[error localizedDescription] UTF8String] : "nil");
++    }
++  } else {
++    REXLOG_WARN("MetalEncoderTiming: stage-boundary timestamps unsupported");
++  }
++  MTLTimestamp cpu = 0;
++  [device sampleTimestamps:&cpu gpuTimestamp:&et.cal_gpu];
++  et.cal_time = std::chrono::steady_clock::now();
++}
++bool EncoderTimingAcquireSlot(uint32_t* slot_out, bool compute) {
++  EncoderTimingState& et = EncoderTiming();
++  const uint64_t next = et.next.load(std::memory_order_relaxed);
++  if (next - et.resolved.load(std::memory_order_acquire) >=
++      EncoderTimingState::kEncoders) {
++    ++et.overruns;
++    return false;
++  }
++  *slot_out = uint32_t(next % EncoderTimingState::kEncoders);
++  et.next.store(next + 1, std::memory_order_release);
++  et.slots[*slot_out].compute = compute;
++  et.slots[*slot_out].key =
++      compute ? "compute (unlabeled)" : "blit (unlabeled)";
++  return true;
++}
++void EncoderTimingNoteEncoder(void* encoder, uint32_t slot, bool compute) {
++  EncoderTimingState& et = EncoderTiming();
++  for (auto& p : et.pending) {
++    void* expected = nullptr;
++    if (p.encoder.compare_exchange_strong(expected, encoder,
++                                          std::memory_order_acq_rel)) {
++      p.slot = slot;
++      p.compute = compute;
++      return;
++    }
++  }
++}
++void EncoderTimingNoteEnd(void* encoder, NSString* label) {
++  EncoderTimingState& et = EncoderTiming();
++  for (auto& p : et.pending) {
++    if (p.encoder.load(std::memory_order_acquire) == encoder) {
++      if (label.length) {
++        const char* s = label.UTF8String;
++        if (s && s[0]) {
++          et.slots[p.slot].key =
++              std::string(p.compute ? "compute " : "blit ") + s;
++        }
++      }
++      p.encoder.store(nullptr, std::memory_order_release);
++      return;
++    }
++  }
++}
++// Returns a timed encoder for the frame command buffer, or nil when timing is
++// off, the command buffer is not the frame's, or the ring is full (the caller
++// then creates the encoder through the original selector).
++id EncoderTimingCreate(id self, char kind, NSUInteger dispatch_type,
++                       bool has_type) {
++  if (!EncoderTimingEnabled()) {
++    return nil;
++  }
++  EncoderTimingState& et = EncoderTiming();
++  if (et.frame_cb.load(std::memory_order_acquire) != (__bridge void*)self) {
++    return nil;
++  }
++  id<MTLCommandBuffer> cb = (id<MTLCommandBuffer>)self;
++  EncoderTimingEnsureInit(cb.device);
++  if (!et.buffer) {
++    return nil;
++  }
++  uint32_t slot = 0;
++  const bool compute = kind != 'B';
++  if (!EncoderTimingAcquireSlot(&slot, compute)) {
++    return nil;
++  }
++  id encoder = nil;
++  if (compute) {
++    MTLComputePassDescriptor* desc =
++        [MTLComputePassDescriptor computePassDescriptor];
++    if (has_type) {
++      desc.dispatchType = (MTLDispatchType)dispatch_type;
++    }
++    MTLComputePassSampleBufferAttachmentDescriptor* a =
++        desc.sampleBufferAttachments[0];
++    a.sampleBuffer = et.buffer;
++    a.startOfEncoderSampleIndex = slot * 2;
++    a.endOfEncoderSampleIndex = slot * 2 + 1;
++    encoder = [cb computeCommandEncoderWithDescriptor:desc];
++  } else {
++    MTLBlitPassDescriptor* desc = [MTLBlitPassDescriptor blitPassDescriptor];
++    MTLBlitPassSampleBufferAttachmentDescriptor* a =
++        desc.sampleBufferAttachments[0];
++    a.sampleBuffer = et.buffer;
++    a.startOfEncoderSampleIndex = slot * 2;
++    a.endOfEncoderSampleIndex = slot * 2 + 1;
++    encoder = [cb blitCommandEncoderWithDescriptor:desc];
++  }
++  if (!encoder) {
++    return nil;
++  }
++  EncoderTimingNoteEncoder((__bridge void*)encoder, slot, compute);
++  return encoder;
++}
++std::pair<uint64_t, uint64_t> EncoderTimingTakeCommitRange() {
++  EncoderTimingState& et = EncoderTiming();
++  const uint64_t end = et.next.load(std::memory_order_acquire);
++  std::pair<uint64_t, uint64_t> range{et.committed, end};
++  et.committed = end;
++  return range;
++}
++void EncoderTimingResolve(std::pair<uint64_t, uint64_t> range) {
++  EncoderTimingState& et = EncoderTiming();
++  if (range.second > range.first && et.buffer) {
++    std::lock_guard<std::mutex> lock(et.mutex);
++    for (uint64_t i = range.first; i < range.second; ++i) {
++      const uint32_t slot = uint32_t(i % EncoderTimingState::kEncoders);
++      NSData* data =
++          [et.buffer resolveCounterRange:NSMakeRange(slot * 2, 2)];
++      if (!data || data.length < 2 * sizeof(MTLCounterResultTimestamp)) {
++        ++et.invalid;
++        continue;
++      }
++      const auto* t =
++          static_cast<const MTLCounterResultTimestamp*>(data.bytes);
++      const auto& s = et.slots[slot];
++      EncoderTimingAgg& agg = et.agg[s.key];
++      agg.compute = s.compute;
++      ++agg.encoders;
++      if (t[0].timestamp == MTLCounterErrorValue || t[0].timestamp == 0 ||
++          t[1].timestamp == MTLCounterErrorValue || t[1].timestamp == 0 ||
++          t[1].timestamp < t[0].timestamp) {
++        ++et.invalid;
++        continue;
++      }
++      agg.ticks += t[1].timestamp - t[0].timestamp;
++    }
++  }
++  et.resolved.store(range.second, std::memory_order_release);
++}
++std::string EncoderTimingReport(uint32_t swaps, uint64_t count) {
++  EncoderTimingState& et = EncoderTiming();
++  if (!et.buffer) {
++    return "MetalEncoderTiming: unavailable";
++  }
++  MTLTimestamp cpu = 0, gpu = 0;
++  [et.buffer.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
++  const auto now = std::chrono::steady_clock::now();
++  std::lock_guard<std::mutex> lock(et.mutex);
++  const double elapsed_ns =
++      std::chrono::duration<double, std::nano>(now - et.cal_time).count();
++  const double ns_per_tick =
++      gpu > et.cal_gpu ? elapsed_ns / double(gpu - et.cal_gpu) : 1.0;
++  et.cal_gpu = gpu;
++  et.cal_time = now;
++  std::vector<std::pair<std::string, EncoderTimingAgg>> rows(et.agg.begin(),
++                                                             et.agg.end());
++  std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
++    return a.second.ticks > b.second.ticks;
++  });
++  double blit_ticks = 0, compute_ticks = 0, total_encoders = 0;
++  for (const auto& row : rows) {
++    const EncoderTimingAgg& a = row.second;
++    total_encoders += double(a.encoders);
++    if (a.compute) {
++      compute_ticks += double(a.ticks);
++    } else {
++      blit_ticks += double(a.ticks);
++    }
++  }
++  const double to_ms = ns_per_tick / 1.0e6 / double(swaps);
++  std::string out = fmt::format(
++      "MetalEncoderTiming swap#{}: {:.1f} encoders/frame blit {:.2f} compute "
++      "{:.2f} ms/frame (start/end-of-encoder spans, frame command buffer), "
++      "{} labels, {} invalid, {} overruns, {:.3f} ns/tick",
++      count, total_encoders / double(swaps), blit_ticks * to_ms,
++      compute_ticks * to_ms, rows.size(), et.invalid, et.overruns,
++      ns_per_tick);
++  for (size_t i = 0; i < rows.size() && i < 16; ++i) {
++    const auto& [key, a] = rows[i];
++    out += fmt::format("\n  {} {:.1f} encoders/frame {:.2f} ms/frame", key,
++                       double(a.encoders) / double(swaps),
++                       double(a.ticks) * to_ms);
++  }
++  et.agg.clear();
++  et.invalid = 0;
++  et.overruns = 0;
++  return out;
++}
++}  // namespace
++
+ // Diagnostic (XE_METAL_CB_ENCODER_RING=1): every encoder a command buffer
+ // creates -- render, compute or blit, from any of the backend's call sites --
+ // is recorded with its caller, and a faulted command buffer lists them (the
+@@ -1829,6 +2106,7 @@ std::atomic<uint32_t> g_cb_encoder_next{0};
+ std::atomic<uint32_t> g_cb_dispatch_next{0};
+ IMP g_cb_render_imp, g_cb_compute_imp, g_cb_compute_type_imp, g_cb_blit_imp;
+ IMP g_enc_groups_imp, g_enc_threads_imp, g_enc_indirect_imp;
++IMP g_blit_end_imp, g_compute_end_imp;
+ // XE_METAL_CB_BREADCRUMBS=1: before each encoder a one-byte blit marks its
+ // seq in a shared buffer (cleared by the CPU first), so after a timeout the
+ // encoders the GPU reached are known.
+@@ -1885,21 +2163,42 @@ id CbRenderHook(id self, SEL sel, id desc) {
+ }
+ id CbComputeHook(id self, SEL sel) {
+   const uint32_t seq = BeginCbEncoder(self);
+-  return NoteCbEncoder(
+-      self, seq, 'C', __builtin_return_address(0),
+-      reinterpret_cast<id (*)(id, SEL)>(g_cb_compute_imp)(self, sel));
++  id encoder = EncoderTimingCreate(self, 'C', 0, false);
++  if (!encoder) {
++    encoder = reinterpret_cast<id (*)(id, SEL)>(g_cb_compute_imp)(self, sel);
++  }
++  return NoteCbEncoder(self, seq, 'C', __builtin_return_address(0), encoder);
+ }
+ id CbComputeTypeHook(id self, SEL sel, NSUInteger type) {
+   const uint32_t seq = BeginCbEncoder(self);
+-  return NoteCbEncoder(self, seq, 'C', __builtin_return_address(0),
+-                       reinterpret_cast<id (*)(id, SEL, NSUInteger)>(
+-                           g_cb_compute_type_imp)(self, sel, type));
++  id encoder = EncoderTimingCreate(self, 'C', type, true);
++  if (!encoder) {
++    encoder = reinterpret_cast<id (*)(id, SEL, NSUInteger)>(
++        g_cb_compute_type_imp)(self, sel, type);
++  }
++  return NoteCbEncoder(self, seq, 'C', __builtin_return_address(0), encoder);
+ }
+ id CbBlitHook(id self, SEL sel) {
+   const uint32_t seq = BeginCbEncoder(self);
+-  return NoteCbEncoder(
+-      self, seq, 'B', __builtin_return_address(0),
+-      reinterpret_cast<id (*)(id, SEL)>(g_cb_blit_imp)(self, sel));
++  id encoder = EncoderTimingCreate(self, 'B', 0, false);
++  if (!encoder) {
++    encoder = reinterpret_cast<id (*)(id, SEL)>(g_cb_blit_imp)(self, sel);
++  }
++  return NoteCbEncoder(self, seq, 'B', __builtin_return_address(0), encoder);
++}
++void CbBlitEndHook(id self, SEL sel) {
++  if (EncoderTimingEnabled()) {
++    EncoderTimingNoteEnd((__bridge void*)self,
++                         [(id<MTLCommandEncoder>)self label]);
++  }
++  reinterpret_cast<void (*)(id, SEL)>(g_blit_end_imp)(self, sel);
++}
++void CbComputeEndHook(id self, SEL sel) {
++  if (EncoderTimingEnabled()) {
++    EncoderTimingNoteEnd((__bridge void*)self,
++                         [(id<MTLCommandEncoder>)self label]);
++  }
++  reinterpret_cast<void (*)(id, SEL)>(g_compute_end_imp)(self, sel);
+ }
+ void EncGroupsHook(id self, SEL sel, MTLSize groups, MTLSize threads) {
+   NoteDispatch(self, 'G', __builtin_return_address(0), groups, threads);
+@@ -1938,10 +2237,13 @@ void HookMethod(Class cls, SEL sel, IMP imp, const char* types,
+ }
+ 
+ void InstallCbEncoderRing(id<MTLCommandQueue> queue) {
+-  if (!CbEncoderRingEnabled() || !queue || g_cb_blit_imp) {
++  if ((!CbEncoderRingEnabled() && !EncoderTimingEnabled()) || !queue ||
++      g_cb_blit_imp) {
+     return;
+   }
+-  id<MTLCommandBuffer> probe = [queue commandBuffer];
++  // The class the frame command buffer will actually be: MakeAttributedCommandBuffer
++  // uses commandBufferWithDescriptor: on Apple7+ (encoder execution status).
++  id<MTLCommandBuffer> probe = MakeAttributedCommandBuffer(queue);
+   Class cls = object_getClass(probe);
+   id<MTLComputeCommandEncoder> probe_encoder = [probe computeCommandEncoder];
+   Class encoder_cls = object_getClass(probe_encoder);
+@@ -1954,17 +2256,28 @@ void InstallCbEncoderRing(id<MTLCommandQueue> queue) {
+              IMP(CbComputeTypeHook), "@@:Q", &g_cb_compute_type_imp);
+   HookMethod(cls, @selector(blitCommandEncoder), IMP(CbBlitHook), "@@:",
+              &g_cb_blit_imp);
+-  HookMethod(encoder_cls, @selector(dispatchThreadgroups:threadsPerThreadgroup:),
+-             IMP(EncGroupsHook), "v@:{MTLSize=QQQ}{MTLSize=QQQ}",
+-             &g_enc_groups_imp);
+-  HookMethod(encoder_cls, @selector(dispatchThreads:threadsPerThreadgroup:),
+-             IMP(EncThreadsHook), "v@:{MTLSize=QQQ}{MTLSize=QQQ}",
+-             &g_enc_threads_imp);
+-  HookMethod(encoder_cls,
+-             @selector(dispatchThreadgroupsWithIndirectBuffer:
+-                                          indirectBufferOffset:
+-                                         threadsPerThreadgroup:),
+-             IMP(EncIndirectHook), "v@:@Q{MTLSize=QQQ}", &g_enc_indirect_imp);
++  if (CbEncoderRingEnabled()) {
++    HookMethod(encoder_cls, @selector(dispatchThreadgroups:threadsPerThreadgroup:),
++               IMP(EncGroupsHook), "v@:{MTLSize=QQQ}{MTLSize=QQQ}",
++               &g_enc_groups_imp);
++    HookMethod(encoder_cls, @selector(dispatchThreads:threadsPerThreadgroup:),
++               IMP(EncThreadsHook), "v@:{MTLSize=QQQ}{MTLSize=QQQ}",
++               &g_enc_threads_imp);
++    HookMethod(encoder_cls,
++               @selector(dispatchThreadgroupsWithIndirectBuffer:
++                                            indirectBufferOffset:
++                                           threadsPerThreadgroup:),
++               IMP(EncIndirectHook), "v@:@Q{MTLSize=QQQ}", &g_enc_indirect_imp);
++  }
++  if (EncoderTimingEnabled()) {
++    id<MTLBlitCommandEncoder> probe_blit = [probe blitCommandEncoder];
++    Class blit_cls = object_getClass(probe_blit);
++    [probe_blit endEncoding];
++    HookMethod(blit_cls, @selector(endEncoding), IMP(CbBlitEndHook), "v@:",
++               &g_blit_end_imp);
++    HookMethod(encoder_cls, @selector(endEncoding), IMP(CbComputeEndHook),
++               "v@:", &g_compute_end_imp);
++  }
+   if (const char* v = std::getenv("XE_METAL_CB_BREADCRUMBS");
+       v && v[0] == '1') {
+     g_breadcrumbs = [queue.device newBufferWithLength:kBreadcrumbCount
+@@ -1973,8 +2286,14 @@ void InstallCbEncoderRing(id<MTLCommandQueue> queue) {
+   }
+   Dl_info info = {};
+   dladdr(reinterpret_cast<void*>(&InstallCbEncoderRing), &info);
+-  REXLOG_WARN("MetalCbEncoderRing: hooked {} + {} (image base {})",
+-         class_getName(cls), class_getName(encoder_cls), info.dli_fbase);
++  if (CbEncoderRingEnabled()) {
++    REXLOG_WARN("MetalCbEncoderRing: hooked {} + {} (image base {})",
++           class_getName(cls), class_getName(encoder_cls), info.dli_fbase);
++  }
++  if (EncoderTimingEnabled()) {
++    REXLOG_WARN("MetalEncoderTiming: hooked {} + {} (image base {})",
++           class_getName(cls), class_getName(encoder_cls), info.dli_fbase);
++  }
+ }
+ 
+ void LogCbEncoders(id<MTLCommandBuffer> command_buffer) {
+@@ -2356,6 +2675,7 @@ void* MetalCommandProcessor::PrepareTransferCommandBuffer(uint32_t site) {
+         (__bridge id<MTLCommandQueue>)provider->command_queue();
+     id<MTLCommandBuffer> command_buffer = MakeAttributedCommandBuffer(queue);
+     frame_command_buffer_ = (__bridge_retained void*)command_buffer;
++    EncoderTimingNoteFrameCommandBuffer(frame_command_buffer_);
+   }
+   return frame_command_buffer_;
+ }
+@@ -4143,6 +4463,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
+         (__bridge id<MTLCommandQueue>)provider->command_queue();
+     command_buffer = MakeAttributedCommandBuffer(queue);
+     frame_command_buffer_ = (__bridge_retained void*)command_buffer;
++    EncoderTimingNoteFrameCommandBuffer(frame_command_buffer_);
+   } else {
+     command_buffer = (__bridge id<MTLCommandBuffer>)frame_command_buffer_;
+   }
+@@ -6600,6 +6921,7 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
+   id<MTLCommandBuffer> command_buffer =
+       (__bridge_transfer id<MTLCommandBuffer>)frame_command_buffer_;
+   frame_command_buffer_ = nullptr;
++  EncoderTimingNoteFrameCommandBuffer(nullptr);
+   ++frame_commit_count_;
+   draws_since_commit_ = 0;
+   // S7/S8: assign this commit its submission id; the completion handler
+@@ -6642,6 +6964,9 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
+   const std::pair<uint64_t, uint64_t> pass_timing_range =
+       PassTimingEnabled() ? PassTimingTakeCommitRange()
+                           : std::pair<uint64_t, uint64_t>{0, 0};
++  const std::pair<uint64_t, uint64_t> encoder_timing_range =
++      EncoderTimingEnabled() ? EncoderTimingTakeCommitRange()
++                             : std::pair<uint64_t, uint64_t>{0, 0};
+   [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+     if (GpuBusyTimingEnabled()) {
+       NoteGpuBusyInterval(cb.GPUStartTime, cb.GPUEndTime);
+@@ -6649,6 +6974,9 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
+     if (PassTimingEnabled()) {
+       PassTimingResolve(pass_timing_range);
+     }
++    if (EncoderTimingEnabled()) {
++      EncoderTimingResolve(encoder_timing_range);
++    }
+     if (cb.status == MTLCommandBufferStatusError) {
+       std::lock_guard<std::mutex> lock(fault_mutex_);
+       faulted_completions_.push_back(
+@@ -21944,6 +22272,9 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+       if (PassTimingEnabled()) {
+         REXLOG_INFO("{}", PassTimingReport(128, count));
+       }
++      if (EncoderTimingEnabled()) {
++        REXLOG_INFO("{}", EncoderTimingReport(128, count));
++      }
+       if (GpuBusyTimingEnabled()) {
+         double busy_ms = ConsumeGpuBusySeconds() * 1000.0;
+         REXLOG_INFO("MetalGpuBusy swap#{}: {:.2f} ms/frame busy, {:.1f}% of wall",
