@@ -13,6 +13,7 @@
   X(vkBindBufferMemory) X(vkBindImageMemory) X(vkCmdBeginRendering) X(vkCmdClearColorImage) X(vkCmdBlitImage) X(vkCmdBindDescriptorSets) \
   X(vkCmdBindIndexBuffer) X(vkCmdBindPipeline) X(vkCmdClearAttachments) X(vkCmdCopyBuffer) \
   X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) \
+  X(vkCmdFillBuffer) \
   X(vkCmdEndRendering) X(vkCmdPipelineBarrier) X(vkCmdPushConstants) X(vkCmdResetQueryPool) X(vkCmdResolveImage) \
   X(vkCmdSetBlendConstants) X(vkCmdSetCullMode) X(vkCmdSetDepthBias) X(vkCmdSetDepthBiasEnable) \
   X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetFrontFace) \

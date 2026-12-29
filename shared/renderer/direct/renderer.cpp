@@ -249,6 +249,9 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
     return;
   }
   ok_ = true;
+  markers_ = MakeBuffer(VkDeviceSize(kGpuMarkers) * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, false);
+  if (markers_.data) std::memset(markers_.data, 0xFF, size_t(kGpuMarkers) * 4);
+  marker_text_.assign(kGpuMarkers, {});
   VkPhysicalDeviceProperties properties;
   vkGetPhysicalDeviceProperties(device_.physical, &properties);
   limits_ = properties.limits;
@@ -569,6 +572,7 @@ void Renderer::WaitForGpu() {
 void Renderer::Submit() {
   if (!now_) return;
   EndPass();
+  GpuMarker("end of frame " + std::to_string(frame_));
   VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
   if (!page_copies_.empty()) {
     vkCmdPipelineBarrier(now_->uploads, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
@@ -795,11 +799,37 @@ Renderer::Target& Renderer::GetTarget(const TargetKey& key, uint32_t height) {
 // What follows is counted under this description, until the next one.
 // The description is also kept unconditionally in trace_ (one entry per pass, the index
 // NHL_DIRECT_SKIP_PASS names), which is what the device-lost report prints.
+// One number per pass in a ring the processor can read: the GPU writes it with a fill, so it is
+// there after the device is lost and says which part the GPU got to.
+void Renderer::GpuMarker(const std::string& text) {
+  if (!markers_.buffer || !now_) return;
+  const uint32_t seq = ++marker_seq_, slot = seq % kGpuMarkers;
+  marker_text_[slot] = text;
+  vkCmdFillBuffer(now_->commands, markers_.buffer, VkDeviceSize(slot) * 4, 4, seq);
+}
+
+std::vector<std::string> Renderer::GpuMarkers() const {
+  std::vector<std::string> out;
+  uint32_t latest = 0, written = 0;
+  if (markers_.data) {
+    const uint32_t* slots = reinterpret_cast<const uint32_t*>(markers_.data);
+    for (uint32_t i = 0; i < kGpuMarkers; ++i)
+      if (slots[i] != 0xFFFFFFFFu) ++written, latest = std::max(latest, slots[i]);
+  }
+  out.push_back("ring: " + std::to_string(written) + " of " + std::to_string(kGpuMarkers) + " slots written, latest " + std::to_string(latest));
+  for (int64_t seq = int64_t(latest) - 8; seq <= int64_t(latest); ++seq)
+    if (seq > 0) out.push_back("#" + std::to_string(seq) + " " + marker_text_[size_t(seq) % kGpuMarkers]);
+  return out;
+}
+
 void Renderer::Mark(const char* what, const TargetKey* key, uint32_t height) {
   if (trace_.size() >= kMarks) return;
   std::string text = what;
   if (key) text += " " + std::to_string(key->pitch) + "x" + std::to_string(height) + " samples " + std::to_string(key->samples) + " at " + std::to_string(key->base);
   trace_.push_back(text);
+  pass_draws_ = 0;
+  pass_pipeline_.clear();
+  GpuMarker(std::to_string(trace_.size() - 1) + " " + text);
   if (!settings.time_passes || now_->marks.size() >= kMarks) return;
   vkCmdWriteTimestamp(now_->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, now_->times, 2 + uint32_t(now_->marks.size()));
   now_->marks.push_back(std::move(text));
@@ -829,6 +859,11 @@ void Renderer::EndPass() {
   if (!in_pass_) return;
   vkCmdEndRendering(now_->commands);
   in_pass_ = false;
+  if (marker_seq_) {
+    std::string& text = marker_text_[marker_seq_ % kGpuMarkers];
+    text += " draws=" + std::to_string(pass_draws_);
+    if (!pass_pipeline_.empty()) text += " " + pass_pipeline_;
+  }
 }
 
 void Renderer::BeginPass(const TargetKey* color, const TargetKey* depth, uint32_t height) {
@@ -1710,6 +1745,13 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
                                          mask | uint32_t(pass_color_ != nullptr) << 5, samples, line};
   const VkPipeline pipeline = GetPipeline(pipe_key, vertex, pixel);
   if (!pipeline) return;
+  ++pass_draws_;
+  {
+    std::ostringstream pipe;
+    pipe << "last pipe " << pipe_key[0] << "." << pipe_key[1] << "." << pipe_key[2] << "." << pipe_key[3] << " vs " << std::hex << vertex_code->hash << " ps "
+         << (pixel_code ? pixel_code->hash : 0ull);
+    pass_pipeline_ = pipe.str();
+  }
   VkCommandBuffer commands = now_->commands;
   if (bound_.pipeline != pipeline) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_.pipeline = pipeline);
 

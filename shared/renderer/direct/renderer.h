@@ -104,6 +104,8 @@ class Renderer : public CommandReader::Sink {
   // The last draws issued and the pipelines made, for the device-lost report.
   const std::deque<std::string>& draw_trace() const { return draws_; }
   const std::deque<std::string>& pipeline_trace() const { return new_pipelines_; }
+  // What the GPU wrote into the marker ring, the last marker then those before it (device-lost report).
+  std::vector<std::string> GpuMarkers() const;
 
  private:
   static constexpr uint32_t kFrames = 3, kPageBits = 12, kPages = kMemorySize >> kPageBits, kTableSize = 16384;
@@ -319,6 +321,13 @@ class Renderer : public CommandReader::Sink {
   std::map<std::string, std::pair<double, uint32_t>> pass_seconds_;
   std::vector<std::string> trace_;  // Every pass of the frame, always kept (NHL_DIRECT_SKIP_PASS reads its index).
   bool skipping_ = false;
+  void GpuMarker(const std::string& text);
+  static constexpr uint32_t kGpuMarkers = 8192;
+  Memory markers_;                    // Host-visible ring: one number per pass, written by the GPU itself.
+  uint32_t marker_seq_ = 0;
+  uint32_t pass_draws_ = 0;
+  std::string pass_pipeline_;
+  std::vector<std::string> marker_text_;  // By slot, what the number written there means.
   std::deque<std::string> draws_;          // The last kDrawRecords draws of the frame in flight.
   std::deque<std::string> new_pipelines_;  // The pipelines made recently, with the pass that asked for them.
   void Mark(const char* what, const TargetKey* key, uint32_t height);
