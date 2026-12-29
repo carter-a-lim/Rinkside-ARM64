@@ -384,15 +384,17 @@ void DirectCommandProcessor::OnSwap() {
                               ? 0.0
                               : std::chrono::duration<double, std::milli>(now - last_swap_at_).count();
   last_swap_at_ = now;
+  std::string trace;
+  for (size_t i = 0; i < renderer_->pass_trace().size(); ++i) trace += (i ? " ; " : "") + std::to_string(i) + " " + renderer_->pass_trace()[i];
   recent_.push_back(fmt::format(
       "#{} {:.1f} ms: draws={} skipped={} passes={} copies={} subs={} gpu_ms={:.2f} wait_ms={:.2f} upload_kb={} textures={} indices={} "
-      "watch={} conflicts={} left_out={} read_backs={} pipelines={} pending={} malformed={}",
+      "watch={} conflicts={} left_out={} read_backs={} pipelines={} pending={} malformed={} passes=[{}]",
       swaps_, frame_ms, counts.draws - last_frame_.draws, counts.skipped - last_frame_.skipped, counts.passes - last_frame_.passes,
       counts.copies - last_frame_.copies, counts.submissions - last_frame_.submissions, (counts.gpu_seconds - last_frame_.gpu_seconds) * 1000,
       (counts.waited - last_frame_.waited) * 1000, (counts.upload_bytes - last_frame_.upload_bytes) / 1024,
       counts.texture_uploads - last_frame_.texture_uploads, counts.index_conversions - last_frame_.index_conversions,
       watch_->calls - last_swap_watch_, counts.page_conflicts - last_frame_.page_conflicts, counts.left_out, counts.read_backs, counts.pipelines,
-      renderer_->PendingPipelines(), reader_->malformed()));
+      renderer_->PendingPipelines(), reader_->malformed(), trace));
   last_frame_ = counts;
   last_swap_watch_ = watch_->calls;
   while (recent_.size() > kRecentFrames) recent_.pop_front();

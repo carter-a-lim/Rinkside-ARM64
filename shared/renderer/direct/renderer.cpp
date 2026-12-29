@@ -476,6 +476,8 @@ Renderer::Slice Renderer::Take(Ring& ring, VkDeviceSize size, VkDeviceSize align
 void Renderer::BeginFrame() {
   if (now_) return;
   now_ = &frames_[frame_ % kFrames];
+  trace_.clear();
+  skipping_ = false;
   if (now_->submitted) {
     const auto start = std::chrono::steady_clock::now();
     Check(WaitFence(now_->fence), "wait for frame");
@@ -790,13 +792,37 @@ Renderer::Target& Renderer::GetTarget(const TargetKey& key, uint32_t height) {
 }
 
 // What follows is counted under this description, until the next one.
+// The description is also kept unconditionally in trace_ (one entry per pass, the index
+// NHL_DIRECT_SKIP_PASS names), which is what the device-lost report prints.
 void Renderer::Mark(const char* what, const TargetKey* key, uint32_t height) {
-  if (!settings.time_passes || now_->marks.size() >= kMarks) return;
-  vkCmdWriteTimestamp(now_->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, now_->times, 2 + uint32_t(now_->marks.size()));
+  if (trace_.size() >= kMarks) return;
   std::string text = what;
   if (key) text += " " + std::to_string(key->pitch) + "x" + std::to_string(height) + " samples " + std::to_string(key->samples) + " at " + std::to_string(key->base);
+  trace_.push_back(text);
+  if (!settings.time_passes || now_->marks.size() >= kMarks) return;
+  vkCmdWriteTimestamp(now_->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, now_->times, 2 + uint32_t(now_->marks.size()));
   now_->marks.push_back(std::move(text));
 }
+
+namespace {
+// NHL_DIRECT_SKIP_PASS=<i,j,...>: leave out these passes of every frame (0-based, in trace order).
+// For bisecting which pass of a scene hangs the GPU.
+std::vector<uint32_t> SkipPasses() {
+  static const std::vector<uint32_t> skipped = [] {
+    std::vector<uint32_t> out;
+    if (const char* e = std::getenv("NHL_DIRECT_SKIP_PASS"))
+      for (const char* p = e; *p;) {
+        char* end = nullptr;
+        const unsigned long n = std::strtoul(p, &end, 10);
+        if (end > p) out.push_back(uint32_t(n));
+        p = end > p ? end : p + 1;
+        if (*p == ',') ++p;
+      }
+    return out;
+  }();
+  return skipped;
+}
+}  // namespace
 
 void Renderer::EndPass() {
   if (!in_pass_) return;
@@ -816,6 +842,8 @@ void Renderer::BeginPass(const TargetKey* color, const TargetKey* depth, uint32_
       height = std::max(pass_depth_ ? pass_depth_->image.height : 0, pass_color_ ? pass_color_->image.height : 0);
     }
     Mark(color ? "draw colour" : "draw depth", color ? color : depth, height);
+    skipping_ = false;
+    for (const uint32_t i : SkipPasses()) skipping_ |= trace_.empty() || i == trace_.size() - 1;
     VkRenderingAttachmentInfo attachments[2];
     Target* const pass[2] = {pass_color_, pass_depth_};
     for (int i = 0; i < 2; ++i) {
@@ -1015,6 +1043,9 @@ void Renderer::CopyOut(const CommandReader& state) {
   EndPass();
   Target& target = *targets_[key];
   Mark(depth ? "copy depth" : "copy colour", &key, height);
+  skipping_ = false;
+  for (const uint32_t i : SkipPasses()) skipping_ |= trace_.empty() || i == trace_.size() - 1;
+  if (skipping_) return;
 
   // The address of the right half of the screen lies inside the picture that starts with the left half.
   const uint32_t address = state.Register(reg::kCopyAddress) & kMemoryMask & ~0xFFFu;
@@ -1634,6 +1665,7 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   const Rect scissor = Scissor(state);
   if (scissor.left >= scissor.right || scissor.top >= scissor.bottom) return;
   BeginPass(mode == 4 ? &color : nullptr, &depth, uint32_t(std::min(scissor.bottom, 2048)));
+  if (skipping_) { ++counts_.skipped; return; }
 
   // Shaders.
   ConvertOptions pixel_options;

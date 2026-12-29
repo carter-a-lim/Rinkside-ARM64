@@ -99,6 +99,8 @@ class Renderer : public CommandReader::Sink {
   const Counts& counts() const { return counts_; }
   // GPU time of each kind of pass and copy, by description, and how many there were.
   const std::map<std::string, std::pair<double, uint32_t>>& pass_seconds() const { return pass_seconds_; }
+  // The passes of the frame being built, in order (the same text Mark() writes into the timestamp marks).
+  const std::vector<std::string>& pass_trace() const { return trace_; }
 
  private:
   static constexpr uint32_t kFrames = 3, kPageBits = 12, kPages = kMemorySize >> kPageBits, kTableSize = 16384;
@@ -309,6 +311,8 @@ class Renderer : public CommandReader::Sink {
   float timestamp_period_ = 1;
   static constexpr uint32_t kMarks = 510;
   std::map<std::string, std::pair<double, uint32_t>> pass_seconds_;
+  std::vector<std::string> trace_;  // Every pass of the frame, always kept (NHL_DIRECT_SKIP_PASS reads its index).
+  bool skipping_ = false;
   void Mark(const char* what, const TargetKey* key, uint32_t height);
 
   std::map<TargetKey, std::unique_ptr<Target>> targets_;
