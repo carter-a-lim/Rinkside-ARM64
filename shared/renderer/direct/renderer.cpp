@@ -854,13 +854,13 @@ void Renderer::Mark(const char* what, const TargetKey* key, uint32_t height) {
 }
 
 namespace {
-// NHL_DIRECT_SKIP_SHADER=<vertex hash>/<pixel hash>, in hex: leave out the draws whose two shaders are that pair.
+// Adreno X1-85 driver workaround: draws of the celebration shader pair vs 2dfe5a22d6a2f23b / ps c8089d7eb345894a time out the GPU (WER Application 1001 LiveKernelEvent 141) seconds after a goal, so they are skipped by default; NHL_DIRECT_SKIP_SHADER=0 turns the skip off and <vertex hash>/<pixel hash> in hex picks another pair.
 bool SkipShader(uint64_t vertex_hash, uint64_t pixel_hash) {
   static const std::pair<uint64_t, uint64_t> pair = [] {
-    std::pair<uint64_t, uint64_t> out{0, 0};
+    std::pair<uint64_t, uint64_t> out{0x2dfe5a22d6a2f23bull, 0xc8089d7eb345894aull};
     if (const char* e = std::getenv("NHL_DIRECT_SKIP_SHADER")) {
-      const char* slash = std::strchr(e, '/');
-      if (slash) out.first = std::strtoull(e, nullptr, 16), out.second = std::strtoull(slash + 1, nullptr, 16);
+      if (!*e || std::strcmp(e, "0") == 0) out = {0, 0};
+      else if (const char* slash = std::strchr(e, '/')) out.first = std::strtoull(e, nullptr, 16), out.second = std::strtoull(slash + 1, nullptr, 16);
     }
     return out;
   }();
@@ -1794,25 +1794,14 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   Shader* vertex = GetShader(*vertex_code, vertex_options);
   if (SkipShader(vertex_code->hash, pixel_code ? pixel_code->hash : 0)) {
     ++counts_.shader_skipped;
-    static bool dumped = false;
-    if (!dumped) {
-      dumped = true;
-      for (int stage = 0; stage < 2; ++stage) {
-        const Shader* shader = stage ? pixel : vertex;
-        const ShaderCode* code = stage ? pixel_code : vertex_code;
-        if (!shader || !code) continue;
-        const std::string name = std::string("skip_shader_") + (stage ? "ps" : "vs");
-        std::ofstream(name + ".glsl", std::ios::binary) << shader->converted.glsl;
-        std::ostringstream words;
-        words << std::hex << std::setfill('0');
-        for (uint32_t w : code->words) words << std::setw(8) << w << " ";
-        std::ofstream(name + ".words", std::ios::binary) << words.str();
-      }
+    static bool told = false;
+    if (!told) {
+      told = true;
+      std::ostringstream line;
+      line << "workaround: skipped draws of the Adreno X1-85 celebration shader vs " << std::hex << vertex_code->hash << " ps "
+           << (pixel_code ? pixel_code->hash : 0ull) << std::dec << " (GPU timeout, WER LiveKernelEvent 141); " << counts_.shader_skipped << " skipped";
+      Problem(line.str());
     }
-    std::ostringstream where;
-    where << "skip-shader draw: pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << (draw.indexed ? " indexed" : " array") << " count "
-          << draw.index_count << " bytes " << (draw.indexed ? draw.index_bytes : 0) << " first " << (int32_t(r[0x2102] << 8) >> 8);
-    Problem(where.str());
     // What the celebration pixel shader's samples resolve to: the table entry, its image and whether it is bound.
     if (std::getenv("NHL_DIRECT_SAMPLE_LOG") && pixel) {
       const uint64_t stamp = frame_ << 16 | (copy_generation_ & 0xFFFF);
