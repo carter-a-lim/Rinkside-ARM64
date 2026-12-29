@@ -420,6 +420,10 @@ void DirectCommandProcessor::OnSwap() {
       for (const auto& [text, count] : renderer_->problems()) REXLOG_WARN("[nhl-direct] problem: {} ({} times)", text, count);
       REXLOG_INFO("[nhl-direct] the last {} frames:", recent_.size());
       for (const std::string& line : recent_) REXLOG_INFO("[nhl-direct]   {}", line);
+      REXLOG_INFO("[nhl-direct] the last {} draws:", renderer_->draw_trace().size());
+      for (const std::string& line : renderer_->draw_trace()) REXLOG_INFO("[nhl-direct]   draw {}", line);
+      REXLOG_INFO("[nhl-direct] the last {} new pipelines:", renderer_->pipeline_trace().size());
+      for (const std::string& line : renderer_->pipeline_trace()) REXLOG_INFO("[nhl-direct]   {}", line);
     }
     if (g_from_settings) nhl::SaveDirectRendererFailed();
     RemoveStartingFile();

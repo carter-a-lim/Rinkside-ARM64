@@ -101,6 +101,9 @@ class Renderer : public CommandReader::Sink {
   const std::map<std::string, std::pair<double, uint32_t>>& pass_seconds() const { return pass_seconds_; }
   // The passes of the frame being built, in order (the same text Mark() writes into the timestamp marks).
   const std::vector<std::string>& pass_trace() const { return trace_; }
+  // The last draws issued and the pipelines made, for the device-lost report.
+  const std::deque<std::string>& draw_trace() const { return draws_; }
+  const std::deque<std::string>& pipeline_trace() const { return new_pipelines_; }
 
  private:
   static constexpr uint32_t kFrames = 3, kPageBits = 12, kPages = kMemorySize >> kPageBits, kTableSize = 16384;
@@ -309,10 +312,12 @@ class Renderer : public CommandReader::Sink {
   VkPipeline present_pipeline_ = VK_NULL_HANDLE;
   bool depth_blends_ = false;  // Whether the card can blend 32-bit float textures.
   float timestamp_period_ = 1;
-  static constexpr uint32_t kMarks = 510;
+  static constexpr uint32_t kMarks = 510, kDrawRecords = 8, kPipelineRecords = 8;
   std::map<std::string, std::pair<double, uint32_t>> pass_seconds_;
   std::vector<std::string> trace_;  // Every pass of the frame, always kept (NHL_DIRECT_SKIP_PASS reads its index).
   bool skipping_ = false;
+  std::deque<std::string> draws_;          // The last kDrawRecords draws of the frame in flight.
+  std::deque<std::string> new_pipelines_;  // The pipelines made recently, with the pass that asked for them.
   void Mark(const char* what, const TargetKey* key, uint32_t height);
 
   std::map<TargetKey, std::unique_ptr<Target>> targets_;

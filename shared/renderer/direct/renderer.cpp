@@ -1279,6 +1279,14 @@ VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* ver
   if (!entry) {
     entry = std::make_unique<Pipeline>();
     ++counts_.pipelines;
+    if (new_pipelines_.size() >= kPipelineRecords) new_pipelines_.pop_front();
+    {
+      std::ostringstream text;
+      text << "pipeline " << std::hex << std::setfill('0') << std::setw(8) << key[0] << " " << key[1] << " " << key[2] << " " << key[3] << " " << key[4] << " " << key[5]
+           << std::dec << std::setfill(' ') << " in pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " vs " << std::hex << vertex->id << " ps " << (pixel ? pixel->id : 0u)
+           << std::dec << " of " << counts_.pipelines;
+      new_pipelines_.push_back(text.str());
+    }
     ++pending_;
     {
       std::lock_guard lock(work_mutex_);
@@ -1682,8 +1690,9 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   Shader* vertex = GetShader(*vertex_code, vertex_options);
 
   const uint32_t color_control = r[0x2202], line = topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
-  const VkPipeline pipeline = GetPipeline({vertex->id, pixel ? pixel->id : 0, mask ? r[0x2201] & 0x1FFF1FFF : 0x00010001,
-                                           mask | uint32_t(pass_color_ != nullptr) << 5, samples, line}, vertex, pixel);
+  const std::array<uint32_t, 6> pipe_key{vertex->id, pixel ? pixel->id : 0, mask ? r[0x2201] & 0x1FFF1FFF : 0x00010001,
+                                         mask | uint32_t(pass_color_ != nullptr) << 5, samples, line};
+  const VkPipeline pipeline = GetPipeline(pipe_key, vertex, pixel);
   if (!pipeline) return;
   VkCommandBuffer commands = now_->commands;
   if (bound_.pipeline != pipeline) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_.pipeline = pipeline);
@@ -1839,6 +1848,16 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
     vkCmdDraw(commands, draw.index_count, 1, uint32_t(first_vertex), 0);
   }
   ++counts_.draws;
+  if (draws_.size() >= kDrawRecords) draws_.pop_front();
+  {
+    std::ostringstream text;
+    text << "#" << counts_.draws << " pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << " " << (draw.indexed ? "indexed" : "array")
+         << " count " << draw.index_count << " first " << first_vertex << " vs " << std::hex << vertex_code->hash << " ps " << (pixel_code ? pixel_code->hash : 0ull)
+         << " pipeline " << pipe_key[0] << "." << pipe_key[1] << "." << pipe_key[2] << "." << pipe_key[3] << " target " << std::dec << (pass_depth_ ? pass_depth_->key.pitch : 0) << "x"
+         << (pass_depth_ ? pass_depth_->image.height : 0) << " s" << (pass_depth_ ? pass_depth_->key.samples : 0) << " depth@" << (pass_depth_ ? pass_depth_->key.base : 0)
+         << " fetches " << vertex->converted.vertex_fetches.size() << " tex " << vertex->converted.textures.size() << "+" << (pixel ? pixel->converted.textures.size() : 0);
+    draws_.push_back(text.str());
+  }
 }
 
 bool Renderer::ReadPicture(std::vector<uint32_t>& rgba, uint32_t& width, uint32_t& height, uint32_t address) {
