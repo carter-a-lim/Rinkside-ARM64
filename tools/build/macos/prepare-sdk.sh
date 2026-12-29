@@ -15,6 +15,12 @@ if [[ $(git -C "$sdk" rev-parse HEAD) != "$revision" ]]; then
     exit 1
 fi
 git -C "$sdk" submodule update --init --recursive --depth 1 --jobs 6
+# Recognise a checkout prepared from this exact patch set without re-checking
+# each patch: a later patch may edit lines an earlier one added.
+stamp=$(cat "$PWD"/tools/sdk/*.patch "$PWD/tools/build/macos/prepare-sdk.sh" | git hash-object --stdin)
+if [[ -f "$sdk/.rexglue-patches" && "$(cat "$sdk/.rexglue-patches")" == "$stamp" ]]; then
+    exit 0
+fi
 # These incremental patches extend functions added by the base Metal patch.
 # Include only installed overlays when checking an older SDK checkout.
 check_metal_stack() {
@@ -38,3 +44,4 @@ for patch in rexglue-metal rexglue-readonly-overlays rexglue-metal-netplay rexgl
         git -C "$sdk" apply --reverse --check "$file"
     fi
 done
+echo "$stamp" > "$sdk/.rexglue-patches"
