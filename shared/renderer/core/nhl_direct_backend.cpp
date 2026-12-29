@@ -462,6 +462,7 @@ void DirectCommandProcessor::Report() {
   idle_ = present_wait_ = 0;
   last_frames_ = frame_log_.frames();
   last_calls_ = watch_->calls;
+  for (const std::string& line : renderer_->TakePipelineLog()) REXLOG_INFO("[nhl-direct] {}", line);
   for (const auto& [text, count] : renderer_->problems()) {
     uint32_t& before = reported_[text];
     if (!before) REXLOG_WARN("[nhl-direct] {} ({} times)", text, count);

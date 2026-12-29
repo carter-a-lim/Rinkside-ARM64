@@ -106,6 +106,8 @@ class Renderer : public CommandReader::Sink {
   const std::deque<std::string>& pipeline_trace() const { return new_pipelines_; }
   // What the GPU wrote into the marker ring, the last marker then those before it (device-lost report).
   std::vector<std::string> GpuMarkers() const;
+  // With NHL_DIRECT_PIPELINE_LOG: the pipelines each frame drew with, one line per frame.
+  std::deque<std::string> TakePipelineLog();
 
  private:
   static constexpr uint32_t kFrames = 3, kPageBits = 12, kPages = kMemorySize >> kPageBits, kTableSize = 16384;
@@ -322,6 +324,9 @@ class Renderer : public CommandReader::Sink {
   std::vector<std::string> trace_;  // Every pass of the frame, always kept (NHL_DIRECT_SKIP_PASS reads its index).
   bool skipping_ = false;
   void GpuMarker(const std::string& text);
+  bool pipeline_log_on_ = false;
+  std::vector<std::array<uint32_t, 6>> frame_pipes_;
+  std::deque<std::string> pipeline_log_;
   static constexpr uint32_t kGpuMarkers = 8192;
   Memory markers_;                    // Host-visible ring: one number per pass, written by the GPU itself.
   uint32_t marker_seq_ = 0;

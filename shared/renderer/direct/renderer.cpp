@@ -243,6 +243,7 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
     : device_(device), compiler_(std::move(compiler)), host_(std::move(host)), page_version_(kPages, 1), page_stale_(kPages, 1), page_heat_(kPages, 0), page_round_(kPages, 0),
       page_frame_(kPages, ~0ull), page_staging_(kPages) {
   if (const char* e = std::getenv("NHL_DIRECT_RANGE_CHECK")) range_check_ = *e && *e != '0';
+  if (const char* e = std::getenv("NHL_DIRECT_PIPELINE_LOG")) pipeline_log_on_ = *e && *e != '0';
   limits_ = {};
   if (!LoadVulkanFunctions(device_.functions, device_.instance, device_.device)) {
     Problem("Vulkan 1.3 functions missing");
@@ -573,6 +574,16 @@ void Renderer::Submit() {
   if (!now_) return;
   EndPass();
   GpuMarker("end of frame " + std::to_string(frame_));
+  if (pipeline_log_on_ && !frame_pipes_.empty()) {
+    std::sort(frame_pipes_.begin(), frame_pipes_.end());
+    frame_pipes_.erase(std::unique(frame_pipes_.begin(), frame_pipes_.end()), frame_pipes_.end());
+    std::ostringstream line;
+    line << "frame " << frame_ << " pipes=" << frame_pipes_.size();
+    for (const std::array<uint32_t, 6>& key : frame_pipes_) line << " " << key[0] << "." << key[1] << "." << key[2] << "." << key[3];
+    pipeline_log_.push_back(line.str());
+    while (pipeline_log_.size() > 1024) pipeline_log_.pop_front();
+    frame_pipes_.clear();
+  }
   VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
   if (!page_copies_.empty()) {
     vkCmdPipelineBarrier(now_->uploads, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
@@ -806,6 +817,12 @@ void Renderer::GpuMarker(const std::string& text) {
   const uint32_t seq = ++marker_seq_, slot = seq % kGpuMarkers;
   marker_text_[slot] = text;
   vkCmdFillBuffer(now_->commands, markers_.buffer, VkDeviceSize(slot) * 4, 4, seq);
+}
+
+std::deque<std::string> Renderer::TakePipelineLog() {
+  std::deque<std::string> out;
+  out.swap(pipeline_log_);
+  return out;
 }
 
 std::vector<std::string> Renderer::GpuMarkers() const {
@@ -1745,6 +1762,7 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
                                          mask | uint32_t(pass_color_ != nullptr) << 5, samples, line};
   const VkPipeline pipeline = GetPipeline(pipe_key, vertex, pixel);
   if (!pipeline) return;
+  if (pipeline_log_on_) frame_pipes_.push_back(pipe_key);
   ++pass_draws_;
   {
     std::ostringstream pipe;
