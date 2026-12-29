@@ -286,6 +286,7 @@ class Renderer : public CommandReader::Sink {
   RendererHost host_;
   bool ok_ = false;
   bool range_check_ = false;  // Check every guest range a draw or copy names (NHL_DIRECT_RANGE_CHECK=1 turns it on).
+  bool diag_ = false;  // Record the last draws and each pass's last pipeline for the lost-device report (NHL_DIRECT_DIAG=1).
   VkPhysicalDeviceMemoryProperties memory_types_;
   VkPhysicalDeviceLimits limits_;
   std::map<std::string, uint32_t> problems_;

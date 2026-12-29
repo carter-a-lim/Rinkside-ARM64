@@ -244,6 +244,7 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
     : device_(device), compiler_(std::move(compiler)), host_(std::move(host)), page_version_(kPages, 1), page_stale_(kPages, 1), page_heat_(kPages, 0), page_round_(kPages, 0),
       page_frame_(kPages, ~0ull), page_staging_(kPages) {
   if (const char* e = std::getenv("NHL_DIRECT_RANGE_CHECK")) range_check_ = *e && *e != '0';
+  if (const char* e = std::getenv("NHL_DIRECT_DIAG")) diag_ = *e && *e != '0';
   if (const char* e = std::getenv("NHL_DIRECT_PIPELINE_LOG")) pipeline_log_on_ = *e && *e != '0';
   limits_ = {};
   if (!LoadVulkanFunctions(device_.functions, device_.instance, device_.device)) {
@@ -1835,7 +1836,7 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   if (!pipeline) return;
   if (pipeline_log_on_) frame_pipes_.push_back(pipe_key);
   ++pass_draws_;
-  {
+  if (diag_) {
     std::ostringstream pipe;
     pipe << "last pipe " << pipe_key[0] << "." << pipe_key[1] << "." << pipe_key[2] << "." << pipe_key[3] << " vs " << std::hex << vertex_code->hash << " ps "
          << (pixel_code ? pixel_code->hash : 0ull);
@@ -2042,8 +2043,8 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
       }
   }
   ++counts_.draws;
-  if (draws_.size() >= kDrawRecords) draws_.pop_front();
-  {
+  if (diag_) {
+    if (draws_.size() >= kDrawRecords) draws_.pop_front();
     std::ostringstream text;
     text << "#" << counts_.draws << " pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << " " << (draw.indexed ? "indexed" : "array")
          << " count " << draw.index_count << " first " << first_vertex << " vs " << std::hex << vertex_code->hash << " ps " << (pixel_code ? pixel_code->hash : 0ull)
