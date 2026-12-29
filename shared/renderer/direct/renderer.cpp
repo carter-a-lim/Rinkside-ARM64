@@ -1813,6 +1813,29 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
     where << "skip-shader draw: pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << (draw.indexed ? " indexed" : " array") << " count "
           << draw.index_count << " bytes " << (draw.indexed ? draw.index_bytes : 0) << " first " << (int32_t(r[0x2102] << 8) >> 8);
     Problem(where.str());
+    // What the celebration pixel shader's samples resolve to: the table entry, its image and whether it is bound.
+    if (std::getenv("NHL_DIRECT_SAMPLE_LOG") && pixel) {
+      const uint64_t stamp = frame_ << 16 | (copy_generation_ & 0xFFFF);
+      for (const TextureUse& use : pixel->converted.textures) {
+        const uint32_t* fetch_constant = r + reg::kFetchConstants + use.slot * 6;
+        uint32_t fetch[6];
+        std::memcpy(fetch, fetch_constant, sizeof(fetch));
+        TextureDescription description;
+        const bool decoded = description.Decode(fetch);
+        Binding& binding = GetBinding(fetch_constant, use);
+        if (binding.checked != stamp) Refresh(binding);
+        const uint32_t index = binding.parameters.signs_index_bias >> 8 & 0x3FFF;
+        const uint32_t table = use.kind == TextureKind::k3D ? 64u : use.kind == TextureKind::kCube ? 1024u : kTableSize;
+        std::ostringstream sample;
+        sample << "celebration sample: slot " << use.slot << " info.w " << std::hex << fetch[4] << std::dec << " index " << index << " of " << table << " bound "
+               << (binding.view != VK_NULL_HANDLE && binding.bound != 0 ? "yes" : "NO") << " image " << binding.bound;
+        if (decoded)
+          sample << " " << description.width << "x" << description.height << "x" << description.depth << " format " << int(description.format) << " levels "
+                 << description.first_level << "-" << description.last_level << " layers " << description.layers << " at " << description.base_address;
+        sample << " kind " << int(use.kind);
+        Problem(sample.str());
+      }
+    }
     return;
   }
 
