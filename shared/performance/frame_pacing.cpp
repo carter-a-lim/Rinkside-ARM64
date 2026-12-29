@@ -212,12 +212,22 @@ bool InGameplay() { return g_guest_interval.load(std::memory_order_relaxed) == 1
 
 }  // namespace nhl::frame_pacing
 
+// NHL_PRESENT_INTERVAL_PIN=1: keep the interval the renderer was configured with for every swap,
+// so the game's 1 -> 2 switch at a goal celebration never reaches the flip (device-lost bisect).
+bool PinPresentInterval() {
+  static const bool on = [] {
+    const char* e = std::getenv("NHL_PRESENT_INTERVAL_PIN");
+    return e && *e == '1';
+  }();
+  return on;
+}
+
 // Swap queue (r3 = swap descriptor; interval in bits 8-11).
 REX_HOOK_RAW(sub_827F0D88) {
   const uint32_t asked = (ctx.r3.u32 & kIntervalMask) >> kIntervalShift;
   if (g_guest_interval.exchange(asked, std::memory_order_relaxed) != asked)
     REXLOG_INFO("[frame-pacing] game present interval {}", asked);
-  const bool capped_menu = g_uncapped_menus_capped && asked > 1;
+  const bool capped_menu = g_uncapped_menus_capped && asked > 1 && !PinPresentInterval();
   if (g_interval >= 0) {
     const uint32_t interval = capped_menu ? kUncappedMenuInterval : uint32_t(g_interval);
     const uint32_t desc = ctx.r3.u32;
