@@ -249,14 +249,14 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
     return;
   }
   ok_ = true;
-  markers_ = MakeBuffer(VkDeviceSize(kGpuMarkers) * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, false);
-  if (markers_.data) std::memset(markers_.data, 0xFF, size_t(kGpuMarkers) * 4);
-  marker_text_.assign(kGpuMarkers, {});
   VkPhysicalDeviceProperties properties;
   vkGetPhysicalDeviceProperties(device_.physical, &properties);
   limits_ = properties.limits;
   timestamp_period_ = properties.limits.timestampPeriod;
   vkGetPhysicalDeviceMemoryProperties(device_.physical, &memory_types_);
+  markers_ = MakeBuffer(VkDeviceSize(kGpuMarkers) * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, false);
+  if (markers_.data) std::memset(markers_.data, 0xFF, size_t(kGpuMarkers) * 4);
+  marker_text_.assign(kGpuMarkers, {});
   VkFormatProperties depth_format;
   vkGetPhysicalDeviceFormatProperties(device_.physical, VK_FORMAT_R32_SFLOAT, &depth_format);
   depth_blends_ = depth_format.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
