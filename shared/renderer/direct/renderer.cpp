@@ -853,6 +853,19 @@ void Renderer::Mark(const char* what, const TargetKey* key, uint32_t height) {
 }
 
 namespace {
+// NHL_DIRECT_SKIP_SHADER=<vertex hash>/<pixel hash>, in hex: leave out the draws whose two shaders are that pair.
+bool SkipShader(uint64_t vertex_hash, uint64_t pixel_hash) {
+  static const std::pair<uint64_t, uint64_t> pair = [] {
+    std::pair<uint64_t, uint64_t> out{0, 0};
+    if (const char* e = std::getenv("NHL_DIRECT_SKIP_SHADER")) {
+      const char* slash = std::strchr(e, '/');
+      if (slash) out.first = std::strtoull(e, nullptr, 16), out.second = std::strtoull(slash + 1, nullptr, 16);
+    }
+    return out;
+  }();
+  return pair.first && pair.second && vertex_hash == pair.first && pixel_hash == pair.second;
+}
+
 // NHL_DIRECT_SKIP_PASS=<i,j,...>: leave out these passes of every frame (0-based, in trace order).
 // For bisecting which pass of a scene hangs the GPU.
 std::vector<uint32_t> SkipPasses() {
@@ -1762,6 +1775,14 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   ConvertOptions vertex_options;
   if (pixel) vertex_options.extra_outputs = pixel->converted.inputs;
   Shader* vertex = GetShader(*vertex_code, vertex_options);
+  if (SkipShader(vertex_code->hash, pixel_code ? pixel_code->hash : 0)) {
+    ++counts_.shader_skipped;
+    std::ostringstream where;
+    where << "skip-shader draw: pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << (draw.indexed ? " indexed" : " array") << " count "
+          << draw.index_count << " bytes " << (draw.indexed ? draw.index_bytes : 0) << " first " << (int32_t(r[0x2102] << 8) >> 8);
+    Problem(where.str());
+    return;
+  }
 
   const uint32_t color_control = r[0x2202], line = topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
   const std::array<uint32_t, 6> pipe_key{vertex->id, pixel ? pixel->id : 0, mask ? r[0x2201] & 0x1FFF1FFF : 0x00010001,

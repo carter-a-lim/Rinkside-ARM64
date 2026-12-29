@@ -452,12 +452,12 @@ void DirectCommandProcessor::Report() {
   const double n = double(std::max<uint64_t>(frame_log_.frames() - last_frames_, 1));
   REXLOG_INFO(
       "[nhl-direct] per frame: draws={:.0f} skipped={:.0f} passes={:.1f} copies={:.1f} submissions={:.2f} gpu_ms={:.3f} gpu_wait_ms={:.3f} idle_ms={:.3f} present_wait_ms={:.3f} "
-      "upload_kb={:.0f} textures={:.2f} indices={:.2f} watch_calls={:.1f} page_conflicts={:.2f}; in all: left_out={} read_backs={} pipelines={} pending={} malformed={}",
+      "upload_kb={:.0f} textures={:.2f} indices={:.2f} watch_calls={:.1f} page_conflicts={:.2f}; in all: left_out={} read_backs={} pipelines={} pending={} malformed={} shader_skipped={}",
       double(c.draws - last_.draws) / n, double(c.skipped - last_.skipped) / n, double(c.passes - last_.passes) / n, double(c.copies - last_.copies) / n,
       double(c.submissions - last_.submissions) / n, (c.gpu_seconds - last_.gpu_seconds) * 1000 / n, (c.waited - last_.waited) * 1000 / n, idle_ * 1000 / n, present_wait_ * 1000 / n,
       double(c.upload_bytes - last_.upload_bytes) / 1024 / n, double(c.texture_uploads - last_.texture_uploads) / n,
       double(c.index_conversions - last_.index_conversions) / n, double(watch_->calls - last_calls_) / n, double(c.page_conflicts - last_.page_conflicts) / n,
-      c.left_out, c.read_backs, c.pipelines, renderer_->PendingPipelines(), reader_->malformed());
+      c.left_out, c.read_backs, c.pipelines, renderer_->PendingPipelines(), reader_->malformed(), c.shader_skipped);
   last_ = c;
   idle_ = present_wait_ = 0;
   last_frames_ = frame_log_.frames();

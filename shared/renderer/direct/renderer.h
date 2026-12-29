@@ -60,6 +60,7 @@ class Renderer : public CommandReader::Sink {
  public:
   RendererSettings settings;
   struct Counts {
+    uint64_t shader_skipped = 0;  // Draws left out by NHL_DIRECT_SKIP_SHADER.
     double waited = 0;  // Seconds spent waiting for the GPU.
     double gpu_seconds = 0;  // From the start to the end of each submission, a few frames late.
     uint64_t draws = 0, skipped = 0, left_out = 0, page_conflicts = 0, read_backs = 0, submissions = 0, passes = 0, copies = 0, pipelines = 0, texture_uploads = 0, upload_bytes = 0,
