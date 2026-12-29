@@ -6,6 +6,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -13,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <fmt/format.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/xmemory.h>
@@ -165,32 +167,8 @@ void Failed(const char* why) {
   RemoveStartingFile();
 }
 
-// The Adreno driver loses the device after some minutes of play (the GPU stops answering, then
-// vkQueueSubmit fails). Aborting left the player with a crash report and a stack; a loss is not a
-// crash: one line in the log, the next launch uses the standard renderer, and the game closes
-// cleanly so the player only has to start it again.
-[[noreturn]] void DeviceLost() {
-  static std::atomic<bool> told{false};
-  if (!told.exchange(true)) {
-    REXLOG_ERROR("[nhl-direct] graphics device lost, the standard renderer is used from the next launch");
-    if (g_from_settings) nhl::SaveDirectRendererFailed();
-    RemoveStartingFile();
-#ifdef _WIN32
-    if (!std::getenv("NHL_CRASH_NO_DIALOG"))
-      MessageBoxW(nullptr,
-                  g_from_settings
-                      ? L"The new graphics engine stopped working on this PC (the graphics device was lost).\n\n"
-                        L"Start the game again: it will use the standard engine."
-                      : L"The graphics device was lost in the new graphics engine.\n\nStart the game again.",
-                  L"RinkSide", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
-#endif
-    rex::ShutdownLogging();
-#ifdef _WIN32
-    ::TerminateProcess(::GetCurrentProcess(), 0u);
-#endif
-  }
-  std::abort();
-}
+// Frames kept for the device-lost report.
+constexpr size_t kRecentFrames = 24;
 
 class DirectCommandProcessor final : public rex::graphics::CommandProcessor, public nhl::direct::CommandReader::Host {
  public:
@@ -236,6 +214,7 @@ class DirectCommandProcessor final : public rex::graphics::CommandProcessor, pub
   }
   void OnSwap();
   void Report();
+  [[noreturn]] void DeviceLost();
   bool CpuReads(uint32_t address, uint32_t size);
 
   // From the command reader.
@@ -264,6 +243,10 @@ class DirectCommandProcessor final : public rex::graphics::CommandProcessor, pub
   double idle_ = 0, present_wait_ = 0;  // Seconds without commands from the game, and for the window to show a frame.
   uint64_t last_frames_ = 0, last_calls_ = 0, drawn_ = 0;
   std::map<std::string, uint32_t> reported_;
+  std::deque<std::string> recent_;          // The last frames, for the device-lost report.
+  nhl::direct::Renderer::Counts last_frame_{};
+  uint64_t last_swap_watch_ = 0;
+  std::chrono::steady_clock::time_point last_swap_at_{};
 };
 
 bool DirectCommandProcessor::Start() {
@@ -288,7 +271,7 @@ bool DirectCommandProcessor::Start() {
   device.queue_family = device_->queue_family_graphics_compute();
   // On the SDK's submission thread, which keeps the order: the window's thread holds the queue while Windows shows a frame.
   device.submit = [this](const VkSubmitInfo& info, VkFence fence) {
-    device_->EnqueueSubmission([device = device_, fence, commands = std::vector(info.pCommandBuffers, info.pCommandBuffers + info.commandBufferCount)] {
+    device_->EnqueueSubmission([this, device = device_, fence, commands = std::vector(info.pCommandBuffers, info.pCommandBuffers + info.commandBufferCount)] {
       VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       submit.commandBufferCount = uint32_t(commands.size());
       submit.pCommandBuffers = commands.data();
@@ -396,7 +379,63 @@ void DirectCommandProcessor::OnSwap() {
   const uint64_t drawn = counts.draws + counts.skipped + counts.copies;
   const uint32_t draws = uint32_t(drawn - drawn_);
   drawn_ = drawn;
+  // The last frames, kept for the device-lost report.
+  const double frame_ms = last_swap_at_ == std::chrono::steady_clock::time_point{}
+                              ? 0.0
+                              : std::chrono::duration<double, std::milli>(now - last_swap_at_).count();
+  last_swap_at_ = now;
+  recent_.push_back(fmt::format(
+      "#{} {:.1f} ms: draws={} skipped={} passes={} copies={} subs={} gpu_ms={:.2f} wait_ms={:.2f} upload_kb={} textures={} indices={} "
+      "watch={} conflicts={} left_out={} read_backs={} pipelines={} pending={} malformed={}",
+      swaps_, frame_ms, counts.draws - last_frame_.draws, counts.skipped - last_frame_.skipped, counts.passes - last_frame_.passes,
+      counts.copies - last_frame_.copies, counts.submissions - last_frame_.submissions, (counts.gpu_seconds - last_frame_.gpu_seconds) * 1000,
+      (counts.waited - last_frame_.waited) * 1000, (counts.upload_bytes - last_frame_.upload_bytes) / 1024,
+      counts.texture_uploads - last_frame_.texture_uploads, counts.index_conversions - last_frame_.index_conversions,
+      watch_->calls - last_swap_watch_, counts.page_conflicts - last_frame_.page_conflicts, counts.left_out, counts.read_backs, counts.pipelines,
+      renderer_->PendingPipelines(), reader_->malformed()));
+  last_frame_ = counts;
+  last_swap_watch_ = watch_->calls;
+  while (recent_.size() > kRecentFrames) recent_.pop_front();
   if (frame_log_.Add(now, draws)) Report();
+}
+
+// The Adreno driver loses the device after some minutes of play (the GPU stops answering, then
+// vkQueueSubmit fails). Aborting left the player with a crash report and a stack; a loss is not a
+// crash: the last frames and passes go in the log, the next launch uses the standard renderer, and
+// the game closes cleanly so the player only has to start it again.
+[[noreturn]] void DirectCommandProcessor::DeviceLost() {
+  static std::atomic<bool> told{false};
+  if (!told.exchange(true)) {
+    REXLOG_ERROR("[nhl-direct] graphics device lost, the standard renderer is used from the next launch");
+    if (renderer_) {
+      const nhl::direct::Renderer::Counts& c = renderer_->counts();
+      REXLOG_INFO("[nhl-direct] in all: draws={} skipped={} passes={} copies={} submissions={} gpu_s={:.1f} waited_s={:.1f} uploads_kb={} textures={} "
+                  "indices={} watch_calls={} conflicts={} left_out={} read_backs={} pipelines={} frames={}",
+                  c.draws, c.skipped, c.passes, c.copies, c.submissions, c.gpu_seconds, c.waited, c.upload_bytes / 1024, c.texture_uploads,
+                  c.index_conversions, watch_ ? watch_->calls : 0, c.page_conflicts, c.left_out, c.read_backs, c.pipelines, swaps_);
+      for (const auto& [name, s] : renderer_->pass_seconds())
+        REXLOG_INFO("[nhl-direct] pass {}: {:.1f} ms in {} passes", name, s.first * 1000, s.second);
+      for (const auto& [text, count] : renderer_->problems()) REXLOG_WARN("[nhl-direct] problem: {} ({} times)", text, count);
+      REXLOG_INFO("[nhl-direct] the last {} frames:", recent_.size());
+      for (const std::string& line : recent_) REXLOG_INFO("[nhl-direct]   {}", line);
+    }
+    if (g_from_settings) nhl::SaveDirectRendererFailed();
+    RemoveStartingFile();
+#ifdef _WIN32
+    if (!std::getenv("NHL_CRASH_NO_DIALOG"))
+      MessageBoxW(nullptr,
+                  g_from_settings
+                      ? L"The new graphics engine stopped working on this PC (the graphics device was lost).\n\n"
+                        L"Start the game again: it will use the standard engine."
+                      : L"The graphics device was lost in the new graphics engine.\n\nStart the game again.",
+                  L"RinkSide", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+#endif
+    rex::ShutdownLogging();
+#ifdef _WIN32
+    ::TerminateProcess(::GetCurrentProcess(), 0u);
+#endif
+  }
+  std::abort();
 }
 
 // Once a second, next to the frame rate.
