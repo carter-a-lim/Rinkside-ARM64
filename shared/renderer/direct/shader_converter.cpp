@@ -10,6 +10,9 @@
 namespace nhl::direct {
 namespace {
 
+// Names of the constant-index sample helpers per texture kind (2D, 3D, cube).
+constexpr const char* kSampleHelpers[3] = {"T2", "T3", "TC"};
+
 uint32_t Bits(uint32_t value, uint32_t first, uint32_t count) { return (value >> first) & ((1u << count) - 1); }
 int32_t SignedBits(uint32_t value, uint32_t first, uint32_t count) {
   return int32_t(value << (32 - first - count)) >> (32 - count);
@@ -678,7 +681,7 @@ class Converter {
       const std::string offset = Format("vec2(%.8f, %.8f)", x + nudge, y + nudge);
       at = unnormalized ? "(" + plane + " + " + offset + ") * " + inverse : plane + " + " + offset + " * " + inverse;
       if (kind == TextureKind::k3D) {
-        const std::string depth = Format("float(textureSize(t%zu, 0).z)", slot);
+        const std::string depth = Format("float(%sZ(floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu).z)", kSampleHelpers[int(kind)], slot);
         at = "vec3(" + at + ", (" + coordinate(2) + (unnormalized ? "" : " * " + depth) + Format(" + %.8f) / ", z + nudge) + depth + ")";
       }
     }
@@ -687,7 +690,7 @@ class Converter {
     if (opcode == 17) {
       if (vertex_) return Fail("computed level of detail in a vertex shader");
       // The sampler's bias is in the answer, and would be added again when the shader samples with it.
-      Line(Format("f = vec4(textureQueryLod(t%zu, ", slot) + at + Format(").y - Bias(p.texture_info[%zu]));", slot));
+      Line(Format("f = vec4(%sQ(floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu, ", kSampleHelpers[int(kind)], slot) + at + Format(").y - Bias(p.texture_info[%zu]));", slot));
       StoreFetch(w);
       return;
     }
@@ -695,11 +698,11 @@ class Converter {
     const std::string level = Format("%.4f", bias) + (from_register ? " + lod" : "");
     if (Bits(w[2], 0, 1)) {
       const char* size = kind == TextureKind::k2D ? ".xy" : "";
-      sample = Format("textureGrad(t%zu, ", slot) + at + ", gx" + size + " * exp2(" + level + "), gy" + size + " * exp2(" + level + "))";
+      sample = Format("%sG(floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu, ", kSampleHelpers[int(kind)], slot) + at + ", gx" + size + " * exp2(" + level + "), gy" + size + " * exp2(" + level + "))";
     } else if (computed) {
-      sample = Format("texture(t%zu, ", slot) + at + (bias != 0 || from_register ? ", " + level : "") + ")";
+      sample = Format("%s(floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu, ", kSampleHelpers[int(kind)], slot) + at + (bias != 0 || from_register ? ", " + level : "") + ")";
     } else {
-      sample = Format("textureLod(t%zu, ", slot) + at + ", " + level + ")";
+      sample = Format("%sL(floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu, ", kSampleHelpers[int(kind)], slot) + at + ", " + level + ")";
     }
     Line("f = Texel(" + sample + Format(", p.texture_info[%zu]);", slot));
     StoreFetch(w);
@@ -840,8 +843,29 @@ class Converter {
     static constexpr const char* kSampler[] = {"sampler2D", "sampler3D", "samplerCube"};
     for (int i = 0; i < 3; ++i)
       if (kinds[i]) g += Format("layout(set = 1, binding = %d) uniform %s textures%d[];\n", i, kSampler[i], i);
-    for (size_t i = 0; i < out_.textures.size(); ++i)
-      g += Format("#define t%zu textures%d[floatBitsToUint(p.texture_info[%zu].w) >> 8 & 0x3FFFu]\n", i, int(out_.textures[i].kind), i);
+    // A sample through a table entry is a switch over constant indices: a sampler indexed by a value computed
+    // from the parameters hangs the Adreno driver on some shaders (ARMN-313).
+    static constexpr uint32_t kCases[3] = {256, 64, 256};
+        for (int k = 0; k < 3; ++k) {
+      if (!kinds[k]) continue;
+      const std::string co = k ? "vec3" : "vec2", sz = k == 1 ? "ivec3" : "ivec2", nm = kSampleHelpers[k];
+      const uint32_t last = kCases[k] - 1;
+      g += Format("vec4 %s(uint i, %s a) {\n  i = min(i, %uu);\n  switch (i) {\n", nm.c_str(), co.c_str(), last);
+      for (uint32_t c = 0; c <= last; ++c) g += Format("    case %uu: return texture(textures%d[%u], a);\n", c, k, c);
+      g += "    default: break;\n  }\n  return vec4(0.0);\n}\n";
+      g += Format("vec4 %sL(uint i, %s a, float l) {\n  i = min(i, %uu);\n  switch (i) {\n", nm.c_str(), co.c_str(), last);
+      for (uint32_t c = 0; c <= last; ++c) g += Format("    case %uu: return textureLod(textures%d[%u], a, l);\n", c, k, c);
+      g += "    default: break;\n  }\n  return vec4(0.0);\n}\n";
+      g += Format("vec4 %sG(uint i, %s a, %s dx, %s dy) {\n  i = min(i, %uu);\n  switch (i) {\n", nm.c_str(), co.c_str(), co.c_str(), co.c_str(), last);
+      for (uint32_t c = 0; c <= last; ++c) g += Format("    case %uu: return textureGrad(textures%d[%u], a, dx, dy);\n", c, k, c);
+      g += "    default: break;\n  }\n  return vec4(0.0);\n}\n";
+      g += Format("vec2 %sQ(uint i, %s a) {\n  i = min(i, %uu);\n  switch (i) {\n", nm.c_str(), co.c_str(), last);
+      for (uint32_t c = 0; c <= last; ++c) g += Format("    case %uu: return textureQueryLod(textures%d[%u], a);\n", c, k, c);
+      g += "    default: break;\n  }\n  return vec2(0.0);\n}\n";
+      g += Format("%s %sZ(uint i) {\n  i = min(i, %uu);\n  switch (i) {\n", sz.c_str(), nm.c_str(), last);
+      for (uint32_t c = 0; c <= last; ++c) g += Format("    case %uu: return textureSize(textures%d[%u], 0);\n", c, k, c);
+      g += Format("    default: break;\n  }\n  return %s(0);\n}\n", sz.c_str());
+    }
     std::string names;  // Everything that can end up in a result.
     auto global = [&](const std::string& name, const char* value) {
       g += "vec4 " + name + value + ";\n";
