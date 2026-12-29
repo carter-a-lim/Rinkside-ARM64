@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 
 #include "vulkan_functions.h"
 
@@ -1777,6 +1778,21 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   Shader* vertex = GetShader(*vertex_code, vertex_options);
   if (SkipShader(vertex_code->hash, pixel_code ? pixel_code->hash : 0)) {
     ++counts_.shader_skipped;
+    static bool dumped = false;
+    if (!dumped) {
+      dumped = true;
+      for (int stage = 0; stage < 2; ++stage) {
+        const Shader* shader = stage ? pixel : vertex;
+        const ShaderCode* code = stage ? pixel_code : vertex_code;
+        if (!shader || !code) continue;
+        const std::string name = std::string("skip_shader_") + (stage ? "ps" : "vs");
+        std::ofstream(name + ".glsl", std::ios::binary) << shader->converted.glsl;
+        std::ostringstream words;
+        words << std::hex << std::setfill('0');
+        for (uint32_t w : code->words) words << std::setw(8) << w << " ";
+        std::ofstream(name + ".words", std::ios::binary) << words.str();
+      }
+    }
     std::ostringstream where;
     where << "skip-shader draw: pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " prim " << draw.primitive << (draw.indexed ? " indexed" : " array") << " count "
           << draw.index_count << " bytes " << (draw.indexed ? draw.index_bytes : 0) << " first " << (int32_t(r[0x2102] << 8) >> 8);
