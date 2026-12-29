@@ -1304,6 +1304,22 @@ Renderer::Shader* Renderer::GetShader(const ShaderCode& code, const ConvertOptio
   scaled.scale = Scale();
   shader->converted = ConvertShader(code, scaled);
   if (!shader->converted.error.empty()) Problem("shader: " + shader->converted.error.substr(0, 300));
+  // NHL_DIRECT_SHADER_VARIANT: a per-feature variant of the celebration-only pixel shader's GLSL, for bisecting
+  // which construct the driver chokes on (discard, nodiscard, noprecise, index0, constcolour).
+  if (code.stage == ShaderStage::kPixel && code.hash == 0xc8089d7eb345894aull) {
+    const char* variant = std::getenv("NHL_DIRECT_SHADER_VARIANT");
+    std::string& g = shader->converted.glsl;
+    const auto replace_all = [](std::string& s, const std::string& from, const std::string& to) {
+      for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) s.replace(at, from.size(), to);
+    };
+    if (variant && std::string(variant) == "discard") replace_all(g, "if (!keep) demote;", "if (!keep) discard;");
+    else if (variant && std::string(variant) == "nodiscard") replace_all(g, "if (!keep) demote;", "");
+    else if (variant && std::string(variant) == "noprecise") replace_all(g, "precise ", "");
+    else if (variant && std::string(variant) == "index0") replace_all(g, "floatBitsToUint(p.texture_info[0].w) >> 8 & 0x3FFF", "0u");
+    else if (variant && std::string(variant) == "constcolour")
+      replace_all(g, "Texel(texture(t0, vec2(r0.x, r0.y) + vec2(0.00146484, 0.00146484) * p.texture_info[0].xy), p.texture_info[0])", "vec4(0.5, 0.5, 0.5, 1.0)");
+    if (variant && *variant) Problem(std::string("shader variant ") + variant + " on the celebration pixel shader");
+  }
   return shader.get();
 }
 
