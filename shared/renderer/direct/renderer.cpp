@@ -1340,9 +1340,15 @@ VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* ver
     if (new_pipelines_.size() >= kPipelineRecords) new_pipelines_.pop_front();
     {
       std::ostringstream text;
+      const auto glsl_hash = [](const std::string& glsl, bool is_pixel) {
+        uint64_t h = is_pixel ? 1 : 2;
+        for (unsigned char c : glsl) h = (h ^ c) * 0x100000001B3ull;
+        return h;
+      };
       text << "pipeline " << std::hex << std::setfill('0') << std::setw(8) << key[0] << " " << key[1] << " " << key[2] << " " << key[3] << " " << key[4] << " " << key[5]
-           << std::dec << std::setfill(' ') << " in pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " vs " << std::hex << vertex->id << " ps " << (pixel ? pixel->id : 0u)
-           << std::dec << " of " << counts_.pipelines;
+           << std::dec << std::setfill(' ') << " in pass " << (trace_.empty() ? 0 : trace_.size() - 1) << " vs " << std::hex << vertex->id << " code " << vertex->code.hash
+           << " glsl " << std::setw(16) << glsl_hash(vertex->converted.glsl, false) << " ps " << (pixel ? pixel->id : 0u) << " code " << (pixel ? pixel->code.hash : 0ull)
+           << " glsl " << std::setw(16) << (pixel ? glsl_hash(pixel->converted.glsl, true) : 0ull) << std::dec << std::setfill(' ') << " of " << counts_.pipelines;
       new_pipelines_.push_back(text.str());
     }
     ++pending_;
