@@ -84,7 +84,7 @@ index c304b2f..84b9634 100644
 +          "rect=({},{} {}x{}) depth_rt(key={:08X} base={} pitch32={} pitch={} "
 +          "msaa={} is_depth={})",
 +          reason, uint32_t(sample_edram_raster_enabled_),
-+          uint32_t(canonical_edram_), uint32_t(command_buffer != nullptr),
++          uint32_t(canonical_edram_ != nullptr), uint32_t(command_buffer != nullptr),
 +          colour_span_base, colour_row_length, colour_rows,
 +          colour_span_pitch, colour_msaa_samples, source_x, source_y, width,
 +          height, uint32_t(key.key), uint32_t(key.base_tiles),
@@ -96,7 +96,7 @@ index c304b2f..84b9634 100644
 +          "colour(base={} rowlen={} rows={} pitch={} msaa={}) "
 +          "rect=({},{} {}x{}) depth_rt=none",
 +          reason, uint32_t(sample_edram_raster_enabled_),
-+          uint32_t(canonical_edram_), uint32_t(command_buffer != nullptr),
++          uint32_t(canonical_edram_ != nullptr), uint32_t(command_buffer != nullptr),
 +          colour_span_base, colour_row_length, colour_rows,
 +          colour_span_pitch, colour_msaa_samples, source_x, source_y, width,
 +          height);
