@@ -5,6 +5,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -214,6 +215,7 @@ class DirectCommandProcessor final : public rex::graphics::CommandProcessor, pub
   }
   void OnSwap();
   void Report();
+  void SaveManifest();
   [[noreturn]] void DeviceLost();
   bool CpuReads(uint32_t address, uint32_t size);
 
@@ -235,12 +237,13 @@ class DirectCommandProcessor final : public rex::graphics::CommandProcessor, pub
   std::unique_ptr<nhl::direct::ShaderStore> shaders_;
   std::unique_ptr<nhl::direct::Renderer> renderer_;
   std::unique_ptr<nhl::direct::CommandReader> reader_;
-  std::filesystem::path pipelines_file_;
+  std::filesystem::path pipelines_file_, manifest_file_;
   std::unordered_map<uint64_t, uint32_t> read_backs_;
   uint32_t max_read_back_ = 0, swaps_ = 0;
   FrameLog frame_log_;
   nhl::direct::Renderer::Counts last_{};
   double idle_ = 0, present_wait_ = 0;  // Seconds without commands from the game, and for the window to show a frame.
+  double csv_present_wait_ = 0, csv_idle_ = 0;
   uint64_t last_frames_ = 0, last_calls_ = 0, drawn_ = 0;
   std::map<std::string, uint32_t> reported_;
   std::deque<std::string> recent_;          // The last frames, for the device-lost report.
@@ -259,8 +262,11 @@ bool DirectCommandProcessor::Start() {
   const std::filesystem::path folder = ShaderFolder();
   shaders_ = std::make_unique<nhl::direct::ShaderStore>(folder, nhl::direct::CompileWithShaderc);
   pipelines_file_ = folder / "pipelines.bin";
+  manifest_file_ = folder / "pipelines.txt";
   std::vector<uint8_t> pipelines;
   if (std::ifstream in(pipelines_file_, std::ios::binary); in) pipelines.assign(std::istreambuf_iterator<char>(in), {});
+  std::string manifest;
+  if (std::ifstream in(manifest_file_, std::ios::binary); in) manifest.assign(std::istreambuf_iterator<char>(in), {});
   watch_ = std::make_unique<MemoryWatch>(*memory_);
 
   nhl::direct::RendererDevice device;
@@ -286,6 +292,13 @@ bool DirectCommandProcessor::Start() {
   host.cpu_reads = [this](uint32_t address, uint32_t size) { return CpuReads(address, size); };
   renderer_ = std::make_unique<nhl::direct::Renderer>(
       device, [this](const std::string& glsl, bool pixel, std::string& error) { return shaders_->Get(glsl, pixel, error); }, host, pipelines);
+  if (std::getenv("NHL_DIRECT_TIMING"))
+    REXLOG_INFO("[nhl-direct] pipeline cache: {} bytes read from {}, cache now reports {} bytes", pipelines.size(), pipelines_file_.string(),
+                renderer_->SavePipelines().size());
+  if (!manifest.empty()) {
+    const size_t queued = renderer_->PrewarmPipelines(manifest);
+    REXLOG_INFO("[nhl-direct] pre-warming {} pipelines from {}", queued, manifest_file_.string());
+  }
   // Same settings as the shipping renderer, which stops at 2; NHL_VK_SS=3 (4K) works here.
   int halves = REXCVAR_GET(draw_resolution_scale_1_5x) ? 3 : REXCVAR_GET(draw_resolution_scale_x) * 2;
   if (const char* scale = std::getenv("NHL_VK_SS"); scale && *scale) halves = int(std::atof(scale) * 2 + 0.5);
@@ -301,8 +314,10 @@ bool DirectCommandProcessor::Start() {
 void DirectCommandProcessor::Stop() {
   Report();
   RemoveStartingFile();
-  if (const std::vector<uint8_t> data = renderer_->SavePipelines(); !data.empty())
-    std::ofstream(pipelines_file_, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+  const std::vector<uint8_t> saved = renderer_->SavePipelines();
+  if (std::getenv("NHL_DIRECT_TIMING")) REXLOG_INFO("[nhl-direct] pipeline cache: saving {} bytes to {}", saved.size(), pipelines_file_.string());
+  if (!saved.empty())
+    std::ofstream(pipelines_file_, std::ios::binary).write(reinterpret_cast<const char*>(saved.data()), std::streamsize(saved.size()));
   reader_.reset();
   device_->DrainSubmissions();
   renderer_.reset();
@@ -395,6 +410,35 @@ void DirectCommandProcessor::OnSwap() {
       counts.texture_uploads - last_frame_.texture_uploads, counts.index_conversions - last_frame_.index_conversions,
       watch_->calls - last_swap_watch_, counts.page_conflicts - last_frame_.page_conflicts, counts.left_out, counts.read_backs, counts.pipelines,
       renderer_->PendingPipelines(), reader_->malformed(), trace));
+  if (const char* csv_path = std::getenv("NHL_DIRECT_FRAME_CSV"); csv_path && *csv_path) {
+    static std::FILE* csv = [](const char* p) {
+      std::FILE* f = std::fopen(p, "w");
+      if (f) {
+        std::fputs("frame,wall,t_ms,frame_ms,draws,skipped,passes,copies,gpu_ms,wait_ms,upload_kb,textures,indices,left_out_frame,left_out_total,pipelines,new_pipes,pending,watch_calls,conflicts,malformed,present_wait_ms,idle_ms,img_ms,up_ms,conv_ms,tex_ms,draw_ms,submit_ms\n", f);
+      }
+      return f;
+    }(csv_path);
+    static const auto csv_origin = std::chrono::steady_clock::now();
+    if (csv) {
+      const std::string line = fmt::format(
+          "{},{:.3f},{:.1f},{:.3f},{},{},{},{},{:.3f},{:.3f},{:.0f},{},{},{},{},{},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", swaps_,
+          std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(),
+          std::chrono::duration<double, std::milli>(now - csv_origin).count(), frame_ms, counts.draws - last_frame_.draws,
+          counts.skipped - last_frame_.skipped, counts.passes - last_frame_.passes, counts.copies - last_frame_.copies,
+          (counts.gpu_seconds - last_frame_.gpu_seconds) * 1000, (counts.waited - last_frame_.waited) * 1000,
+          double(counts.upload_bytes - last_frame_.upload_bytes) / 1024, counts.texture_uploads - last_frame_.texture_uploads,
+          counts.index_conversions - last_frame_.index_conversions, counts.left_out - last_frame_.left_out, counts.left_out, counts.pipelines,
+          counts.pipelines - last_frame_.pipelines, renderer_->PendingPipelines(), watch_->calls - last_swap_watch_,
+          counts.page_conflicts - last_frame_.page_conflicts, reader_->malformed(), (present_wait_ - csv_present_wait_) * 1000,
+          (idle_ - csv_idle_) * 1000, (counts.image_seconds - last_frame_.image_seconds) * 1000, (counts.upload_seconds - last_frame_.upload_seconds) * 1000,
+          (counts.convert_seconds - last_frame_.convert_seconds) * 1000, (counts.texture_seconds - last_frame_.texture_seconds) * 1000,
+          (counts.draw_seconds - last_frame_.draw_seconds) * 1000, (counts.submit_seconds - last_frame_.submit_seconds) * 1000);
+      csv_present_wait_ = present_wait_;
+      csv_idle_ = idle_;
+      std::fwrite(line.data(), 1, line.size(), csv);
+      std::fflush(csv);
+    }
+  }
   last_frame_ = counts;
   last_swap_watch_ = watch_->calls;
   while (recent_.size() > kRecentFrames) recent_.pop_front();
@@ -446,6 +490,26 @@ void DirectCommandProcessor::OnSwap() {
   std::abort();
 }
 
+// Saves the pipeline recipes seen so far, so the next launch can build them before their first draw.
+void DirectCommandProcessor::SaveManifest() {
+  if (!renderer_ || !renderer_->PipelineManifestDirty()) return;
+  const std::string data = renderer_->SavePipelineManifest();
+  const std::filesystem::path unfinished = manifest_file_.string() + ".tmp";
+  {
+    std::ofstream out(unfinished, std::ios::binary);
+    out.write(data.data(), std::streamsize(data.size()));
+    if (!out) return;
+  }
+  std::error_code failed;
+  std::filesystem::rename(unfinished, manifest_file_, failed);
+  if (failed) {
+    std::error_code ignored;
+    std::filesystem::remove(unfinished, ignored);
+    return;
+  }
+  renderer_->ClearPipelineManifestDirty();
+}
+
 // Once a second, next to the frame rate.
 void DirectCommandProcessor::Report() {
   const nhl::direct::Renderer::Counts& c = renderer_->counts();
@@ -460,8 +524,10 @@ void DirectCommandProcessor::Report() {
       c.left_out, c.read_backs, c.pipelines, renderer_->PendingPipelines(), reader_->malformed(), c.shader_skipped);
   last_ = c;
   idle_ = present_wait_ = 0;
+  csv_idle_ = csv_present_wait_ = 0;
   last_frames_ = frame_log_.frames();
   last_calls_ = watch_->calls;
+  SaveManifest();
   for (const std::string& line : renderer_->TakePipelineLog()) REXLOG_INFO("[nhl-direct] {}", line);
   for (const auto& [text, count] : renderer_->problems()) {
     uint32_t& before = reported_[text];

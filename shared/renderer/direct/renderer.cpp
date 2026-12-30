@@ -4,15 +4,79 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
+#include <sstream>
+#include <thread>
 
 #include "vulkan_functions.h"
 
 namespace nhl::direct {
 namespace {
 
+double WallSeconds() {
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
+// NHL_DIRECT_TIMING=<file>: one line per shader conversion, SPIR-V compile, pipeline creation, image creation and
+// texture upload, with wall time and cost in ms (diagnostic; off unless set).
+bool TimingEnabled() {
+  static const bool enabled = [] {
+    const char* timing = std::getenv("NHL_DIRECT_TIMING");
+    const char* csv = std::getenv("NHL_DIRECT_FRAME_CSV");
+    return (timing && *timing) || (csv && *csv);
+  }();
+  return enabled;
+}
+
+void TimingLog(const char* format, ...) {
+  static const char* path = std::getenv("NHL_DIRECT_TIMING");
+  if (!path || !*path) return;
+  static std::FILE* file = std::fopen(path, "w");
+  if (!file) return;
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  va_list args;
+  va_start(args, format);
+  std::vfprintf(file, format, args);
+  va_end(args);
+  std::fputc(10, file);
+  std::fflush(file);
+}
+
+void FreeSlabBlock(std::map<VkDeviceSize, VkDeviceSize>& free, VkDeviceSize offset, VkDeviceSize size) {
+  auto it = free.emplace(offset, size).first;
+  if (it != free.begin()) {
+    auto before = std::prev(it);
+    if (before->first + before->second == it->first) {
+      before->second += it->second;
+      free.erase(it);
+      it = before;
+    }
+  }
+  auto after = std::next(it);
+  if (after != free.end() && it->first + it->second == after->first) {
+    it->second += after->second;
+    free.erase(after);
+  }
+}
+
+std::array<uint64_t, 2> ShaderKey(const ShaderCode& code, const ConvertOptions& options) {
+  return {code.hash, uint64_t(code.stage) | uint64_t(uint8_t(options.pixel_position_register)) << 8 | uint64_t(options.alpha_to_mask_samples) << 16 |
+                         uint64_t(options.extra_outputs | options.centroid_inputs) << 32};
+}
+
+std::string RecipeKey(const std::array<uint32_t, 4>& state, VkFormat depth_format, const ShaderCode& vertex, const ConvertOptions& vertex_options,
+                      const ShaderCode* pixel, const ConvertOptions* pixel_options) {
+  const std::array<uint64_t, 2> v = ShaderKey(vertex, vertex_options);
+  const std::array<uint64_t, 2> p = pixel ? ShaderKey(*pixel, *pixel_options) : std::array<uint64_t, 2>{0, 0};
+  std::ostringstream out;
+  out << state[0] << '.' << state[1] << '.' << state[2] << '.' << state[3] << '.' << int(depth_format) << '.' << v[0] << ':' << v[1] << '.' << p[0] << ':' << p[1];
+  return out.str();
+}
 
 // The game clears with one shader pair that draws rectangles of a single colour.
 constexpr uint32_t kRectangles = 8, kQuads = 13;
@@ -189,6 +253,7 @@ Renderer::Memory Renderer::MakeBuffer(VkDeviceSize size, VkBufferUsageFlags usag
 
 Renderer::Image Renderer::MakeImage(VkFormat format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers,
                                     uint32_t levels, uint32_t samples, VkImageUsageFlags usage, bool is_3d, bool cube) {
+  const auto timing_from = std::chrono::steady_clock::now();
   Image image;
   image.id = ++image_ids_;
   image.format = format;
@@ -204,13 +269,63 @@ Renderer::Image Renderer::MakeImage(VkFormat format, uint32_t width, uint32_t he
   info.samples = VkSampleCountFlagBits(samples);
   info.usage = usage;
   if (!Check(vkCreateImage(device_.device, &info, nullptr, &image.image), "create image")) return image;
+  const auto create_to = std::chrono::steady_clock::now();
   VkMemoryRequirements needs;
   vkGetImageMemoryRequirements(device_.device, image.image, &needs);
-  VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  allocate.allocationSize = needs.size;
-  allocate.memoryTypeIndex = MemoryType(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  if (Check(vkAllocateMemory(device_.device, &allocate, nullptr, &image.memory), "allocate image"))
-    vkBindImageMemory(device_.device, image.image, image.memory, 0);
+  const uint32_t memory_type = MemoryType(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  bool bound = false;
+  if (memory_type != ~0u) {
+    for (int attempt = 0; attempt < 2 && !bound; ++attempt) {
+      for (size_t index = 0; index < image_slabs_.size() && !bound; ++index) {
+        ImageSlab& slab = image_slabs_[index];
+        if (slab.memory_type != memory_type) continue;
+        for (auto it = slab.free.begin(); it != slab.free.end(); ++it) {
+          const VkDeviceSize aligned = (it->first + needs.alignment - 1) / needs.alignment * needs.alignment;
+          const VkDeviceSize gap = aligned - it->first;
+          if (gap >= it->second || it->second - gap < needs.size) continue;
+          if (vkBindImageMemory(device_.device, image.image, slab.memory, aligned) != VK_SUCCESS) continue;
+          const VkDeviceSize start = it->first, length = it->second;
+          slab.free.erase(it);
+          if (gap) slab.free[start] = gap;
+          if (gap + needs.size < length) slab.free[aligned + needs.size] = length - gap - needs.size;
+          image.memory = slab.memory;
+          image.slab = uint32_t(index);
+          image.slab_offset = aligned;
+          image.slab_size = needs.size;
+          bound = true;
+          break;
+        }
+      }
+      if (!bound && attempt == 0) {
+        const VkDeviceSize slab_size = std::max<VkDeviceSize>(16u << 20, needs.size + needs.alignment);
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = slab_size;
+        allocate.memoryTypeIndex = memory_type;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        if (vkAllocateMemory(device_.device, &allocate, nullptr, &memory) == VK_SUCCESS) {
+          image_slabs_.push_back(ImageSlab{memory, slab_size, memory_type, {}});
+          image_slabs_.back().free[0] = slab_size;
+        }
+      }
+    }
+  }
+  if (!bound) {
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = memory_type;
+    if (Check(vkAllocateMemory(device_.device, &allocate, nullptr, &image.memory), "allocate image"))
+      vkBindImageMemory(device_.device, image.image, image.memory, 0);
+  }
+  const auto alloc_to = std::chrono::steady_clock::now();
+  const auto bind_to = alloc_to;
+  const double ms = std::chrono::duration<double, std::milli>(bind_to - timing_from).count();
+  counts_.image_seconds += ms / 1000.0;
+  if (ms >= 0.5)
+    TimingLog("t=%.3f event=image_create id=%llu %ux%ux%u fmt=%d samples=%u ms=%.3f create_ms=%.3f alloc_ms=%.3f bind_ms=%.3f bytes=%llu",
+              WallSeconds(), (unsigned long long)image.id, width, height, depth, int(format), samples, ms,
+              std::chrono::duration<double, std::milli>(create_to - timing_from).count(),
+              std::chrono::duration<double, std::milli>(alloc_to - create_to).count(),
+              std::chrono::duration<double, std::milli>(bind_to - alloc_to).count(), (unsigned long long)needs.size);
   return image;
 }
 
@@ -233,10 +348,20 @@ VkImageView Renderer::MakeView(const Image& image, VkImageViewType type, VkImage
   return view;
 }
 
+void Renderer::FreeImageMemory(Image& image) {
+  if (!image.memory) return;
+  if (image.slab != ~0u && image.slab < image_slabs_.size())
+    FreeSlabBlock(image_slabs_[image.slab].free, image.slab_offset, image.slab_size);
+  else
+    vkFreeMemory(device_.device, image.memory, nullptr);
+  image.memory = VK_NULL_HANDLE;
+  image.slab = ~0u;
+}
+
 void Renderer::Destroy(Image& image) {
   if (image.view) vkDestroyImageView(device_.device, image.view, nullptr);
   if (image.image) vkDestroyImage(device_.device, image.image, nullptr);
-  if (image.memory) vkFreeMemory(device_.device, image.memory, nullptr);
+  FreeImageMemory(image);
   image = {};
 }
 
@@ -385,7 +510,7 @@ Renderer::Renderer(const RendererDevice& device, ShaderCompiler compiler, Render
   }
   Submit();
   // Leaves most of the processor to the game.
-  for (uint32_t i = 0; i < std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u); ++i) workers_.emplace_back([this] { Work(); });
+  for (uint32_t i = 0; i < std::clamp(std::thread::hardware_concurrency() / 3, 1u, 4u); ++i) workers_.emplace_back([this] { Work(); });
 }
 
 Renderer::~Renderer() {
@@ -418,6 +543,9 @@ Renderer::~Renderer() {
   for (auto& [key, copy] : copies_) Destroy(copy->image);
   for (auto& [key, texture] : textures_) Destroy(texture->image);
   for (auto& [key, binding] : bindings_) vkDestroyImageView(d, binding->view, nullptr);
+  for (ImageSlab& slab : image_slabs_)
+    if (slab.memory) vkFreeMemory(d, slab.memory, nullptr);
+  image_slabs_.clear();
   for (auto& [key, sampler] : samplers_) vkDestroySampler(d, sampler, nullptr);
   for (auto& [key, pipeline] : pipelines_) vkDestroyPipeline(d, pipeline->handle, nullptr);
   for (auto& [key, pipeline] : depth_copies_) vkDestroyPipeline(d, pipeline, nullptr);
@@ -574,6 +702,12 @@ void Renderer::WaitForGpu() {
 
 void Renderer::Submit() {
   if (!now_) return;
+  struct Timer {
+    std::chrono::steady_clock::time_point from;
+    double& target;
+    explicit Timer(double& t) : target(t) { if (TimingEnabled()) from = std::chrono::steady_clock::now(); }
+    ~Timer() { if (TimingEnabled()) target += std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(); }
+  } timer(counts_.submit_seconds);
   EndPass();
   GpuMarker("end of frame " + std::to_string(frame_));
   if (pipeline_log_on_ && !frame_pipes_.empty()) {
@@ -1294,7 +1428,7 @@ void Renderer::WriteBack(Copy& copy, uint32_t address, uint32_t left, uint32_t t
 // Shaders and pipelines.
 
 Renderer::Shader* Renderer::GetShader(const ShaderCode& code, const ConvertOptions& options) {
-  const std::array<uint64_t, 2> key{code.hash, uint64_t(code.stage) | uint64_t(uint8_t(options.pixel_position_register)) << 8 | uint64_t(options.alpha_to_mask_samples) << 16 | uint64_t(options.extra_outputs | options.centroid_inputs) << 32};
+  const std::array<uint64_t, 2> key = ShaderKey(code, options);
   std::unique_ptr<Shader>& shader = shaders_[key];
   if (shader) return shader.get();
   shader = std::make_unique<Shader>();
@@ -1303,7 +1437,12 @@ Renderer::Shader* Renderer::GetShader(const ShaderCode& code, const ConvertOptio
   shader->id = uint32_t(shaders_.size());
   ConvertOptions scaled = options;
   scaled.scale = Scale();
+  const auto convert_from = std::chrono::steady_clock::now();
   shader->converted = ConvertShader(code, scaled);
+  const double convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_from).count();
+  counts_.convert_seconds += convert_ms / 1000.0;
+  TimingLog("t=%.3f event=convert stage=%s code=%016llx id=%u ms=%.3f glsl_bytes=%zu", WallSeconds(), code.stage == ShaderStage::kPixel ? "ps" : "vs",
+            (unsigned long long)code.hash, shader->id, convert_ms, shader->converted.glsl.size());
   if (!shader->converted.error.empty()) Problem("shader: " + shader->converted.error.substr(0, 300));
   // NHL_DIRECT_SHADER_VARIANT: a per-feature variant of the celebration-only pixel shader's GLSL, for bisecting
   // which construct the driver chokes on (discard, nodiscard, noprecise, index0, constcolour).
@@ -1327,12 +1466,24 @@ Renderer::Shader* Renderer::GetShader(const ShaderCode& code, const ConvertOptio
 VkShaderModule Renderer::Compile(Shader& shader) {
   std::call_once(shader.compiled, [&] {
     if (!shader.converted.error.empty()) return;
+    const auto compile_from = std::chrono::steady_clock::now();
     const std::vector<uint32_t> spirv = compiler_(shader.converted.glsl, shader.code.stage == ShaderStage::kPixel, shader.error);
-    if (spirv.empty()) return;
+    const double compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_from).count();
+    if (spirv.empty()) {
+      TimingLog("t=%.3f event=spirv stage=%s code=%016llx id=%u ms=%.3f bytes=0 failed=1", WallSeconds(),
+                shader.code.stage == ShaderStage::kPixel ? "ps" : "vs", (unsigned long long)shader.code.hash, shader.id, compile_ms);
+      return;
+    }
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     info.codeSize = spirv.size() * 4;
     info.pCode = spirv.data();
-    if (vkCreateShaderModule(device_.device, &info, nullptr, &shader.module) != VK_SUCCESS) shader.error = "refused by the driver";
+    const auto module_from = std::chrono::steady_clock::now();
+    const bool module_ok = vkCreateShaderModule(device_.device, &info, nullptr, &shader.module) == VK_SUCCESS;
+    const double module_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - module_from).count();
+    if (!module_ok) shader.error = "refused by the driver";
+    TimingLog("t=%.3f event=spirv stage=%s code=%016llx id=%u ms=%.3f module_ms=%.3f bytes=%zu ok=%d", WallSeconds(),
+              shader.code.stage == ShaderStage::kPixel ? "ps" : "vs", (unsigned long long)shader.code.hash, shader.id, compile_ms, module_ms,
+              spirv.size() * 4, module_ok ? 1 : 0);
   });
   return shader.module;
 }
@@ -1362,12 +1513,127 @@ std::vector<uint8_t> Renderer::SavePipelines() const {
   return data;
 }
 
+void Renderer::RecordPipeline(const std::array<uint32_t, 6>& key, const Shader* vertex, const Shader* pixel, VkFormat depth_format) {
+  const std::array<uint32_t, 4> state{key[2], key[3], key[4], key[5]};
+  if (!saved_pipeline_keys_.insert(RecipeKey(state, depth_format, vertex->code, vertex->options, pixel ? &pixel->code : nullptr,
+                                             pixel ? &pixel->options : nullptr)).second)
+    return;
+  if (saved_pipelines_.size() >= 4096) return;
+  const auto shader_index = [&](const Shader* shader) -> int {
+    if (!shader) return -1;
+    const std::array<uint64_t, 2> shader_key = ShaderKey(shader->code, shader->options);
+    if (const auto found = saved_shader_ids_.find(shader_key); found != saved_shader_ids_.end()) return found->second;
+    const int index = int(saved_shaders_.size());
+    saved_shaders_.push_back({shader->code, shader->options});
+    saved_shader_ids_.emplace(shader_key, index);
+    return index;
+  };
+  const int vertex_shader = shader_index(vertex), pixel_shader = shader_index(pixel);
+  saved_pipelines_.push_back({state, depth_format, vertex_shader, pixel_shader});
+  manifest_dirty_ = true;
+}
+
+std::string Renderer::SavePipelineManifest() const {
+  std::ostringstream out;
+  out << "# nhl-direct pipeline manifest v1\n";
+  for (size_t i = 0; i < saved_shaders_.size(); ++i) {
+    const SavedShader& shader = saved_shaders_[i];
+    out << "S " << i << ' ' << uint32_t(shader.code.stage) << ' ' << std::hex << shader.code.hash << std::dec << ' '
+        << shader.options.pixel_position_register << ' ' << shader.options.extra_outputs << ' ' << shader.options.centroid_inputs << ' '
+        << shader.options.alpha_to_mask_samples << ' ' << shader.code.words.size();
+    for (uint32_t word : shader.code.words) out << ' ' << std::hex << word;
+    out << std::dec << '\n';
+  }
+  for (const SavedPipeline& pipeline : saved_pipelines_)
+    out << "P " << pipeline.state[0] << ' ' << pipeline.state[1] << ' ' << pipeline.state[2] << ' ' << pipeline.state[3] << ' '
+        << int(pipeline.depth_format) << ' ' << pipeline.vertex_shader << ' ' << pipeline.pixel_shader << '\n';
+  return out.str();
+}
+
+size_t Renderer::PrewarmPipelines(const std::string& manifest) {
+  if (!ok_ || manifest.empty()) return 0;
+  struct Recipe {
+    std::array<uint32_t, 4> state;
+    VkFormat depth_format;
+    int vertex_shader, pixel_shader;
+  };
+  std::vector<SavedShader> shaders;
+  std::vector<Recipe> recipes;
+  std::istringstream lines(manifest);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream in(line);
+    char kind = 0;
+    in >> kind;
+    if (kind == 'S') {
+      size_t index = 0, words = 0;
+      uint32_t stage = 0;
+      uint64_t hash = 0;
+      ConvertOptions options;
+      if (!(in >> index >> stage >> std::hex >> hash >> std::dec >> options.pixel_position_register >> options.extra_outputs >> options.centroid_inputs >>
+            options.alpha_to_mask_samples >> words) || index != shaders.size() || stage > 1)
+        continue;
+      SavedShader shader;
+      shader.code.stage = ShaderStage(stage);
+      shader.code.hash = hash;
+      shader.options = options;
+      shader.code.words.resize(words);
+      bool ok = true;
+      for (size_t i = 0; i < words; ++i)
+        if (!(in >> std::hex >> shader.code.words[i])) { ok = false; break; }
+      if (!ok) continue;
+      shaders.push_back(std::move(shader));
+    } else if (kind == 'P') {
+      Recipe recipe;
+      int depth = 0;
+      if (in >> recipe.state[0] >> recipe.state[1] >> recipe.state[2] >> recipe.state[3] >> depth >> recipe.vertex_shader >> recipe.pixel_shader)
+        recipes.push_back({recipe.state, VkFormat(depth), recipe.vertex_shader, recipe.pixel_shader});
+    }
+  }
+  if (recipes.empty() || shaders.empty()) return 0;
+  const bool wait_for_shaders = settings.wait_for_shaders;
+  settings.wait_for_shaders = false;
+  size_t queued = 0;
+  for (const Recipe& recipe : recipes) {
+    if (recipe.vertex_shader < 0 || size_t(recipe.vertex_shader) >= shaders.size()) continue;
+    if (recipe.pixel_shader >= 0 && size_t(recipe.pixel_shader) >= shaders.size()) continue;
+    const SavedShader& vs = shaders[size_t(recipe.vertex_shader)];
+    const SavedShader* ps = recipe.pixel_shader >= 0 ? &shaders[size_t(recipe.pixel_shader)] : nullptr;
+    // Keep the manifest's shaders and recipes across launches even before their first real draw.
+    if (saved_pipeline_keys_.insert(RecipeKey(recipe.state, recipe.depth_format, vs.code, vs.options, ps ? &ps->code : nullptr,
+                                              ps ? &ps->options : nullptr)).second) {
+      if (saved_pipelines_.size() < 4096) {
+        const auto add_shader = [&](const SavedShader& shader) -> int {
+          const std::array<uint64_t, 2> shader_key = ShaderKey(shader.code, shader.options);
+          if (const auto found = saved_shader_ids_.find(shader_key); found != saved_shader_ids_.end()) return found->second;
+          const int index = int(saved_shaders_.size());
+          saved_shaders_.push_back(shader);
+          saved_shader_ids_.emplace(shader_key, index);
+          return index;
+        };
+        const int vertex_index = add_shader(vs);
+        const int pixel_index = ps ? add_shader(*ps) : -1;
+        saved_pipelines_.push_back({recipe.state, recipe.depth_format, vertex_index, pixel_index});
+      }
+    }
+    Shader* vertex = GetShader(vs.code, vs.options);
+    Shader* pixel = ps ? GetShader(ps->code, ps->options) : nullptr;
+    if (!vertex || (ps && !pixel)) continue;
+    const std::array<uint32_t, 6> key{vertex->id, pixel ? pixel->id : 0u, recipe.state[0], recipe.state[1], recipe.state[2], recipe.state[3]};
+    GetPipeline(key, vertex, pixel, recipe.depth_format, true);
+    ++queued;
+  }
+  settings.wait_for_shaders = wait_for_shaders;
+  return queued;
+}
+
 // Key: vertex shader, pixel shader, blend control, write mask | has colour, samples, primitive class.
-VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel) {
+VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel, VkFormat depth_format, bool prewarm) {
   std::unique_ptr<Pipeline>& entry = pipelines_[key];
   if (!entry) {
     entry = std::make_unique<Pipeline>();
     ++counts_.pipelines;
+    RecordPipeline(key, vertex, pixel, depth_format);
     if (new_pipelines_.size() >= kPipelineRecords) new_pipelines_.pop_front();
     {
       std::ostringstream text;
@@ -1385,7 +1651,7 @@ VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* ver
     ++pending_;
     {
       std::lock_guard lock(work_mutex_);
-      work_.push_back([this, key, vertex, pixel, depth_format = pass_depth_->image.format, pipeline = entry.get()] {
+      work_.push_back([this, key, vertex, pixel, depth_format, pipeline = entry.get()] {
         pipeline->handle = MakePipeline(key, vertex, pixel, depth_format);
         std::lock_guard lock(work_mutex_);
         pipeline->state = pipeline->handle ? Pipeline::kReady : Pipeline::kFailed;
@@ -1394,6 +1660,7 @@ VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* ver
     work_ready_.notify_one();
   }
   if (entry->state == Pipeline::kQueued) {
+    if (prewarm) return VK_NULL_HANDLE;
     if (!settings.wait_for_shaders) return ++counts_.left_out, VK_NULL_HANDLE;
     std::unique_lock lock(work_mutex_);
     work_done_.wait(lock, [&] { return entry->state != Pipeline::kQueued; });
@@ -1403,8 +1670,16 @@ VkPipeline Renderer::GetPipeline(const std::array<uint32_t, 6>& key, Shader* ver
 }
 
 VkPipeline Renderer::MakePipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel, VkFormat depth_format) {
+  const auto pipeline_from = std::chrono::steady_clock::now();
   VkPipeline pipeline = VK_NULL_HANDLE;
-  if (!Compile(*vertex) || (pixel && !Compile(*pixel))) return pipeline;
+  if (!Compile(*vertex) || (pixel && !Compile(*pixel))) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipeline_from).count();
+    TimingLog("t=%.3f event=pipeline key=%u.%u.%u.%u.%u.%u vs=%016llx ps=%016llx depth=%d ms=%.3f create_ms=0 ok=0 thread=%zu", WallSeconds(),
+              key[0], key[1], key[2], key[3], key[4], key[5], (unsigned long long)vertex->code.hash,
+              (unsigned long long)(pixel ? pixel->code.hash : 0ull), int(depth_format), ms, std::hash<std::thread::id>{}(std::this_thread::get_id()));
+    return pipeline;
+  }
+  const auto create_from = std::chrono::steady_clock::now();
   VkPipelineShaderStageCreateInfo stages[2];
   for (int i = 0; i < 2; ++i) {
     stages[i] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -1469,7 +1744,15 @@ VkPipeline Renderer::MakePipeline(const std::array<uint32_t, 6>& key, Shader* ve
   info.pColorBlendState = &blending;
   info.pDynamicState = &dynamic;
   info.layout = layout_;
-  return vkCreateGraphicsPipelines(device_.device, pipeline_cache_, 1, &info, nullptr, &pipeline) == VK_SUCCESS ? pipeline : VK_NULL_HANDLE;
+  const bool created = vkCreateGraphicsPipelines(device_.device, pipeline_cache_, 1, &info, nullptr, &pipeline) == VK_SUCCESS;
+  const auto pipeline_to = std::chrono::steady_clock::now();
+  const double create_ms = std::chrono::duration<double, std::milli>(pipeline_to - create_from).count();
+  const double total_ms = std::chrono::duration<double, std::milli>(pipeline_to - pipeline_from).count();
+  TimingLog("t=%.3f event=pipeline key=%u.%u.%u.%u.%u.%u vs=%016llx ps=%016llx depth=%d ms=%.3f create_ms=%.3f ok=%d thread=%zu", WallSeconds(),
+            key[0], key[1], key[2], key[3], key[4], key[5], (unsigned long long)vertex->code.hash,
+            (unsigned long long)(pixel ? pixel->code.hash : 0ull), int(depth_format), total_ms, create_ms, created ? 1 : 0,
+            std::hash<std::thread::id>{}(std::this_thread::get_id()));
+  return created ? pipeline : VK_NULL_HANDLE;
 }
 
 // Textures.
@@ -1512,6 +1795,12 @@ VkSampler Renderer::GetSampler(const uint32_t* fetch, uint32_t filters) {
 }
 
 Renderer::Texture* Renderer::GetTexture(const uint32_t* fetch, const TextureDescription& description) {
+  struct Timer {
+    std::chrono::steady_clock::time_point from;
+    double& target;
+    explicit Timer(double& t) : target(t) { if (TimingEnabled()) from = std::chrono::steady_clock::now(); }
+    ~Timer() { if (TimingEnabled()) target += std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(); }
+  } timer(counts_.texture_seconds);
   // What decides the contents; the rest only changes how they are sampled.
   const std::array<uint32_t, 6> key{fetch[0] & 0xFFC00000, fetch[1] & 0xFFFFF4FF, fetch[2], fetch[5] & 0xFFFFFE00, fetch[4] & 0x3FC, 0};
   std::unique_ptr<Texture>& texture = textures_[key];
@@ -1543,7 +1832,7 @@ Renderer::Texture* Renderer::GetTexture(const uint32_t* fetch, const TextureDesc
       // Often only something else in the same page was written.
       uint64_t contents = 0;
       if (texture->changes >= Texture::kAlwaysChanges + 64) texture->changes = 7, texture->version = 0;  // Watch it again at its next use.
-      if (host_.watch && texture->changes < 4) {
+      if (host_.watch && texture->changes && texture->changes < 4) {
         contents = 1;
         if (description.base_address) TextureRange(description, 0, 0, address, size), contents = HashWords(reinterpret_cast<const uint32_t*>(guest_ + address), size / 4, contents);
         if (description.mip_address) TextureRange(description, std::max(description.first_level, 1u), description.last_level, address, size), contents = HashWords(reinterpret_cast<const uint32_t*>(guest_ + address), size / 4, contents);
@@ -1560,7 +1849,9 @@ Renderer::Texture* Renderer::GetTexture(const uint32_t* fetch, const TextureDesc
 }
 
 void Renderer::Upload(Texture& texture) {
+  const auto upload_from = std::chrono::steady_clock::now();
   const TextureDescription& d = texture.description;
+  const uint64_t bytes_before = counts_.upload_bytes;
   ++counts_.texture_uploads;
   Barrier(now_->uploads, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   for (uint32_t i = d.first_level; i <= d.last_level; ++i) {
@@ -1589,6 +1880,11 @@ void Renderer::Upload(Texture& texture) {
     }
   }
   Barrier(now_->uploads, texture.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  const double upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_from).count();
+  counts_.upload_seconds += upload_ms / 1000.0;
+  if (upload_ms >= 0.3)
+    TimingLog("t=%.3f event=texture_upload %ux%u fmt=%u levels=%u..%u layers=%u bytes=%llu ms=%.3f", WallSeconds(), d.width, d.height, d.format,
+              d.first_level, d.last_level, d.layers, (unsigned long long)(counts_.upload_bytes - bytes_before), upload_ms);
 }
 
 void Renderer::SetTable(uint32_t kind, uint32_t index, VkSampler sampler, VkImageView view) {
@@ -1739,6 +2035,12 @@ std::string Renderer::RangeWhere(const std::array<uint32_t, 6>& pipe_key, const 
 }
 
 void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
+  struct Timer {
+    std::chrono::steady_clock::time_point from;
+    double& target;
+    explicit Timer(double& t) : target(t) { if (TimingEnabled()) from = std::chrono::steady_clock::now(); }
+    ~Timer() { if (TimingEnabled()) target += std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(); }
+  } timer(counts_.draw_seconds);
   if (!ok_) return;
   guest_ = state.memory();
   const uint32_t* const r = state.registers();
@@ -1832,7 +2134,7 @@ void Renderer::Draw(const CommandReader& state, const DrawCommand& draw) {
   const uint32_t color_control = r[0x2202], line = topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
   const std::array<uint32_t, 6> pipe_key{vertex->id, pixel ? pixel->id : 0, mask ? r[0x2201] & 0x1FFF1FFF : 0x00010001,
                                          mask | uint32_t(pass_color_ != nullptr) << 5, samples, line};
-  const VkPipeline pipeline = GetPipeline(pipe_key, vertex, pixel);
+  const VkPipeline pipeline = GetPipeline(pipe_key, vertex, pixel, pass_depth_->image.format);
   if (!pipeline) return;
   if (pipeline_log_on_) frame_pipes_.push_back(pipe_key);
   ++pass_draws_;

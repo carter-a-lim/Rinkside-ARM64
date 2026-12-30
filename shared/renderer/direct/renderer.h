@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "command_reader.h"
@@ -63,6 +64,7 @@ class Renderer : public CommandReader::Sink {
     uint64_t shader_skipped = 0;  // Draws left out by NHL_DIRECT_SKIP_SHADER.
     double waited = 0;  // Seconds spent waiting for the GPU.
     double gpu_seconds = 0;  // From the start to the end of each submission, a few frames late.
+    double image_seconds = 0, upload_seconds = 0, convert_seconds = 0, texture_seconds = 0, draw_seconds = 0, submit_seconds = 0;  // Main-thread time in images, texture uploads, shader conversion, texture lookup, draws and submission.
     uint64_t draws = 0, skipped = 0, left_out = 0, page_conflicts = 0, read_backs = 0, submissions = 0, passes = 0, copies = 0, pipelines = 0, texture_uploads = 0, upload_bytes = 0,
              parameter_bytes = 0, index_conversions = 0, frames = 0, merged = 0;
   };
@@ -89,6 +91,14 @@ class Renderer : public CommandReader::Sink {
 
   std::vector<uint8_t> SavePipelines() const;
   size_t PendingPipelines() const { return pending_.load(); }
+
+  // Every pipeline recipe the renderer has built, as text: the guest shader code and options plus the pipeline state,
+  // enough to build the same pipelines again before their first draw on the next launch.
+  std::string SavePipelineManifest() const;
+  bool PipelineManifestDirty() const { return manifest_dirty_; }
+  void ClearPipelineManifestDirty() { manifest_dirty_ = false; }
+  // Queues every pipeline of a manifest from SavePipelineManifest to be built on the worker threads.
+  size_t PrewarmPipelines(const std::string& manifest);
 
   // Waits for the GPU and returns a picture as RGBA: the last one shown, or the one copied to an address.
   // Depth comes back as grey.
@@ -122,6 +132,8 @@ class Renderer : public CommandReader::Sink {
   struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint32_t slab = ~0u;  // Index into image_slabs_, or ~0u when memory is its own allocation.
+    VkDeviceSize slab_offset = 0, slab_size = 0;
     VkImageView view = VK_NULL_HANDLE;  // Attachments only.
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -271,7 +283,8 @@ class Renderer : public CommandReader::Sink {
 
   Shader* GetShader(const ShaderCode& code, const ConvertOptions& options);
   VkShaderModule Compile(Shader& shader);
-  VkPipeline GetPipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel);
+  VkPipeline GetPipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel, VkFormat depth_format, bool prewarm = false);
+  void RecordPipeline(const std::array<uint32_t, 6>& key, const Shader* vertex, const Shader* pixel, VkFormat depth_format);
   VkPipeline MakePipeline(const std::array<uint32_t, 6>& key, Shader* vertex, Shader* pixel, VkFormat depth_format);
   void Work();
   Binding& GetBinding(const uint32_t* fetch, const TextureUse& use);
@@ -349,6 +362,28 @@ class Renderer : public CommandReader::Sink {
 
   std::unordered_map<std::array<uint64_t, 2>, std::unique_ptr<Shader>, KeyHash> shaders_;
   std::unordered_map<std::array<uint32_t, 6>, std::unique_ptr<Pipeline>, KeyHash> pipelines_;
+  struct SavedShader {
+    ShaderCode code;
+    ConvertOptions options;
+  };
+  struct SavedPipeline {
+    std::array<uint32_t, 4> state;
+    VkFormat depth_format;
+    int vertex_shader, pixel_shader;
+  };
+  std::vector<SavedShader> saved_shaders_;
+  std::unordered_map<std::array<uint64_t, 2>, int, KeyHash> saved_shader_ids_;
+  std::unordered_set<std::string> saved_pipeline_keys_;
+  std::vector<SavedPipeline> saved_pipelines_;
+  bool manifest_dirty_ = false;
+  struct ImageSlab {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    uint32_t memory_type = 0;
+    std::map<VkDeviceSize, VkDeviceSize> free;  // Offset -> size.
+  };
+  std::vector<ImageSlab> image_slabs_;
+  void FreeImageMemory(Image& image);
   std::vector<std::thread> workers_;
   std::mutex work_mutex_;
   std::condition_variable work_ready_, work_done_;
