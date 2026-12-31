@@ -1,5 +1,5 @@
 diff --git a/include/rex/graphics/metal/metal_pipeline_cache.h b/include/rex/graphics/metal/metal_pipeline_cache.h
-index 975724a..c580263 100644
+index 975724ae..c94c66c5 100644
 --- a/include/rex/graphics/metal/metal_pipeline_cache.h
 +++ b/include/rex/graphics/metal/metal_pipeline_cache.h
 @@ -190,6 +190,23 @@ class MetalPipelineCache {
@@ -26,8 +26,20 @@ index 975724a..c580263 100644
  
   private:
    // Configured like every translator this cache uses; one per thread that
+@@ -258,6 +275,11 @@ class MetalPipelineCache {
+     uint64_t description_hash;
+     StoredPipelineDescription description;
+   });
++  static PipelineStoredDescription BuildStoredPipelineDescription(
++      MetalShader::MetalTranslation* vertex, MetalShader::MetalTranslation* pixel,
++      const uint64_t* color_pixel_formats, uint64_t depth_pixel_format,
++      uint32_t sample_count, const uint32_t* blend_controls,
++      uint32_t color_write_mask);
+   void StorePipeline(MetalShader::MetalTranslation* vertex,
+                      MetalShader::MetalTranslation* pixel,
+                      const uint64_t* color_pixel_formats,
 diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
-index c642f57..451fc01 100644
+index c642f574..451fc014 100644
 --- a/src/gpu/xenos/metal/metal_command_processor.mm
 +++ b/src/gpu/xenos/metal/metal_command_processor.mm
 @@ -10659,6 +10659,7 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
@@ -58,10 +70,10 @@ index c642f57..451fc01 100644
      return true;
    }
 diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-index 3e47731..b845ab2 100644
+index 3e477311..29fcfc52 100644
 --- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
 +++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-@@ -2056,16 +2056,142 @@ void MetalPipelineCache::AsyncPipelineWorker() {
+@@ -2056,16 +2056,144 @@ void MetalPipelineCache::AsyncPipelineWorker() {
    }
  }
  
@@ -114,7 +126,8 @@ index 3e47731..b845ab2 100644
 +  return std::filesystem::path("shader_capture");
 +}
 +
-+bool OpenMissingShaderCapture(MissingShaderCapture& capture) {
++bool OpenMissingShaderCapture(MissingShaderCapture& capture,
++                              uint32_t pipeline_version) {
 +  capture.tried = true;
 +  if (!metal::ParseMetalEnvironmentFlag(
 +          std::getenv("XE_METAL_SHADER_CAPTURE"), false)) {
@@ -148,9 +161,7 @@ index 3e47731..b845ab2 100644
 +  PipelineStorageFileHeader pipeline_header;
 +  pipeline_header.magic = kPipelineStorageMagic;
 +  pipeline_header.magic_api = 0x4C544D58;  // 'XMTL'
-+  pipeline_header.version_swapped = rex::byte_swap(std::max(
-+      StoredPipelineDescription::kVersion,
-+      ::rex::gpu::DXBCShaderTranslator::Modification::kVersion));
++  pipeline_header.version_swapped = rex::byte_swap(pipeline_version);
 +  if (std::fwrite(&shader_header, sizeof(shader_header), 1, capture.shaders) !=
 +          1 ||
 +      std::fwrite(&pipeline_header, sizeof(pipeline_header), 1,
@@ -170,8 +181,8 @@ index 3e47731..b845ab2 100644
 +void WriteCapturedShader(MissingShaderCapture& capture,
 +                         const MetalShader* shader) {
 +  if (!capture.enabled || !shader) {
-+    return;
-+  }
+     return;
+   }
 +  const uint64_t hash = shader->GetUcodeDataHash();
 +  if (std::find(capture.shader_hashes.begin(), capture.shader_hashes.end(),
 +                hash) != capture.shader_hashes.end()) {
@@ -180,8 +191,8 @@ index 3e47731..b845ab2 100644
 +  const uint32_t dword_count = uint32_t(shader->GetUcodeDwordCount());
 +  if (!dword_count ||
 +      capture.shader_hashes.size() >= kMaxCapturedShaders) {
-     return;
-   }
++    return;
++  }
 +  ShaderStoredHeader header;
 +  std::memset(&header, 0, sizeof(header));
 +  header.ucode_data_hash = hash;
@@ -201,10 +212,13 @@ index 3e47731..b845ab2 100644
 +  capture.shader_hashes.push_back(hash);
 +}
 +
++}  // namespace
++
 +// The description a pipeline is stored under: the shader hashes and
 +// modifications plus the render state. StorePipeline and the capture below
 +// both record the pipeline the draw asked for.
-+PipelineStoredDescription BuildStoredPipelineDescription(
++MetalPipelineCache::PipelineStoredDescription
++MetalPipelineCache::BuildStoredPipelineDescription(
 +    MetalShader::MetalTranslation* vertex, MetalShader::MetalTranslation* pixel,
 +    const uint64_t* color_pixel_formats, uint64_t depth_pixel_format,
 +    uint32_t sample_count, const uint32_t* blend_controls,
@@ -212,7 +226,7 @@ index 3e47731..b845ab2 100644
    PipelineStoredDescription stored;
    std::memset(&stored, 0, sizeof(stored));
    StoredPipelineDescription& description = stored.description;
-@@ -2075,7 +2201,8 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+@@ -2075,7 +2203,8 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
    MetalShader* pixel_shader = nullptr;
    if (pixel) {
      pixel_shader = &static_cast<MetalShader&>(pixel->GetShader());
@@ -222,21 +236,21 @@ index 3e47731..b845ab2 100644
      if (const MetalShader::FetchPattern* pattern =
              pixel_shader->GetFetchPattern(
                  modification.pixel.fetch_plain_pattern)) {
-@@ -2094,6 +2221,78 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+@@ -2094,6 +2223,80 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
    description.sample_count = sample_count;
    description.color_write_mask = color_write_mask;
    stored.description_hash = XXH3_64bits(&description, sizeof(description));
 +  return stored;
 +}
 +
-+}  // namespace
-+
 +void MetalPipelineCache::CaptureMissingShaders(const MetalShader* vertex,
 +                                               const MetalShader* pixel) {
 +  MissingShaderCapture& capture = GetMissingShaderCapture();
 +  std::lock_guard<std::mutex> lock(capture.mutex);
 +  if (!capture.tried) {
-+    OpenMissingShaderCapture(capture);
++    OpenMissingShaderCapture(
++        capture, std::max(StoredPipelineDescription::kVersion,
++                          ::rex::gpu::DXBCShaderTranslator::Modification::kVersion));
 +  }
 +  if (!capture.enabled) {
 +    return;
@@ -253,7 +267,9 @@ index 3e47731..b845ab2 100644
 +  MissingShaderCapture& capture = GetMissingShaderCapture();
 +  std::lock_guard<std::mutex> lock(capture.mutex);
 +  if (!capture.tried) {
-+    OpenMissingShaderCapture(capture);
++    OpenMissingShaderCapture(
++        capture, std::max(StoredPipelineDescription::kVersion,
++                          ::rex::gpu::DXBCShaderTranslator::Modification::kVersion));
 +  }
 +  if (!capture.enabled || capture.pipelines_written >= kMaxCapturedPipelines) {
 +    return;
