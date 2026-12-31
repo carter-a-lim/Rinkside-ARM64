@@ -1,6 +1,6 @@
 # RinkSide for Windows on ARM (ARM64)
 
-This is the native Windows ARM64 (`win-arm64`) build of RinkSide 0.36.4: the
+This is the native Windows ARM64 (`win-arm64`) build of RinkSide 0.41.0: the
 same game executable and Rust launcher compiled for `aarch64-pc-windows-msvc`
 and rendering through Vulkan, with no x64 emulation in the game path. It was
 built and tested on a Snapdragon X Elite laptop with Adreno X1-85 graphics
@@ -8,7 +8,7 @@ built and tested on a Snapdragon X Elite laptop with Adreno X1-85 graphics
 are untested.
 
 The port is published as ARM64 release zips on the fork
-(`carter-a-lim/Rinkside-ARM64`, tag `v0.36.4-arm64`) and on the server's ARM64
+(`carter-a-lim/Rinkside-ARM64`, tag `v0.41.0-arm64`) and on the server's ARM64
 update channel (`/updates/arm64`, published with `tools/deploy/publish_update.ps1
 -Platform arm64`). The ARM64 launcher updates from that channel; the x64
 channel (`/updates`) is separate and never pulled by an ARM64 build (see
@@ -18,6 +18,28 @@ You must own NHL Legacy and provide your own legally dumped copy of the game.
 See [README.md](../README.md) for legal requirements.
 
 ## Status
+
+### 0.41.0 (merge-041)
+
+Upstream v0.41.0 is merged into the ARM64 port as commit `98aac1af7` (parents
+`8f141e9e4` merge-039 and `f5ad9e6c8` tag `v0.41.0`); the release notes commit
+for this release is the `v0.41.0-arm64` tag. It brings offline NHL Threes
+(Play > Quick Modes > NHL Threes: 3v3 on the smaller rink with MoneyPucks,
+3 starters + 2 substitutes + a goalie, goal limit or three periods), the
+December 30 rosters (137 teams, ECHL/NCAA), the HUT lineup editor, referee
+announcements, and upstream's shader preparation for the Direct renderer.
+The merge kept every ARM64/Adreno fix: upstream's known-pipelines preparation
+(`known.bin` + `pipelines.bin` in `direct_shaders`, 315 pipelines from
+`game/_compiled/shaders`, about 13 s on the first launch and about 3 s after
+that, `left_out=0` throughout) replaces the local `pipelines.txt` manifest;
+the image memory slabs, the first-upload hash skip, the Adreno X1-85
+celebration-shader skip (`2dfe5a22d6a2f23b` / `ps c8089d7eb345894a`), the
+opt-in range check and draw diagnostics, the pacing-thread priority and the
+job-watchdog throttle are unchanged. Verified on this laptop: Threes CPU vs
+CPU live play median 72.4 fps (p10 61.2, min 55.6, 0 s below 25, frames max
+30.6 ms), Play Now CPU vs CPU median 71.4 fps (p10 57.5, min 48.4, 0 s below
+25, frames max 121.7 ms, 4 frames >= 50 ms in 10,929), no device lost, WER
+LiveKernelEvent 141 count unchanged (185).
 
 ### What works
 
@@ -288,7 +310,7 @@ release payload's non-game files (`ffmpeg.exe`, `ffmpeg-LICENSE.txt`,
 
 - `port_build = "win-arm64-vk-opt"`
 - `port.exe_sha256` = the ARM64 `nhllegacy.exe` SHA-256
-- keep `version = "0.36.4"`, `sdk_version = "0.8.1"`, `runtime_dll =
+- keep `version = "0.41.0"`, `sdk_version = "0.8.1"`, `runtime_dll =
   "rexruntime.dll"` and the `[xex]` pin unchanged.
 
 A tested helper script, `make_arm64_payload.ps1` (kept with the port's
@@ -323,11 +345,11 @@ ARM64 launcher updates from the server's ARM64 channel.
 
 ### Updater and online play
 
-With `payload/manifest.toml` present the launcher reports RinkSide 0.36.4
+With `payload/manifest.toml` present the launcher reports RinkSide 0.41.0
 (the manifest's `[tool] version`) and `packaged_release()` is true. The
 server's `/api/game-ticket` only issues a ticket to the newest release, so
 the payload manifest's version must match the server's newest release
-(0.36.4) for online play; an older manifest version gets a 426 "outdated".
+(0.41.0) for online play; an older manifest version gets a 426 "outdated".
 The ARM64 launcher updates from `/updates/arm64/manifest.json`
 (`updater::channel()` returns `/updates/arm64` on `windows-aarch64`,
 `SERVER_UPDATES = true` in `launcher/core/src/updater.rs`): the ARM64 channel
