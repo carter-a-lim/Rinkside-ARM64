@@ -37,7 +37,8 @@ def records(folder, shaders, pipelines):
         pipelines[row[0]] = row
 
 
-def match_vertex(src, code):
+def match_vertex(src, code, allow_remap=False):
+    remap = ()
     bindings, unused = [], []
     for i in range(0, len(code), FETCH.size):
         a = FETCH.unpack_from(src, i)
@@ -48,15 +49,21 @@ def match_vertex(src, code):
         if b == (0xc8000000, 0, 0x02000000):
             unused.append(i)
             continue
+        # Some arena passes compact one surviving interpolator after
+        # removing unused outputs. Only its destination slot may differ.
+        if (allow_remap and not remap and (a[0] & 0x803f) in range(0x8000, 0x8010)
+                and a[1:] == b[1:] and (a[0] ^ b[0]) < 16):
+            remap = (i, b[0] & 15)
+            continue
         if a[0] & 0x8001f != 0x80000:
             return None
         if any((x ^ y) & ~mask for x, y, mask in zip(a, b, LAYOUT)):
             return None
         bindings.append((i, *((y & mask) for y, mask in zip(b, LAYOUT))))
-    return bindings, unused
+    return (bindings, unused, *remap)
 
 
-def locate(files, stage, code):
+def locate(files, stage, code, allow_remap=False):
     if len(code) % FETCH.size:
         return None
     # The first control-flow pair is independent of the vertex layout.
@@ -64,7 +71,7 @@ def locate(files, stage, code):
         key = code if stage else code[:12]
         pos = data.find(key)
         while pos >= 0 and pos + len(code) <= len(data):
-            bindings = ([], []) if stage else match_vertex(data[pos:pos+len(code)], code)
+            bindings = ([], []) if stage else match_vertex(data[pos:pos+len(code)], code, allow_remap)
             if bindings is not None:
                 return name, pos, bindings
             pos = data.find(key, pos + 1)

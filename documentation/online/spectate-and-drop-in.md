@@ -61,6 +61,12 @@ It must do what the pause menu's Exit does, in the same order, from play where n
    only for a player whose own 0x40 bit is up. A spectator has none, so the hook marks the report as a quitter's (+723);
    without it they stayed in the game on the server and the next Spectate was refused. Blaze keeps no report of theirs.
 
+### Another game from the launcher
+
+Spectate or Join pressed for another game while this copy only watches leaves the match on the screen first, by the way
+above, and asks for the new one once the menus are back (`StopWatching`, `spectate_remote.cpp`). Until 0.40.1 it was refused
+as "busy". A Join for the game on the screen only asks for the position. Somebody who plays is still "busy".
+
 If the script never answers, `LeaveRequested` leaves without it after 8 s.
 
 ## Names under the players

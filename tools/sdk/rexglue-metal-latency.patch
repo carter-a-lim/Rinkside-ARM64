@@ -1,0 +1,44 @@
+--- a/src/ui/metal/metal_presenter.mm
++++ b/src/ui/metal/metal_presenter.mm
+@@ -217,6 +217,18 @@
+
+   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+   layer.device = device;
++  // Display sync can keep the previous surface in the compositor past
++  // vblank. Give it a spare, but keep the short queue for unsynced play.
++  const char* driver = std::getenv("RINKSIDE_MAC_DIRECT");
++  if (driver && std::string_view(driver) == "Metal4") {
++    const char* display_sync = std::getenv("XE_METAL_DISPLAY_SYNC");
++    const bool synced = !display_sync || *display_sync != '0';
++    const char* legacy = std::getenv("RINKSIDE_METAL4_LEGACY_PACING");
++    // The comparison rig requests the opposite queue depth at the same cap.
++    const bool compare = legacy && *legacy == '1';
++    layer.maximumDrawableCount = (synced != compare) ? 3 : 2;
++    REXLOG_INFO("MetalPresenter: Metal 4 drawable count {}", unsigned(layer.maximumDrawableCount));
++  }
+   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+   // We only render into the drawable and present it (no readback/sampling).
+   layer.framebufferOnly = YES;
+@@ -805,6 +817,22 @@
+         }
+       }
+     }];
++    // Measure submission to Core Animation presentation, excluding dropped
++    // drawables (zero presentedTime). Use the same uptime clock for both.
++    static const bool trace_presents = [] {
++      const char* driver = std::getenv("RINKSIDE_MAC_DIRECT");
++      const char* trace = std::getenv("RINKSIDE_FRAME_TIMES");
++      return driver && std::string_view(driver) == "Metal4" &&
++             trace && std::string_view(trace) == "1";
++    }();
++    if (trace_presents) {
++      const auto submitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
++      [drawable addPresentedHandler:^(id<MTLDrawable> item) {
++        const auto shown = uint64_t(item.presentedTime * 1e6);
++        std::fprintf(stderr, "MacPresent submit=%llu shown=%llu\n",
++                     (unsigned long long)submitted, (unsigned long long)shown);
++      }];
++    }
+     [command_buffer presentDrawable:drawable];
+     [command_buffer commit];
+     // REX_SCREENSHOT=<frame>[,<frame>...]: write the guest output the presenter just put up. This lives here rather than

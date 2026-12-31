@@ -200,7 +200,7 @@ def player_record(X, r, player_id):
         rec["attributesGoalie"] = gt.goalie_of(X["goalies"][p["playerid"]])
         rec["equipmentGoalie"] = {k: X["ggear"].get(p["playerid"], {}).get(k, 0) for k in gt.GOALIE_GEAR}
     elif p["playerid"] in X["skaters"]:
-        rec["attributesSkater"] = gt.skater_of(X["skaters"][p["playerid"]])
+        rec["attributesSkater"] = gt.skater_of(X["skaters"][p["playerid"]], b["position"])
         rec["equipmentSkater"] = {k: X["sgear"].get(p["playerid"], {}).get(k, 0) for k in gt.SKATER_GEAR}
     else:
         return None

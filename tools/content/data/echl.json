@@ -1,0 +1,332 @@
+[
+  {
+    "team": 736,
+    "art": 700,
+    "code": "ADK",
+    "city": "Adirondack",
+    "name": "Adirondack Thunder",
+    "kits": [
+      "adirondack_thunder/rbk/away/jersey_rbk_adirondack_thunder_away_player_team_brt_blueprint.dds",
+      "adirondack_thunder/rbk/home/jersey_rbk_adirondack_thunder_home_player_team_brt.dds"
+    ]
+  },
+  {
+    "team": 737,
+    "art": 701,
+    "code": "ALN",
+    "city": "Allen",
+    "name": "Allen Americans",
+    "kits": [
+      "allen_americans/rbk/away/jersey_rbk_allen_americans_away_coeff_2.dds",
+      "allen_americans/rbk/home/jersey_rbk_allen_americans_home_player_team_brt_2.dds"
+    ]
+  },
+  {
+    "team": 738,
+    "art": 702,
+    "code": "ATL",
+    "city": "Atlanta",
+    "name": "Atlanta Gladiators",
+    "kits": [
+      "atlanta_gladiators/rbk/away/jersey_rbk_atlanta_gladiators_away_coeff.dds",
+      "atlanta_gladiators/rbk/home/jersey_rbk_atlanta_gladiators_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 739,
+    "art": 703,
+    "code": "BLM",
+    "city": "Bloomington",
+    "name": "Bloomington Bison",
+    "kits": [
+      "bloomington_bison/rbk/away/jersey_rbk_bloomington_bison_away_player_team_brt_blueprint_2.dds",
+      "bloomington_bison/rbk/home/jersey_rbk_bloomington_bison_home_player_team_brt.dds"
+    ]
+  },
+  {
+    "team": 740,
+    "art": 704,
+    "code": "CIN",
+    "city": "Cincinnati",
+    "name": "Cincinnati Cyclones",
+    "kits": [
+      "cincinnati_cyclones/rbk/away/jersey_rbk_cincinnati_cyclones_away_player_team_brt_blueprint.dds",
+      "cincinnati_cyclones/rbk/home/jersey_rbk_cincinnati_cyclones_home_normal.dds"
+    ]
+  },
+  {
+    "team": 741,
+    "art": 705,
+    "code": "FLA",
+    "city": "Florida",
+    "name": "Florida Everblades",
+    "kits": [
+      "florida_everblades/rbk/away/jersey_rbk_florida_everblades_away_player_team_brt_blueprint.dds",
+      "florida_everblades/rbk/home/jersey_rbk_florida_everblades_home_player_team_brt_2.dds"
+    ]
+  },
+  {
+    "team": 742,
+    "art": 706,
+    "code": "FW",
+    "city": "Fort Wayne",
+    "name": "Fort Wayne Komets",
+    "kits": [
+      "fortwayne_komets/rbk/away/jersey_rbk_fortwayne_komets_away_coeff.dds",
+      "fortwayne_komets/rbk/home/jersey_rbk_fortwayne_komets_home_color_2.dds"
+    ]
+  },
+  {
+    "team": 743,
+    "art": 707,
+    "code": "GSO",
+    "city": "Greensboro",
+    "name": "Greensboro Gargoyles",
+    "kits": [
+      "greensboro_gargoyles/rbk/away/jersey_rbk_greensboro_gargoyles_away_coeff.dds",
+      "greensboro_gargoyles/rbk/home/jersey_rbk_greensboro_gargoyles_home_normal_2.dds"
+    ]
+  },
+  {
+    "team": 744,
+    "art": 708,
+    "code": "GVL",
+    "city": "Greenville",
+    "name": "Greenville Swamp Rabbits",
+    "kits": [
+      "greenville_swamprabbits/rbk/away/jersey_rbk_greenville_swamprabbits_away_player_team_brt.dds",
+      "greenville_swamprabbits/rbk/home/jersey_rbk_greenville_swamprabbits_home_color_2.dds"
+    ]
+  },
+  {
+    "team": 745,
+    "art": 709,
+    "code": "IDH",
+    "city": "Idaho",
+    "name": "Idaho Steelheads",
+    "kits": [
+      "idaho_steelheads/rbk/away/jersey_rbk_idaho_steelheads_away_color.dds",
+      "idaho_steelheads/rbk/home/jersey_rbk_idaho_steelheads_home_player_team_brt_blueprint.dds"
+    ]
+  },
+  {
+    "team": 746,
+    "art": 710,
+    "code": "IND",
+    "city": "Indy",
+    "name": "Indy Fuel",
+    "kits": [
+      "indy_fuel/rbk/away/jersey_rbk_indy_fuel_away_coeff_2.dds",
+      "indy_fuel/rbk/home/jersey_rbk_indy_fuel_home_color.dds"
+    ]
+  },
+  {
+    "team": 747,
+    "art": 711,
+    "code": "JAX",
+    "city": "Jacksonville",
+    "name": "Jacksonville Icemen",
+    "kits": [
+      "jacksonville_icemen/rbk/away/jersey_rbk_jacksonville_icemen_away_normal.dds",
+      "jacksonville_icemen/rbk/home/jersey_rbk_jacksonville_icemen_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 748,
+    "art": 712,
+    "code": "KAL",
+    "city": "Kalamazoo",
+    "name": "Kalamazoo Wings",
+    "kits": [
+      "kalamazoo_wings/rbk/away/jersey_rbk_kalamazoo_wings_away_player_team_brt_blueprint.dds",
+      "kalamazoo_wings/rbk/home/jersey_rbk_kalamazoo_wings_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 749,
+    "art": 713,
+    "code": "KC",
+    "city": "Kansas City",
+    "name": "Kansas City Mavericks",
+    "kits": [
+      "kansascity_mavericks/rbk/away/jersey_rbk_kansascity_mavericks_away_normal.dds",
+      "kansascity_mavericks/rbk/home/jersey_rbk_kansascity_mavericks_home_normal_2.dds"
+    ]
+  },
+  {
+    "team": 750,
+    "art": 714,
+    "code": "MNE",
+    "city": "Maine",
+    "name": "Maine Mariners",
+    "kits": [
+      "maine_mariners/rbk/away/jersey_rbk_maine_mariners_away_coeff_2.dds",
+      "maine_mariners/rbk/home/jersey_rbk_maine_mariners_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 751,
+    "art": 715,
+    "code": "NM",
+    "city": "New Mexico",
+    "name": "New Mexico Goatheads",
+    "kits": [
+      "new_mexico_goatheads/rbk/away/jersey_rbk_new_mexico_goatheads_away_coeff_2.dds",
+      "new_mexico_goatheads/rbk/home/jersey_rbk_new_mexico_goatheads_home_player_team_brt_blueprint.dds"
+    ]
+  },
+  {
+    "team": 752,
+    "art": 716,
+    "code": "NOR",
+    "city": "Norfolk",
+    "name": "Norfolk Admirals",
+    "kits": [
+      "norfolk_admirals/rbk/away/jersey_rbk_norfolk_admirals_away_normal_2.dds",
+      "norfolk_admirals/rbk/home/jersey_rbk_norfolk_admirals_home_player_team_brt.dds"
+    ]
+  },
+  {
+    "team": 753,
+    "art": 717,
+    "code": "ORL",
+    "city": "Orlando",
+    "name": "Orlando Solar Bears",
+    "kits": [
+      "orlando_solarbears/rbk/away/jersey_rbk_orlando_solarbears_away_color.dds",
+      "orlando_solarbears/rbk/home/jersey_rbk_orlando_solarbears_home_player_team_brt_blueprint_2.dds"
+    ]
+  },
+  {
+    "team": 754,
+    "art": 718,
+    "code": "RC",
+    "city": "Rapid City",
+    "name": "Rapid City Rush",
+    "kits": [
+      "rapidcity_rush/rbk/away/jersey_rbk_rapidcity_rush_away_player_team_brt_blueprint_2.dds",
+      "rapidcity_rush/rbk/home/jersey_rbk_rapidcity_rush_home_color_2.dds"
+    ]
+  },
+  {
+    "team": 755,
+    "art": 719,
+    "code": "REA",
+    "city": "Reading",
+    "name": "Reading Royals",
+    "kits": [
+      "reading_royals/rbk/away/jersey_rbk_reading_royals_away_coeff_2.dds",
+      "reading_royals/rbk/home/jersey_rbk_reading_royals_home_color_2.dds"
+    ]
+  },
+  {
+    "team": 756,
+    "art": 720,
+    "code": "SAV",
+    "city": "Savannah",
+    "name": "Savannah Ghost Pirates",
+    "kits": [
+      "savannah/rbk/away/jersey_rbk_savannah_away_color.dds",
+      "savannah/rbk/home/jersey_rbk_savannah_home_color_2.dds"
+    ]
+  },
+  {
+    "team": 757,
+    "art": 721,
+    "code": "SC",
+    "city": "South Carolina",
+    "name": "South Carolina Stingrays",
+    "kits": [
+      "southcarolina_stingrays/rbk/away/jersey_rbk_southcarolina_stingrays_away_coeff.dds",
+      "southcarolina_stingrays/rbk/home/jersey_rbk_southcarolina_stingrays_home_player_team_brt_blueprint.dds"
+    ]
+  },
+  {
+    "team": 758,
+    "art": 722,
+    "code": "TAH",
+    "city": "Tahoe",
+    "name": "Tahoe Knight Monsters",
+    "kits": [
+      "tahoe_knight_monsters/rbk/away/jersey_rbk_tahoe_knight_monsters_away_normal_2.dds",
+      "tahoe_knight_monsters/rbk/home/jersey_rbk_tahoe_knight_monsters_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 759,
+    "art": 723,
+    "code": "TOL",
+    "city": "Toledo",
+    "name": "Toledo Walleye",
+    "kits": [
+      "toledo_walleye/rbk/away/jersey_rbk_toledo_walleye_away_player_team_brt_2.dds",
+      "toledo_walleye/rbk/home/jersey_rbk_toledo_walleye_home_normal_2.dds"
+    ]
+  },
+  {
+    "team": 760,
+    "art": 724,
+    "code": "TRE",
+    "city": "Trenton",
+    "name": "Trenton Ironhawks",
+    "kits": [
+      null,
+      null
+    ]
+  },
+  {
+    "team": 761,
+    "art": 725,
+    "code": "TR",
+    "city": "Trois-Rivières",
+    "name": "Trois-Rivières Lions",
+    "kits": [
+      "qc_trois_rivieres_lions/rbk/away/jersey_rbk_qc_trois_rivieres_lions_away_normal.dds",
+      "qc_trois_rivieres_lions/rbk/home/jersey_rbk_qc_trois_rivieres_lions_home_coeff_2.dds"
+    ]
+  },
+  {
+    "team": 762,
+    "art": 726,
+    "code": "TUL",
+    "city": "Tulsa",
+    "name": "Tulsa Oilers",
+    "kits": [
+      "tulsa_oilers/rbk/away/jersey_rbk_tulsa_oilers_away_color.dds",
+      "tulsa_oilers/rbk/home/jersey_rbk_tulsa_oilers_home_player_team_brt.dds"
+    ]
+  },
+  {
+    "team": 763,
+    "art": 727,
+    "code": "WHL",
+    "city": "Wheeling",
+    "name": "Wheeling Nailers",
+    "kits": [
+      "wheeling_nailers/rbk/away/jersey_rbk_wheeling_nailers_away_coeff.dds",
+      "wheeling_nailers/rbk/home/jersey_rbk_wheeling_nailers_home_normal.dds"
+    ]
+  },
+  {
+    "team": 764,
+    "art": 728,
+    "code": "WIC",
+    "city": "Wichita",
+    "name": "Wichita Thunder",
+    "kits": [
+      "wichita_thunder/rbk/away/jersey_rbk_wichita_thunder_away_normal.dds",
+      "wichita_thunder/rbk/home/jersey_rbk_wichita_thunder_home_coeff.dds"
+    ]
+  },
+  {
+    "team": 765,
+    "art": 729,
+    "code": "WOR",
+    "city": "Worcester",
+    "name": "Worcester Railers",
+    "kits": [
+      "worcester_railers/rbk/away/jersey_rbk_worcester_railers_away_normal.dds",
+      "worcester_railers/rbk/home/jersey_rbk_worcester_railers_home_coeff.dds"
+    ]
+  }
+]

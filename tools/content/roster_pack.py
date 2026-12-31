@@ -144,7 +144,7 @@ def mod_files(game):
                   and not re.fullmatch(r"[tr]9000\d\.big", p.name))
 
 
-def build(game, rels, name, say=print, mods=None):
+def build(game, rels, name, say=print, mods=None, overrides=None):
     """The pack (bytes) that makes `rels` (files in `mods`, default <game>/_mods) from the
     game's files."""
     mods = pathlib.Path(mods) if mods else game / "_mods"
@@ -154,7 +154,7 @@ def build(game, rels, name, say=print, mods=None):
         if source is None:
             raise SystemExit(f"{rel}: the game has no such file and no template for it")
         old = (game / "_compiled" / source).read_bytes()
-        new = (mods / rel).read_bytes()
+        new = overrides[rel] if overrides and rel in overrides else (mods / rel).read_bytes()
         ops = [(1, new)] if rel.startswith(AUDIO) else delta(old, new)
         assert apply(old, ops) == new
         for op in ops:
@@ -178,10 +178,16 @@ def main():
     ap.add_argument("--game", required=True, help="the game folder (holds _compiled and _mods)")
     ap.add_argument("--name", required=True, help="the pack's name shown in the launcher")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--expansion", action="store_true", help="include the community ECHL and NCAA release")
     args = ap.parse_args()
     game = pathlib.Path(args.game)
     rels = [r for r in mod_files(game) if not r.startswith(MEDIA)]
-    data = build(game, rels, args.name)
+    overrides = {}
+    if args.expansion:
+        import expansion
+        overrides = expansion.roster_files(game)
+        rels = sorted(set(rels) | overrides.keys())
+    data = build(game, rels, args.name, overrides=overrides)
     pathlib.Path(args.out).write_bytes(data)
     print(f"wrote {args.out} ({len(data)} bytes)")
 

@@ -204,6 +204,30 @@ Bytes WithGearPages(const Bytes &original) {
       a.Reg(4).Int(2).Var("cafe").Mem("utility").Mem("ArrayUtil").CallAny("Merge").Set(4);
       a.Bind(stock);
       a.Reg(4).Reg(3).Int(2).Reg(1).CallAnyPop("rsToggle0");
+      OnEvent(a, "EVENT_RS_LINEUP_READ", "rsReread");
+    });
+
+    // The lineup was read again because it changed outside this screen (hut_squad_reload.cpp): draw it. Not over an open menu of a card,
+    // nor on another club's lineup.
+    Method(a, "rsReread", {}, 3, [&] {
+      const unsigned show = a.Label(), out = a.Label();
+      a.Reg(1).Mem("mHutLineup").Op({K::kNot});
+      a.Branch(K::kIf, out);
+      OnEvent(a, "EVENT_RS_LINEUP_READ", "rsReread");  // a listener hears one event
+      a.Int(0).Reg(1).Mem("mHutLineup").CallAny("GetIsReadOnly");
+      a.Branch(K::kIf, out);
+      for (const char *state : {"STATE_SCREEN", "STATE_DOCK"}) {
+        a.Reg(1).Mem("mCurrentState");
+        screen();
+        a.Mem(state).Op({K::kEquals});
+        a.Branch(K::kIf, show);
+      }
+      a.Branch(K::kJump, out);
+      a.Bind(show);
+      a.Int(0).Reg(1).Mem("mHutLineup").CallAnyPop("_InitDockRoster");
+      a.Int(0).Reg(1).CallAnyPop("RefreshDock");
+      a.Int(0).Reg(1).CallAnyPop("_OnToggleChanged");  // as after a turn of the page: RefreshScreen leaves the cards on the ice
+      a.Bind(out);
     });
 
     Method(a, "_ShowCardOptions", {"card"}, 4, [&] {

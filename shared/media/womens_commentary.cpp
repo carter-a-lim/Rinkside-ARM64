@@ -1,4 +1,5 @@
 #include "shared/media/womens_commentary.h"
+#include "online/client/match/match_rules.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -74,6 +75,10 @@ bool ParseBank(const std::vector<uint8_t>& data, Bank& result) {
   return next == data.size();
 }
 
+bool PlayByPlay(uint8_t* base, uint32_t module) {
+  return (REX_LOAD_U32(module + 4) >> 16) == 0x79b7;
+}
+
 // Only use arguments from the event currently building this sentence.
 struct Event {
   uint32_t trigger, arguments, count;
@@ -82,7 +87,7 @@ thread_local Event pending{};
 
 Event CurrentEvent(PPCContext& ctx, uint8_t* base) {
   if (bank.empty() || !ctx.r3.u32 || !ctx.r4.u32 || !ctx.r5.u32) return {};
-  if (REX_LOAD_U32(ctx.r3.u32 + 4) >> 16 != 0x79b7) return {};  // English play-by-play
+  if (!PlayByPlay(base, ctx.r3.u32)) return {};  // English play-by-play
   const auto trigger = REX_LOAD_U32(ctx.r4.u32 + 364);
   if (!trigger || REX_LOAD_U32(trigger + 4) != ctx.r5.u32) return {};
   const auto descriptor = REX_LOAD_U32(trigger);
@@ -136,6 +141,14 @@ void nhl::commentary::Initialize(const std::filesystem::path& game) {
 
 REX_EXTERN(__imp__sub_82460570);
 REX_HOOK_RAW(sub_82460570) {
+  // The broadcast and arena announcer have different speech modules.
+  // Decline the broadcast just as a failed sentence lookup does. The
+  // dispatcher (8245D4EC) checks +228 before starting a voice.
+  if (nhl::online::ArcadeThrees() && ctx.r3.u32 && ctx.r4.u32 &&
+      PlayByPlay(base, ctx.r3.u32)) {
+    REX_STORE_U8(ctx.r4.u32 + 228, 0);
+    return;
+  }
   auto previous = std::exchange(pending, CurrentEvent(ctx, base));
   __imp__sub_82460570(ctx, base);
   pending = previous;

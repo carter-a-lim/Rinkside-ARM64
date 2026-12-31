@@ -28,7 +28,7 @@ namespace {
 
 constexpr uint32_t kGameData = 0x83BFE99C;          // u32: gd (+0x68 / +0x6C the lineups, +124 / +128 the team tables)
 constexpr uint32_t kUsers = 0x83C172EC + 4;         // u32[12]
-constexpr uint32_t kRecord = 208;                   // a user, as sub_8313DF60 copies one
+constexpr uint32_t kRecord = 208, kOwner = 92;      // a user, as sub_8313DF60 copies one (+92: 0 this copy's own)
 constexpr uint32_t kEntry = 48, kHeld = 0x28;       // a lineup entry: code, name (+4), the skater it holds
 constexpr uint32_t kRoster = 556, kPlayer = 624, kNameSize = 25;  // a team table's player: first name, last name
 constexpr uint8_t kPosition[6] = {4, 5, 3, 2, 1, 0};  // by entry (C, RW, LW, RD, LD, G): G 0, LD 1, RD 2, LW 3, C 4, RW 5
@@ -40,6 +40,23 @@ int g_own = -1;           // while a report is made: this copy's own place in th
 uint32_t g_records = 0;   // guest memory for the twelve
 
 }  // namespace
+
+bool nhl::midjoin::LineupUser(uint8_t* base, uint32_t user, uint32_t team, uint32_t e) {
+  const uint32_t gd = REX_LOAD_U32(kGameData);
+  const uint32_t lineup = gd ? REX_LOAD_U32(gd + 0x68 + 4 * team) : 0, table = gd ? REX_LOAD_U32(gd + 124 + 4 * team) : 0;
+  if (!lineup || !table) return false;
+  const uint32_t at = lineup + kEntry * e, code = REX_LOAD_U32(at), held = REX_LOAD_U32(at + kHeld);
+  if (code == 0xFFFFFFFF || held >= 20) return false;
+  std::memcpy(REX_RAW_ADDR(user), REX_RAW_ADDR(at + 4), 16);
+  std::memcpy(REX_RAW_ADDR(user + 32), REX_RAW_ADDR(table + kRoster + kPlayer * held), kNameSize);
+  std::memcpy(REX_RAW_ADDR(user + 57), REX_RAW_ADDR(table + kRoster + kPlayer * held + kNameSize), kNameSize);
+  REX_STORE_U32(user + 84, team);
+  REX_STORE_U32(user + 88, e);
+  REX_STORE_U32(user + kOwner, code == 0 ? 0 : 0xFFFFFFFF);
+  REX_STORE_U32(user + 100, kPosition[e]);
+  REX_STORE_U32(user + 108, held);
+  return true;
+}
 
 static void MakeReport(PPCContext& ctx, uint8_t* base) {
   const uint32_t gd = REX_LOAD_U32(kGameData);
@@ -54,21 +71,11 @@ static void MakeReport(PPCContext& ctx, uint8_t* base) {
   }
   int n = 0;
   for (uint32_t team = 0; team < 2; ++team) {
-    const uint32_t lineup = REX_LOAD_U32(gd + 0x68 + 4 * team), table = REX_LOAD_U32(gd + 124 + 4 * team);
-    for (uint32_t e = 0; lineup && table && e < 6; ++e) {
-      const uint32_t at = lineup + kEntry * e, code = REX_LOAD_U32(at), held = REX_LOAD_U32(at + kHeld);
-      if (code == 0xFFFFFFFF || held >= 20) continue;
+    for (uint32_t e = 0; e < 6; ++e) {
       const uint32_t user = g_records + kRecord * uint32_t(n);
-      std::memcpy(REX_RAW_ADDR(user), REX_RAW_ADDR(at + 4), 16);
-      std::memcpy(REX_RAW_ADDR(user + 32), REX_RAW_ADDR(table + kRoster + kPlayer * held), kNameSize);
-      std::memcpy(REX_RAW_ADDR(user + 57), REX_RAW_ADDR(table + kRoster + kPlayer * held + kNameSize), kNameSize);
-      REX_STORE_U32(user + 84, team);
-      REX_STORE_U32(user + 88, e);
-      REX_STORE_U32(user + 92, code == 0 ? 0 : 0xFFFFFFFF);
-      REX_STORE_U32(user + 100, kPosition[e]);
-      REX_STORE_U32(user + 108, held);
+      if (!nhl::midjoin::LineupUser(base, user, team, e)) continue;
       REX_STORE_U32(kUsers + 4 * uint32_t(n), user);
-      if (code == 0) g_own = n;
+      if (REX_LOAD_U32(user + kOwner) == 0) g_own = n;
       ++n;
     }
   }

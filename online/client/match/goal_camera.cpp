@@ -20,6 +20,7 @@
 #include "online/client/match/scorer_banner.h"
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/network/online.h"
+#include "shared/gameplay/arcade_threes.h"
 
 REX_EXTERN(__imp__sub_83467E18);
 REX_EXTERN(__imp__sub_836673D8);
@@ -275,7 +276,9 @@ bool Armed() { return g_armed.load(std::memory_order_relaxed); }
 extern "C" REX_FUNC(sub_83467E18) {
   const uint32_t director = ctx.r3.u32;
   // The render copy, written again for each frame; the snapshots and the sim's own cut-in keep theirs.
-  if (nhl::goal_camera::Frame(base, director)) REX_STORE_U8(director + nhl::goal_camera::kCutInLive, 0);
+  // A possession restart otherwise shows the faceoff cutaway until the puck is live.
+  if (nhl::goal_camera::Frame(base, director) || nhl::arcade::HoldingFormation(base))
+    REX_STORE_U8(director + nhl::goal_camera::kCutInLive, 0);
   __imp__sub_83467E18(ctx, base);
 }
 

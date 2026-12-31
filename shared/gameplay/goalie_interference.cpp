@@ -7,6 +7,9 @@
 // goal. shared/gameplay/goalie_interference.gen.cpp (tools/codegen/goalie_interference_gen.py) holds every type 13
 // call. Same code on every copy, so online games stay in step.
 
+#include "online/client/match/match_rules.h"
+#include "shared/gameplay/arcade_threes.h"
+
 #include <cstdint>
 #include <cstdlib>
 
@@ -35,6 +38,7 @@ extern "C" uint32_t nhl_goalie_interference_hold(uint8_t* base, uint32_t offende
 // as controller 0 for the call. The goal's call (sub_83488448, may_hold 0) is left alone.
 REX_EXTERN(__imp__sub_83485BD0);
 extern "C" REX_FUNC(sub_83485BD0) {
+  if (nhl::online::ArcadeThrees()) return nhl::arcade::Penalty(ctx, base);
   static const bool as_human = [] {
     const char* v = std::getenv("NHL_TEST_GI_HUMAN");
     return v && *v == '1';

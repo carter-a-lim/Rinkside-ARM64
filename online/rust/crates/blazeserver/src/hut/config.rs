@@ -220,6 +220,11 @@ fn awards(m: &[(String, Node)]) -> Result<Awards, String> {
 }
 
 impl Pack {
+    /// How many cards it holds.
+    pub fn size(&self) -> i64 {
+        self.loot.guaranteed.iter().map(|c| c.count).chain(self.loot.randomized.iter().map(|r| r.count)).sum()
+    }
+
     /// What the store shows (C# `Pack.StorePackTypeData`), C#'s casts kept.
     pub fn store_data(&self) -> StorePackTypeData {
         StorePackTypeData {

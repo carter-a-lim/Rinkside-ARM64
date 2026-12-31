@@ -156,7 +156,7 @@ fn hut_phase(c: &mut client::Client, i: usize, packs: usize, tally: &Mutex<Tally
         .with("RGK", 60u8).with("ROFF", 70u8).with("COPY", 0u8))?;
     call("squad_load", "squadLoad", Struct::new().with("SQID", saved.body.int("SQID").unwrap_or(0)))?;
     call("is_search", "ISSearch", Struct::new().with("CTYP", -1).with("CAT", 0).with("LEAG", -1).with("POS", -1).with("TEAM", -1)
-        .with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", 0).with("STRT", 0))?;
+        .with("NAT", -1).with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", 0).with("STRT", 0))?;
     tally.lock().unwrap().hut_done += 1;
     Ok(())
 }

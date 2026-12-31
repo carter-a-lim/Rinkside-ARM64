@@ -91,15 +91,12 @@ struct Reply {
   Json body;
 };
 
-// One authenticated JSON request to the match server.
-Reply Request(const Server& server, const std::string& token, const wchar_t* method,
-              const std::wstring& path, const std::string& body = "", DWORD timeout_ms = kTimeoutMs) {
-  Reply reply;
+// One authenticated request to the match server: the answer as it came.
+Answer RawRequest(const Server& server, const std::string& token, const wchar_t* method, const std::wstring& path,
+                  const std::string& body, DWORD timeout_ms, size_t limit) {
+  Answer reply;
 #ifdef __APPLE__
-  std::string text;
-  reply.status = nhl::mac::CommunityRequest(method, path, body, text);
-  reply.body = Json::parse(text, nullptr, false);
-  if (reply.body.is_discarded()) reply.body = Json();
+  reply.status = nhl::mac::CommunityRequest(method, path, body, reply.text);
   return reply;
 }
 #else
@@ -117,30 +114,36 @@ Reply Request(const Server& server, const std::string& token, const wchar_t* met
   std::wstring headers = L"Content-Type: application/json\r\nAuthorization: Bearer ";
   headers.append(token.begin(), token.end());
   headers += L"\r\n";
-  DWORD size = sizeof(reply.status);
+  DWORD status = 0, size = sizeof(status);
   if (!WinHttpSendRequest(request, headers.c_str(), DWORD(-1),
                           body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
                           DWORD(body.size()), DWORD(body.size()), 0) ||
       !WinHttpReceiveResponse(request, nullptr) ||
       !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                           WINHTTP_HEADER_NAME_BY_INDEX, &reply.status, &size,
+                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
                            WINHTTP_NO_HEADER_INDEX)) {
-    reply.status = 0;
     return reply;
   }
-  std::string text;
+  reply.status = status;
   for (;;) {
     char bytes[4096];
     DWORD read = 0;
     if (!WinHttpReadData(request, bytes, sizeof(bytes), &read) || !read) break;
-    if (text.size() + read > kLimit) break;
-    text.append(bytes, read);
+    if (reply.text.size() + read > limit) break;
+    reply.text.append(bytes, read);
   }
-  reply.body = Json::parse(text, nullptr, false);
-  if (reply.body.is_discarded()) reply.body = Json();
   return reply;
 }
 #endif
+
+// The same, its answer read as JSON.
+Reply Request(const Server& server, const std::string& token, const wchar_t* method,
+              const std::wstring& path, const std::string& body = "", DWORD timeout_ms = kTimeoutMs) {
+  const Answer raw = RawRequest(server, token, method, path, body, timeout_ms, kLimit);
+  Reply reply{raw.status, Json::parse(raw.text, nullptr, false)};
+  if (reply.body.is_discarded()) reply.body = Json();
+  return reply;
+}
 int IntOr(const Json& j, const char* key, int fallback = 0) {
   auto it = j.find(key);
   return it != j.end() && it->is_number() ? it->get<int>() : fallback;
@@ -737,6 +740,13 @@ std::string UnlockCardSecret(const std::string& code, std::string* id) {
   }
   if (r.status == 0) return "can't reach the server";
   return StringOr(r.body, "error", "the server said no (" + std::to_string(r.status) + ")");
+}
+
+Answer Ask(const std::string& path, const std::string& body) {
+  Client& c = TheClient();
+  if (!c.Available()) return {};
+  return RawRequest(c.Endpoint(), c.Token(), body.empty() ? L"GET" : L"POST", std::wstring(path.begin(), path.end()), body,
+                    3 * kTimeoutMs, 8 * 1024 * 1024);
 }
 
 bool PostActivity(const std::string& mode, bool in_match) {

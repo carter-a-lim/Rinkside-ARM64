@@ -20,6 +20,9 @@ void Sample(uint32_t pad, const State& s) {
          int16_t(g.thumb_ly), int16_t(g.thumb_rx), int16_t(g.thumb_ry));
 }
 
+// Rising edges per controller for A, B, X and Y (indices 0 to 3).
+uint32_t FacePresses(unsigned pad, unsigned button);
+
 // Actions of every pad since the process started; take a difference for a match.
 uint32_t Count();
 

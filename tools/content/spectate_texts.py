@@ -32,6 +32,8 @@ TEXTS = {
     "RS_STOP_SPECTATING": "Stop Spectating",
     "RS_STOP_SPECTATING_CONFIRM": "Stop spectating this match and return to the menus?",
     # Create Session, under Use EASHL Player (online/client/lobby/session_settings.cpp).
+    "RS_ARCADE_THREES": "Arcade Threes",
+    "RS_DROP_IN_FORMAT_HELP": "Choose 5 vs 5, outdoor 3 vs 3 or Arcade Threes. Arcade uses created pros, three-minute periods and MoneyPucks. First to 7 wins.",
     "RS_MID_JOINS": "Allow Mid-Game Joining",
     "RS_MID_JOINS_HELP": "On: players can join open positions while the game is being played. Off: nobody can join once it has started.",
     # Joining the match from the spectator's pause menu (online/client/spectating/seat_request.cpp): the

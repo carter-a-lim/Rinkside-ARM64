@@ -2,6 +2,7 @@
 #include "generated/default/nhllegacy_init.h"
 
 #include "shared/media/vp6_bridge.h"
+#include "shared/media/threes_wipe.h"
 
 #include <atomic>
 #include <chrono>
@@ -395,7 +396,12 @@ extern "C" REX_FUNC(sub_8277CC98) {
     const char* e = std::getenv("NHL_VP6_BRIDGE");
     return !e || !*e || *e != '0';  // default ON (NHL_VP6_BRIDGE=0 opts out)
   }();
-  if (!log_on && !pat_on && !bridge_on) {
+#ifdef NHL_HAVE_VULKAN_BACKEND
+  const int frame = ctx.r6.u32 == 1024 && ctx.r7.u32 == 512 ? nhl::arcade::MovieFrame(ctx) : -1;
+#else
+  constexpr int frame = -1;
+#endif
+  if (!log_on && !pat_on && !bridge_on && frame < 0) {
     __imp__sub_8277CC98(ctx, base);
     return;
   }
@@ -428,6 +434,9 @@ extern "C" REX_FUNC(sub_8277CC98) {
     Vp6BridgePublish(host(desc[4]), host(desc[5]), host(desc[6]), r6, r7, yp,
                      cp);
   }
+#ifdef NHL_HAVE_VULKAN_BACKEND
+  if (frame >= 0) nhl::arcade::DrawThreesWipe(base, r9, frame);
+#endif
   if (pat_on && r6 >= 320 && r7 >= 180) {
     // Overwrite the published Y plane (desc[4] per +16) with a gradient and
     // flatten chroma (desc[5]/desc[6]) to neutral - if the movie shows this

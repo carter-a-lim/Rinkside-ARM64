@@ -142,6 +142,7 @@
   .live b { color: var(--ink); font-weight: 800; }
   .hero h1 { margin: 22px 0 0 -.05em; font-size: clamp(64px, 9vw, 148px); font-weight: 800; line-height: .84; letter-spacing: -.055em; }
   .hero .line { margin-top: 26px; font-size: clamp(20px, 2.2vw, 28px); font-weight: 600; line-height: 1.25; letter-spacing: -.02em; max-width: 26ch; }
+  .hero .totals { margin-top: 14px; min-height: 1.5em; font-size: 16px; line-height: 1.5; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .hero .go { margin-top: 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; }
   .hero .go a.other { font-size: 15px; font-weight: 600; color: var(--ink-2); text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: .25em; }
   .hero .go a.other:hover { color: var(--ink); }
@@ -199,14 +200,28 @@
   @media (prefers-reduced-motion: reduce) { .queue .dot { animation: none; } }
   .game .room-count { font-size: 14px; font-weight: 700; }
   .game .live { color: var(--good); }
-  .scoreboard { display: grid; gap: 4px; margin-top: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--rule); }
-  .b-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-  .b-row .abbr { font-size: 15px; font-weight: 800; letter-spacing: .04em; }
-  .b-row .team { font-size: 14px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .b-row .goals { font-size: 32px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-  .b-row.trail .abbr, .b-row.trail .goals { color: var(--ink-3); }
-  /* Goals so far, in the board's columns: team, when, the score after it. */
-  .goal-list { list-style: none; padding: 0 0 12px; margin-top: 12px; display: grid; gap: 2px; border-bottom: 1px solid var(--rule); font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  /* Games: team games and one-on-ones each in their own grid, whose rows are all as tall as its
+     tallest card, so every card has one size. */
+  .game-group { margin-top: 28px; font-size: 16px; color: var(--ink-2); }
+  .game-group:first-child { margin-top: 16px; }
+  .game-group + .rooms { margin-top: 12px; }
+  #games .rooms { grid-auto-rows: 1fr; }
+  #games .rooms.team { grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
+  #games .room { min-width: 0; min-height: 0; }
+  .scoreboard { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 14px; margin-top: 18px; }
+  .b-team { min-width: 0; }
+  .b-team .abbr { display: block; font-size: 19px; font-weight: 800; line-height: 1.2; letter-spacing: .03em; }
+  .b-team .team { display: block; font-size: 14px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .b-score + .b-team { text-align: right; }
+  .b-score { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--ink-3); }
+  .b-score b, .in-lobby b { font-size: 36px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .b-team.trail .abbr, .b-score .trail { color: var(--ink-3); }
+  .in-lobby b { margin-right: 3px; }
+  .in-lobby { margin-top: 18px; font-size: 14px; color: var(--ink-2); }
+  /* The two rosters face each other, the home side mirrored. */
+  .rosters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  /* Goals so far, the last one first: team, when, the score after it. Three show, the rest scroll. */
+  .goal-list { list-style: none; padding: 12px 0 0; margin-top: 16px; display: grid; align-content: start; grid-auto-rows: 20px; gap: 2px; height: 77px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; border-top: 1px solid var(--rule); font-size: 13px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .goal-list li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; }
   .goal-list b { font-weight: 800; letter-spacing: .04em; color: var(--ink-2); }
   .goal-list .after { font-weight: 700; color: var(--ink-2); }
@@ -215,16 +230,16 @@
   .versus .vs { align-self: center; font-size: 13px; font-weight: 800; letter-spacing: .08em; color: var(--ink-3); }
   .side h4 { margin: 0 0 8px; font-size: 14px; font-weight: 800; overflow-wrap: anywhere; }
   .side .people { margin-top: 0; flex-direction: column; align-items: flex-start; }
+  .side .people li { max-width: 100%; }
   .side.right { text-align: right; } .side.right .people { align-items: flex-end; }
   /* The right side mirrored (name, then picture), so its pictures line up along the edge. */
   .side.right .people a { flex-direction: row-reverse; }
   /* Watching: a game card's how-to line, watcher count and Live rink button, and the rink itself (metres, x along
      the length; markings at their NHL distances from centre ice). */
-  .watch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: auto; padding-top: 18px; }
+  .game-foot { margin-top: auto; padding-top: 8px; }
+  .watch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 16px; }
   .watch-row .pill { min-height: 44px; }
   .watch-row .count { font-size: 13px; font-weight: 700; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-  .watch-how { margin-top: auto; padding-top: 18px; font-size: 14px; color: var(--ink-2); }
-  .watch-how + .watch-row { margin-top: 0; padding-top: 10px; }
   .watch-note { margin-top: 14px; max-width: 64ch; font-size: 14px; color: var(--ink-2); }
   .watch-note a { font-weight: 700; color: var(--ink); text-underline-offset: .2em; }
   .rink-panel { margin-top: 16px; }
@@ -239,8 +254,6 @@
   .rink .red { stroke: var(--red); } .rink .blue { stroke: var(--blue); }
   .rink .p0 { fill: var(--blue); } .rink .p1 { fill: var(--red); } .rink .puck { fill: var(--ink); }
   .room { display: flex; flex-direction: column; min-height: 168px; }
-  #games { align-items: start; }
-  #games .room { min-height: 0; }
   .room-head { display: flex; align-items: baseline; gap: 12px; }
   .room-head h3 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .room-count { font-size: 15px; font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -252,11 +265,25 @@
   .room .people { margin-top: 18px; gap: 10px 18px; }
   .room .people a { flex-direction: row; padding: 0; background: none; box-shadow: none; font-size: 15px; }
   .room .people a:hover { box-shadow: none; text-decoration: underline; text-underline-offset: .2em; }
-  .room .scoreboard .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); margin-top: 6px; }
-  .scoreboard.teams:last-child { padding-bottom: 0; border-bottom: 0; }
-  .scoreboard.teams .people + .b-row, .scoreboard.teams .b-row + .b-row { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }
-  .people li:has(.pos) { display: inline-flex; align-items: center; gap: 8px; }
-  .people .pos { box-sizing: border-box; width: 32px; padding: 4px 0; border-radius: 6px; background: var(--rule); font-size: 11px; font-weight: 800; line-height: 1; letter-spacing: .03em; text-align: center; color: var(--ink-2); }
+  #games .people li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #games .people a { min-width: 0; }
+  #games .people a > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #games .rosters .people { display: grid; align-content: start; margin-top: 0; }
+  .rosters .people + .people li, #games .rosters .people + .people a { flex-direction: row-reverse; }
+  /* No teams yet: everyone in the lobby and its open spots, in two columns. */
+  .team .game > .people { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* On a phone the names get the pictures' room, and cards one below the other keep their own height. */
+  @media (max-width: 560px) {
+    #games .rooms { grid-auto-rows: auto; }
+    #games .room { padding: 22px 18px; }
+    #games .room .kind { font-size: 15px !important; }
+    #games .rosters { gap: 12px; }
+    #games .team .rosters .av { display: none; }
+    #games .team .rosters .people a { font-size: 14px; }
+  }
+  .people .free { font-size: 15px; font-weight: 500; color: var(--ink-3); }
+  .people .free .av { background: none; border: 1.5px dashed var(--rule-2); }
+  .people .pos { box-sizing: border-box; flex: none; width: 32px; padding: 4px 0; border-radius: 6px; background: var(--rule); font-size: 11px; font-weight: 800; line-height: 1; letter-spacing: .03em; text-align: center; color: var(--ink-2); }
   .room .rest { margin: 16px 0 0; font-size: 13px; font-weight: 600; color: var(--ink-3); }
   .room .rest + .people { margin-top: 8px; }
   .room .people small { font-size: 12px; font-weight: 600; color: var(--ink-3); margin-left: 2px; }
@@ -283,6 +310,21 @@
   .name { text-decoration: none; font-weight: 600; }
   .name:hover { text-decoration: underline; text-underline-offset: .2em; }
   .won { font-weight: 800; }
+  /* Versus and EASHL are pages of their own; the rest is the front page. */
+  #home:not([data-page]) :is(#versus, #eashl), #home[data-page] > header, #home[data-page] main > section { display: none; }
+  #home[data-page="versus"] main > #versus, #home[data-page="eashl"] main > #eashl { display: block; }
+  #home[data-page] main > section { padding-top: 48px; }
+  .links a[aria-current="page"] { background: var(--ground-2); color: var(--ink); }
+  .results { margin-top: 16px; } .results td { vertical-align: middle; }
+  .results .score { text-align: center; white-space: nowrap; } .results td.score { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; } .results .score small { display: block; font-size: 11px; font-weight: 600; color: var(--ink-3); }
+  .results .by { display: block; font-size: 13px; font-weight: 500; color: var(--ink-3); } .results .side { overflow-wrap: anywhere; }
+  .more { margin-top: 16px; }
+  .tops { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+  .tops .card { display: flex; flex-direction: column; text-decoration: none; transition: transform .35s var(--spring), background-color .2s; } .tops .card:hover { transform: translateY(-4px); background: var(--hover); }
+  .tops .kind { font-size: 20px; } .tops small { font-size: 13px; color: var(--ink-3); }
+  .tops ol { list-style: none; padding: 0; margin: 16px 0 20px; display: grid; gap: 8px; } .tops li { display: flex; gap: 10px; font-weight: 600; } .tops li i { width: 14px; font-style: normal; font-weight: 800; color: var(--ink-3); }
+  .tops li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tops li b { font-variant-numeric: tabular-nums; }
+  .tops .see { margin-top: auto; } .tops .see::after { content: " \2192"; color: var(--red); }
   .gain { color: var(--good); font-weight: 700; } .loss { color: var(--bad); font-weight: 700; }
   .rk { font-weight: 700; font-size: 14px; }
 
@@ -433,14 +475,13 @@
 
   /* --- Smaller screens --- */
   @media (max-width: 1140px) { .nav .brand { margin-right: 6px; } .links { gap: 0; } .links a { padding: 0 7px; font-size: 14px; white-space: nowrap; } }
-  @media (max-width: 1010px) { .links { display: none; } }
+  @media (max-width: 1010px) { .nav .wrap { flex-wrap: wrap; height: auto; padding-top: 10px; } .links { order: 9; width: 100%; height: 44px; align-items: center; overflow-x: auto; scrollbar-width: none; } .links a { white-space: nowrap; } .links li { flex: none; } html { scroll-padding-top: 116px; } }
   @media (max-width: 980px) {
-    .links { display: none; }
     .hero .wrap { grid-template-columns: 1fr; gap: 40px; }
     .ice { width: min(56vw, 340px); justify-self: center; }
     .two, .p-grid { grid-template-columns: 1fr; }
     .ranks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .steps { grid-template-columns: 1fr; }
+    .steps, .tops { grid-template-columns: 1fr; }
     .facts { grid-template-columns: 1fr; }
     .band { grid-template-columns: 1fr; }
     footer .wrap { grid-template-columns: 1fr; }
@@ -456,6 +497,8 @@
     .p-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hide-sm { display: none; }
     .table-box { padding: 4px 14px; }
+    .results th:first-child, .results td:first-child, .results th:last-child { display: none; } .results tr { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; border-top: 1px solid var(--rule); } .results thead tr { border: 0; } .results td, .results th { border: 0; } .results td { height: auto; padding-top: 10px; } .results td.side { white-space: normal; }
+    .results td.msg { display: block; grid-column: 1 / -1; } .results td.when { display: block; grid-column: 1 / -1; padding: 4px 0 10px; text-align: center; font-size: 12px; } .results td.when .kind { display: inline-flex; }
     .nav .pill.dl span { display: none; }
     .me-chip span { display: none; }
     .nav .wrap { gap: 6px; }
@@ -489,10 +532,9 @@
     <ul class="links">
       <li><a href="#online" data-home>Online</a></li>
       <li><a href="#lobbies" data-home>Lobbies</a></li>
-      <li><a href="#standings" data-home>Standings</a></li>
-      <li><a href="#clubs" data-home>Clubs</a></li>
-      <li><a href="#results" data-home>Results</a></li>
-      <li><a href="https://rinkside-hut-db.vercel.app/" title="HUT cards">HUT</a></li>
+      <li><a href="#versus" data-home>Versus</a></li>
+      <li><a href="#eashl" data-home>EASHL</a></li>
+      <li><a href="hut">HUT</a></li>
       <li><a href="#start" data-home>Get started</a></li>
       <li id="navAdmin" hidden><a href="/admin">Admin</a></li>
     </ul>
@@ -516,6 +558,7 @@
       <p class="live"><span class="dot" aria-hidden="true"></span><span id="live">Checking who's online</span></p>
       <h1>RinkSide</h1>
       <p class="line">NHL Legacy for the Xbox 360, on your PC, with online play.</p>
+      <p class="totals" id="totals"></p>
       <div class="go">
         <a class="slab dl" href="/download/windows"><span class="os-label">Download for Windows</span><svg class="ic" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3"><path d="M16 3v21M7 15l9 9 9-9M4 29h24"/></svg></a>
         <a class="other" id="other" href="/download/linux">Download for Linux</a>
@@ -570,22 +613,38 @@
         <g id="rinkDots"></g>
       </svg>
     </div>
-    <div class="rooms reveal" id="games" aria-live="polite"><p class="muted">Loading.</p></div>
+    <div class="reveal" id="games" aria-live="polite"><p class="muted">Loading.</p></div>
     <h3 class="sub-h reveal">Rooms</h3>
     <div class="rooms reveal" id="rooms" aria-live="polite"><p class="muted">Loading.</p></div>
+    <h3 class="sub-h reveal" id="results">Results</h3>
+    <div class="picks reveal" id="resultModes" role="group" aria-label="Mode"></div>
+    <div class="table-box results reveal">
+      <table>
+        <caption class="sr">The newest finished games</caption>
+        <thead><tr><th scope="col">Mode</th><th scope="col" class="n">Home</th><th scope="col" class="score">Score</th><th scope="col">Away</th><th scope="col" class="n">When</th></tr></thead>
+        <tbody id="recent"><tr><td class="msg" colspan="5">Loading the results.</td></tr></tbody>
+      </table>
+    </div>
+    <button type="button" class="pill line more" id="resultsMore" hidden>Show more</button>
+    <h3 class="sub-h reveal">Leaderboards</h3>
+    <div class="tops">
+      <a class="card reveal" href="#versus" data-home style="--kind-c:var(--red)"><span class="kind">Versus</span><small>Ranked rating</small><ol id="topVersus"></ol><b class="see">See the leaderboard</b></a>
+      <a class="card reveal" href="#eashl" data-home style="--kind-c:var(--rank-3)"><span class="kind">EASHL</span><small>Points, all time</small><ol id="topEashl"></ol><b class="see">See the leaderboards</b></a>
+      <a class="card reveal" href="hut" style="--kind-c:var(--rank-4)"><span class="kind">HUT</span><small>Online record</small><ol id="topHut"></ol><b class="see">See the leaderboard</b></a>
+    </div>
   </div>
 </section>
 
-<section id="standings" aria-labelledby="h-standings">
-  <span id="leaderboard" aria-hidden="true"></span>
+<section id="versus" aria-labelledby="h-versus">
+  <span id="standings" aria-hidden="true"></span><span id="leaderboard" aria-hidden="true"></span>
   <div class="wrap">
     <div class="mark red reveal" aria-hidden="true"></div>
-    <h2 id="h-standings" class="reveal">Standings</h2>
+    <h2 id="h-versus" class="reveal">Versus</h2>
     <form class="find reveal" id="find" role="search">
       <label class="field"><span class="sr">Find a player</span><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="q" autocomplete="off" spellcheck="false" placeholder="Find a player"></label>
       <button class="pill" type="submit">Open profile</button>
     </form>
-    <h3 class="sub-h reveal">Ranked Versus</h3>
+    <h3 class="sub-h reveal">Ranked leaderboard</h3>
     <div class="picks reveal" id="boardPeriod" role="group" aria-label="Period"></div>
     <div class="table-box reveal">
       <table class="board">
@@ -596,7 +655,14 @@
         <tbody id="board"><tr><td class="msg" colspan="10">Loading the standings.</td></tr></tbody>
       </table>
     </div>
-    <h3 class="sub-h reveal">EASHL players</h3>
+  </div>
+</section>
+
+<section id="eashl" aria-labelledby="h-eashl">
+  <div class="wrap">
+    <div class="mark blue reveal" aria-hidden="true"></div>
+    <h2 id="h-eashl" class="reveal">EASHL</h2>
+    <h3 class="sub-h reveal">Players</h3>
     <div class="picks reveal" id="prosPeriod" role="group" aria-label="Period"></div>
     <div class="picks reveal" id="prosBoard" role="group" aria-label="Category"></div>
     <div class="table-box reveal">
@@ -607,14 +673,7 @@
       </table>
     </div>
     <p class="muted" id="prosNote" style="margin-top:12px;font-size:14px"></p>
-  </div>
-</section>
-
-<section id="clubs" aria-labelledby="h-clubs">
-  <span id="eashl" aria-hidden="true"></span>
-  <div class="wrap">
-    <div class="mark blue reveal" aria-hidden="true"></div>
-    <h2 id="h-clubs" class="reveal">EASHL clubs</h2>
+    <h3 class="sub-h reveal" id="clubs">Clubs</h3>
     <div class="two">
       <div class="reveal">
         <div class="table-box" style="margin-top:0">
@@ -631,21 +690,6 @@
         <h3>Recent club games</h3>
         <ol class="feed" id="clubgames"><li>Loading.</li></ol>
       </div>
-    </div>
-  </div>
-</section>
-
-<section id="results" aria-labelledby="h-results">
-  <div class="wrap">
-    <div class="mark red reveal" aria-hidden="true"></div>
-    <h2 id="h-results" class="reveal">Results</h2>
-    <p class="lede reveal" id="totals"></p>
-    <div class="table-box reveal">
-      <table>
-        <caption class="sr">Recent 1v1 games</caption>
-        <thead><tr><th scope="col" class="n">Home</th><th scope="col" style="text-align:center">Score</th><th scope="col">Away</th><th scope="col">Mode</th><th scope="col" class="hide-sm">When</th></tr></thead>
-        <tbody id="recent"><tr><td class="msg" colspan="5">Loading recent games.</td></tr></tbody>
-      </table>
     </div>
   </div>
 </section>
@@ -728,7 +772,7 @@
     <img class="foot-logo" src="logo.svg" alt="RinkSide" width="48" height="48">
     <div>
       <p>RinkSide is a fan project. It ships no game files: you need your own copy of NHL Legacy (Xbox 360). Not affiliated with or endorsed by EA, the NHL or Microsoft. Team names and logos belong to their owners.</p>
-      <p class="links-row"><a class="dl" href="/download/windows">Download</a> &middot; <a href="https://rinkside-hut-db.vercel.app/">HUT cards</a> &middot; <a href="https://zamboni.gg/discord" target="_blank" rel="noopener">Discord</a> <span class="fine" id="colover"></span></p>
+      <p class="links-row"><a class="dl" href="/download/windows">Download</a> &middot; <a href="hut">HUT</a> &middot; <a href="https://zamboni.gg/discord" target="_blank" rel="noopener">Discord</a> <span class="fine" id="colover"></span></p>
     </div>
   </div>
 </footer>
@@ -1056,8 +1100,9 @@
   const ROOM_KINDS = { versus: ["Versus", "var(--blue)"], team_play: ["Team Play", "var(--good)"], player: ["Player room", "var(--ink-2)"] };
   const GAME_MODES = { Ranked: "var(--red)", Versus: "var(--blue)", "Team Play": "var(--good)", "EASHL Drop-In": "var(--rank-3)",
     "EASHL Club": "var(--rank-3)", HUT: "var(--rank-4)" };
-  const chips = (list, tag) => `<ul class="people">${list.map((p) =>
-    `<li>${tag ? tag(p) : ""}<a href="#player/${encodeURIComponent(p.username)}">${av(p.username, p.avatar)}${esc(p.username)}</a></li>`).join("")}</ul>`;
+  const chips = (list, tag) => `<ul class="people">${list.map((p) => p.free
+    ? `<li class="free">${tag ? tag(p) : ""}<span class="av"></span><span>Open</span></li>`
+    : `<li>${tag ? tag(p) : ""}<a href="#player/${encodeURIComponent(p.username)}" title="${esc(p.username)}">${av(p.username, p.avatar)}<span>${esc(p.username)}</span></a></li>`).join("")}</ul>`;
   // The game's own team abbreviations, as its scoreboard shows them, to their cities.
   const NHL_TEAMS = { ANA: "Anaheim", ARI: "Arizona", PHX: "Phoenix", BOS: "Boston", BUF: "Buffalo", CGY: "Calgary",
     CAR: "Carolina", CHI: "Chicago", COL: "Colorado", CBJ: "Columbus", DAL: "Dallas", DET: "Detroit", EDM: "Edmonton",
@@ -1070,9 +1115,14 @@
   // Each player under their own team, in line order, with the position they play (a game that is
   // too old to say its side leaves its player in "rest").
   const LINE = ["LW", "C", "RW", "LD", "RD", "G"];
+  const rank = (p) => { const i = LINE.indexOf(p.position); return i < 0 ? LINE.length : i; };
+  // A team's players with its open positions among them ("A" away, "H" home).
+  const withOpen = (g, list, key) => [...list, ...((g.join && g.join.open) || []).filter((s) => s.startsWith(`${key}:`))
+    .map((s) => ({ free: true, position: s.slice(2) }))].sort((a, b) => rank(a) - rank(b));
+  // One player against another; every other game has teams of players, and a wider card.
+  const isDuel = (g) => (g.capacity || 0) <= 2 && g.players.length <= 2;
   function teamsOf(g) {
     if (!g.sides) return null;
-    const rank = (p) => { const i = LINE.indexOf(p.position); return i < 0 ? LINE.length : i; };
     const [away, home] = ["away", "home"].map((s) => (g.sides[s] || []).slice().sort((a, b) => rank(a) - rank(b)));
     const placed = new Set([...away, ...home].map((p) => p.username));
     // One against one: the other player has the other team.
@@ -1094,60 +1144,68 @@
     const state = g.playing ? `<span class="live"><span class="dot" aria-hidden="true"></span>${when || "Playing"}</span>`
       : open && g.mode.startsWith("EASHL Drop") ? `<span class="live">${num(open)} ${open === 1 ? "spot" : "spots"} open</span>`
       : "Setting up";
-    // The scoreboard: away on top, home below, the side that leads in full ink, each with its players.
+    // The scoreboard: away left, home right, the side that leads in full ink, each above its players.
     const teams = sc ? teamsOf(g) : null;
-    const board = sc ? `<div class="scoreboard${teams ? " teams" : ""}" role="group" aria-label="Score">${[["away", sc.away, sc.away_score, sc.home_score],
-      ["home", sc.home, sc.home_score, sc.away_score]].map(([side, abbr, goals, other]) =>
-        `<div class="b-row${goals < other ? " trail" : ""}"><span class="abbr">${esc(abbr)}</span>
-          <span class="team">${esc(teams && teams[side + "Club"] || NHL_TEAMS[abbr] || (side === "away" ? "Away" : "Home"))}</span>
-          <span class="goals">${num(goals)}</span></div>${teams && teams[side].length ? chips(teams[side], posTag) : ""}`).join("")}</div>` : "";
+    const trail = (goals, other) => goals < other ? " trail" : "";
+    const team = (side, abbr, trails) => `<div class="b-team${trails}"><span class="abbr">${esc(abbr)}</span>
+          <span class="team">${esc(teams && teams[side + "Club"] || NHL_TEAMS[abbr] || (side === "away" ? "Away" : "Home"))}</span></div>`;
+    const awayTrails = sc ? trail(sc.away_score, sc.home_score) : "", homeTrails = sc ? trail(sc.home_score, sc.away_score) : "";
+    const board = sc ? `<div class="scoreboard" role="group" aria-label="Score">${team("away", sc.away, awayTrails)}
+        <p class="b-score"><b class="${awayTrails}">${num(sc.away_score)}</b>-<b class="${homeTrails}">${num(sc.home_score)}</b></p>${team("home", sc.home, homeTrails)}</div>`
+      : !g.playing && !isDuel(g) ? `<p class="in-lobby"><b>${num(g.players.length)}</b> of ${num(g.capacity)} players</p>` : "";
     // Optional live extras from newer servers; an older one sends neither and nothing shows.
     const abbrOf = (team) => esc(sc && sc[team] || (team === "away" ? "Away" : "Home"));
     const goals = sc && Array.isArray(g.events) ? g.events.filter((e) => e && e.type === "goal" && SIDES.includes(e.team)
       && Number.isInteger(e.away_score) && Number.isInteger(e.home_score)) : [];
-    const timeline = goals.length ? `<ol class="goal-list" aria-label="Goals">${goals.map((e) =>
+    const timeline = goals.length ? `<ol class="goal-list" aria-label="Goals, the last one first" tabindex="0">${goals.reverse().map((e) =>
       `<li><b>${abbrOf(e.team)}</b><span>${[e.period, e.clock].filter((v) => v !== undefined && v !== null && v !== "").map(esc).join(" &middot; ")}</span>
         <span class="after"><span class="sr">${abbrOf("away")} ${num(e.away_score)}, ${abbrOf("home")} ${num(e.home_score)}</span><span aria-hidden="true">${num(e.away_score)}-${num(e.home_score)}</span></span></li>`).join("")}</ol>` : "";
-    // Only the grade shows, never the numbers behind it. Away first, as on the board.
+    // Only the grade shows, never the numbers behind it: how many players of each team have it. Away first, as on the board.
     const graded = sc && g.quality && Array.isArray(g.quality.players) ? g.quality.players.filter((p) => p && QUALITY[p.grade]) : [];
-    const conn = graded.length ? `<p class="room-kind">Connection${[...SIDES, null].map((team) => {
+    const conn = graded.length ? `<p class="room-kind conn">Connection${[...SIDES, null].map((team) => {
       const list = graded.filter((p) => (SIDES.includes(p.team) ? p.team : null) === team);
-      return list.length ? `<span class="conn-team">${team ? `<span>${abbrOf(team)}</span>` : ""}${list.map((p) =>
-        `<span class="kind" role="img" aria-label="${team ? abbrOf(team) + " player" : "Player"}: ${p.grade} connection" style="--kind-c:${QUALITY[p.grade][1]}">${QUALITY[p.grade][0]}</span>`).join("")}</span>` : "";
+      return list.length ? `<span class="conn-team">${team ? `<span>${abbrOf(team)}</span>` : ""}${Object.keys(QUALITY).map((grade) => {
+        const n = list.filter((p) => p.grade === grade).length;
+        return n ? `<span class="kind" style="--kind-c:${QUALITY[grade][1]}">${isDuel(g) ? "" : `${num(n)} `}${QUALITY[grade][0]}</span>` : "";
+      }).join("")}</span>` : "";
     }).join("")}</p>` : "";
     // Who's playing: an EASHL club game by club, two players one against the other, else everyone.
     let who;
     const sides = g.clubs && g.clubs.length === 2 ? g.clubs.map((c) => [c.name || "No club", c.players])
       : g.players.length === 2 && (g.mode === "Versus" || g.mode === "Ranked") ? [[null, [g.players[0]]], [null, [g.players[1]]]] : null;
     if (teams) {
-      who = teams.rest.length ? `<p class="rest">Team not known yet</p>${chips(teams.rest)}` : "";
+      who = `<div class="rosters">${chips(withOpen(g, teams.away, "A"), posTag)}${chips(withOpen(g, teams.home, "H"), posTag)}</div>${
+        teams.rest.length ? `<p class="rest">Team not known yet</p>${chips(teams.rest)}` : ""}`;
     } else if (sides) {
       who = `<div class="versus">${sides.map(([name, list], i) =>
         `<div class="side ${i ? "right" : ""}">${name ? `<h4>${esc(name)}</h4>` : ""}${chips(list)}</div>`).join('<span class="vs">VS</span>')}</div>`;
     } else {
-      who = chips(g.players);
+      who = chips([...g.players, ...Array(open).fill({ free: true })]);
     }
     // Watching happens inside the game: its online lobby lists the matches it can watch, and
     // Watch here sends the viewer's running game to one. Only for a game the server marks
     // watchable; the count and the rink show wherever the server sends them.
     const watching = Array.isArray(g.watchers) ? g.watchers.length : 0;
     const rinkBtn = g.rink ? `<button type="button" class="pill line" data-rink="${esc(g.id)}" data-mode="${esc(g.mode)}" data-away="${esc(sc ? sc.away : "")}" data-home="${esc(sc ? sc.home : "")}">Live rink</button>` : "";
-    const watch = g.watchable || rinkBtn || watching ? `${g.watchable ? `<p class="watch-how">${howTo(g.mode)}</p>` : ""}
-      <div class="watch-row">
-        ${g.watchable ? `<button type="button" class="pill" data-spectate="${esc(g.id)}" data-mode="${esc(g.mode)}">Watch</button>` : ""}
+    const watch = g.watchable || rinkBtn || watching ? `<div class="watch-row">
+        ${g.watchable ? `<button type="button" class="pill" data-spectate="${esc(g.id)}" data-mode="${esc(g.mode)}" title="${howTo(g.mode)}">Watch</button>` : ""}
         ${rinkBtn}
         ${watching ? `<span class="count">${num(watching)} watching</span>` : ""}</div>` : "";
-    return `<article class="card room game${sc ? " has-board" : ""}">
+    return `<article class="card room game">
       <div class="room-head"><h3><span class="kind" style="--kind-c:${GAME_MODES[g.mode.split(" (")[0]] || "var(--ink-2)"};font-size:17px">${esc(g.mode)}</span></h3>
         <span class="room-count">${state}</span></div>
-      ${board}${timeline}${conn}${who}${watch}
+      ${board}${who}${timeline}${conn || watch ? `<div class="game-foot">${conn}${watch}</div>` : ""}
     </article>`;
+  }
+  function gameGroups(games) {
+    const groups = [["Team games", "team", games.filter((g) => !isDuel(g))], ["One on one", "duel", games.filter(isDuel)]].filter(([, , list]) => list.length);
+    return groups.map(([name, kind, list]) => `${groups.length > 1 ? `<h4 class="game-group">${name}</h4>` : ""}<div class="rooms ${kind}">${list.map(gameCard).join("")}</div>`).join("");
   }
   function loadLobbies() {
     api("/api/lobbies").then((d) => {
       $("#queues").innerHTML = (d.queues || []).map((q) =>
         `<span class="queue"><span class="dot" aria-hidden="true"></span><b>${num(q.players)}</b> searching for ${esc(q.mode)}</span>`).join("");
-      $("#games").innerHTML = (d.games || []).length ? d.games.map(gameCard).join("")
+      $("#games").innerHTML = (d.games || []).length ? gameGroups(d.games)
         : `<p class="muted">No games right now.</p>`;
       $("#rooms").innerHTML = d.rooms.length ? d.rooms.map((r) => {
         const [kind, color] = ROOM_KINDS[r.kind] || ROOM_KINDS.player;
@@ -1302,15 +1360,39 @@
     if (r) openRink(r);
   });
 
-  // --- Results ------------------------------------------------------------------------
-  api("/api/summary").then((s) => {
-    $("#totals").textContent = `${num(s.players)} players have played ${num(s.games)} online games.`;
-    $("#recent").innerHTML = s.recent.length ? s.recent.map((m) => {
-      const hw = m.host_score > m.guest_score, gw = m.guest_score > m.host_score;
-      return `<tr><td class="n ${hw ? "won" : ""}">${plink(m.host)}</td><td class="strong" style="text-align:center">${m.host_score}-${m.guest_score}</td>
-        <td class="${gw ? "won" : ""}">${plink(m.guest)}</td><td>${modeName(m.mode)}</td><td class="hide-sm muted">${ago(m.created)}</td></tr>`;
-    }).join("") : `<tr><td class="msg" colspan="5">No games yet.</td></tr>`;
-  }).catch(() => { $("#recent").innerHTML = `<tr><td class="msg" colspan="5">${fail("recent games")}</td></tr>`; });
+  // --- Results: every mode's newest games ------------------------------------------------
+  const RESULT_MODES = { ranked_versus: ["Ranked", "var(--red)"], versus: ["Versus", "var(--blue)"], eashl: ["EASHL", "var(--rank-3)"], hut: ["HUT", "var(--rank-4)"], gmc: ["GM Connected", "var(--good)"] };
+  const results = { all: null, mode: "all", shown: 10 };
+  function resultSide(x) {
+    if (!x.team) return x.player ? plink(x.player) : "Unknown";
+    const by = x.player ? plink(x.player) : x.cpu ? "CPU" : "";
+    return `${esc(x.team)}${by ? `<span class="by">${by}</span>` : ""}`;
+  }
+  function drawResults() {
+    if (!results.all) return;
+    const list = results.all.filter((g) => results.mode === "all" || g.mode === results.mode);
+    $("#recent").innerHTML = list.slice(0, results.shown).map((g) => {
+      const [name, color] = RESULT_MODES[g.mode] || [g.mode, "var(--ink-2)"], kind = `<span class="kind" style="--kind-c:${color}">${esc(name)}</span>`;
+      return `<tr><td>${kind}</td><td class="n side ${g.home_score > g.away_score ? "won" : ""}">${resultSide(g.home)}</td>
+        <td class="score">${num(g.home_score)}-${num(g.away_score)}${g.overtime ? "<small>OT</small>" : ""}</td>
+        <td class="side ${g.away_score > g.home_score ? "won" : ""}">${resultSide(g.away)}</td><td class="n muted when">${phone.matches ? kind + " " : ""}${ago(g.created)}</td></tr>`;
+    }).join("") || `<tr><td class="msg" colspan="5">No ${results.mode === "all" ? "" : RESULT_MODES[results.mode][0] + " "}games yet.</td></tr>`;
+    $("#resultsMore").hidden = list.length <= results.shown;
+  }
+  const phone = matchMedia("(max-width: 620px)");
+  phone.addEventListener("change", drawResults);
+  picks($("#resultModes"), [["all", "All"], ...Object.entries(RESULT_MODES).map(([k, [name]]) => [k, name])], "all", (v) => { Object.assign(results, { mode: v, shown: 10 }); drawResults(); });
+  $("#resultsMore").addEventListener("click", () => { results.shown += 15; drawResults(); });
+  whileShown(() => api("/api/results").then((d) => { results.all = d.results; drawResults(); })
+    .catch(() => { if (!results.all) $("#recent").innerHTML = `<tr><td class="msg" colspan="5">${fail("the results")}</td></tr>`; }), 30000);
+  api("/api/summary").then((s) => { $("#totals").textContent = `${num(s.players)} accounts created, ${num(s.games)} online games played`; }).catch(() => {});
+
+  // The first three of each leaderboard, on the cards that lead to them.
+  function tops(id, rows) {
+    $(id).innerHTML = rows.slice(0, 3).map(([name, value], i) => `<li><i>${i + 1}</i><span>${esc(name)}</span><b>${esc(value)}</b></li>`).join("") || "<li>No games yet</li>";
+  }
+  api("/api/hut/clubs").then((d) => tops("#topHut", d.clubs.filter((c) => c.w + c.l + c.otl > 0).map((c) => [c.team, `${c.w}-${c.l}-${c.otl}`])))
+    .catch(() => { $("#topHut").innerHTML = ""; });
 
   // --- Standings ----------------------------------------------------------------------
   const PERIODS = [["week", "This week"], ["month", "This month"], ["all", "All time"]];
@@ -1331,6 +1413,7 @@
       .catch(() => { if (mine === boardAsked) $("#board").innerHTML = `<tr><td class="msg" colspan="10">${fail("the standings")}</td></tr>`; });
   }
   function drawBoard(d, period) {
+    if (period === "all") tops("#topVersus", d.players.map((p) => [p.username, p.rating]));
     $("#boardValue").textContent = period === "all" ? "Rating" : "Gained";
     $("#board").innerHTML = d.players.length ? d.players.map((p, i) => {
       const k = RANK_INDEX[p.rank];
@@ -1355,6 +1438,7 @@
     const mine = ++pros.asked;
     api(`/api/eashl/players?period=${pros.period}&board=${pros.board}`).then((d) => {
       if (mine !== pros.asked) return;
+      if (pros.period === "all" && d.board === "ClubPlayerPointsLB") tops("#topEashl", d.players.map((p) => [p.name, `${num(p.points)} pts`]));
       if (!$("#prosBoard").children.length)
         picks($("#prosBoard"), d.boards.map((b) => [b.board, b.goalies ? `Goalie ${b.name.toLowerCase()}` : b.name]), pros.board, (v) => { pros.board = v; loadPros(); });
       const cols = PRO_COLS[d.goalies ? "goalies" : "skaters"], main = PRO_RANKED[d.board];
@@ -1699,7 +1783,19 @@
     if (!pm && location.hash === "#signin") { openSignIn(); return; }
     let name = null;
     try { name = pm && decodeURIComponent(pm[1]); } catch (e) { name = pm[1]; }
-    if (name) openProfile(name); else closeProfile();
+    if (name) openProfile(name); else { closeProfile(); showPage(); }
+  }
+  // The home page's parts with an address of their own; the older names of a section still lead to it.
+  const PAGES = { versus: "versus", standings: "versus", leaderboard: "versus", eashl: "eashl", clubs: "eashl" };
+  let page = "";
+  function showPage() {
+    const id = location.hash.slice(1), next = PAGES[id] || "";
+    document.querySelectorAll(".links a").forEach((a) => { if (next && a.hash === "#" + next) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+    if (next === page) return;
+    page = next;
+    if (page) $("#home").dataset.page = page; else delete $("#home").dataset.page;
+    const at = id && id !== page && document.getElementById(id);
+    if (at) at.scrollIntoView({ behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });
   }
   function go(url, replace) {
     history[replace ? "replaceState" : "pushState"](null, "", url);
@@ -1721,7 +1817,7 @@
     if (e.target.closest("[data-close]")) leave();
   });
   function leave() {
-    if (fromHome) history.back(); else go("/#standings");
+    if (fromHome) history.back(); else go("/#versus");
   }
   // Section links in the top bar lead back from a profile too.
   document.querySelectorAll("[data-home]").forEach((a) => a.addEventListener("click", () => { if ($("#home").hidden) closeProfile(); }));

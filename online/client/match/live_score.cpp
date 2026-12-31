@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include "online/client/social/discord_presence.h"
 #endif
+#include "shared/gameplay/threes_score.h"
 #include "online/client/match/match_rules.h"
 #include "online/client/network/online.h"
 
@@ -177,6 +178,9 @@ REX_EXTERN(__imp__sub_829B3D70);
 extern "C" REX_FUNC(sub_829B3D70) {
   const uint32_t bug = ctx.r31.u32;
   __imp__sub_829B3D70(ctx, base);
+  // Keep overlay_0 loaded for the scoring animation, including cutaways.
+  if (nhl::online::ArcadeThrees() && nhl::arcade::ScoreClock(base, ctx.r3.u8 != 0))
+    ctx.r3.u64 = 0;
   if (!bug || !nhl::live_score::Wanted() || !REX_LOAD_U8(bug + 524)) return;
   const auto text = [&](uint32_t offset, uint32_t size) {
     std::string s;

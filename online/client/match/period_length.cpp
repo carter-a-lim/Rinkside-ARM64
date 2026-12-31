@@ -7,6 +7,7 @@
 #include "generated/default/nhllegacy_init.h"
 
 #include "online/client/network/online.h"
+#include "online/client/match/match_rules.h"
 #include "shared/runtime/guest_memory.h"
 #include "shared/diagnostics/test_events.h"
 
@@ -46,15 +47,37 @@ extern "C" REX_FUNC(sub_831ECC80) {
   __imp__sub_831ECC80(ctx, base);
 }
 
-// --- Test rigs: short periods ---------------------------------------------------------
-// sub_83475D50(period) is the length of a period on the game clock in seconds: 20 minutes,
-// 5 for some overtimes. The period length setting (and Blaze's PeriodLength attribute) never
-// reaches it, so an online match is three real-time 20-minute periods whatever was asked.
-// NHL_TEST_PERIOD_SECONDS=<s> (test rigs only, every copy of the match alike: it is sim state)
-// caps it, so a whole match fits a short run (otp_match.ps1 -PeriodMinutes).
+namespace {
+constexpr int kThreesSeconds = 3 * 60;
+constexpr uint32_t kClock = 0x83C87508;
+}  // namespace
+
+// PeriodLength normally adjusts clock speed. Threes uses a short period
+// on the actual game clock, including overtime, at one second per 30 ticks.
+// 83480A40 initializes the same countdown shown on the scorebug.
+REX_EXTERN(__imp__sub_83480C10);
+extern "C" REX_FUNC(sub_83480C10) {
+  if (nhl::online::ArcadeThrees()) {
+    ctx.r3.s64 = 30;
+    return;
+  }
+  __imp__sub_83480C10(ctx, base);
+}
+
+// 83475E48 adds a hardcoded 1200 seconds per completed period. Keep the
+// elapsed clock continuous for stats and presentation. 238 is a shot attempt.
+REX_EXTERN(__imp__sub_83475E08);
+extern "C" REX_FUNC(sub_83475E08) {
+  __imp__sub_83475E08(ctx, base);
+  if (nhl::online::ArcadeThrees() && REX_LOAD_U32(kClock + 432) != 238)
+    ctx.r3.s64 = ctx.r3.s32 - int(REX_LOAD_U32(kClock + 436)) * (1200 - kThreesSeconds);
+}
+
 REX_EXTERN(__imp__sub_83475D50);
 extern "C" REX_FUNC(sub_83475D50) {
   __imp__sub_83475D50(ctx, base);
+  if (nhl::online::ArcadeThrees()) ctx.r3.s64 = kThreesSeconds;
+  // Keep shorter test rig overrides last on every copy of a match.
   static const int cap = [] {
     const char* v = std::getenv("NHL_TEST_PERIOD_SECONDS");
     const int s = v ? std::atoi(v) : 0;

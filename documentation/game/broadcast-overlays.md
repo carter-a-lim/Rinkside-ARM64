@@ -114,6 +114,13 @@ compression step or a baked-in replay title. The game's alpha track still
 reveals the live picture. Its timing and audio are unchanged. The two frame
 sizes are 1280 × 720 and 1024 × 512, both displayed at 16:9.
 
+Arcade Threes uses [a star transition](../../shared/media/threes_wipe.cpp)
+for the 1024 × 512 replay movies with alpha. The publisher takes the frame
+index from the decoder before the recycled slot receives its new timestamp.
+The star and title replace the colour planes on Mac and Windows. The movie
+still controls transparency, audio and skips. The Threes scorebug and the separate `rsReplay` badge stay hidden
+during replay, including when the native HUD reports itself visible.
+
 For highlights, the Classic recap movie reports its live `rsRecap.heading.line.text`
 and `rsRecap.copy.line.text` through `RSgrid:recap ` while its alpha is positive.
 The bridge clears this input on fade-out and expires it after 120 ms without

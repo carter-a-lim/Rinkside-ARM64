@@ -12,6 +12,7 @@ struct MenuImage {
   unsigned width = 0, height = 0;
   std::vector<uint8_t> rgba;
 };
+std::vector<uint8_t> ThreesReplayTitle();
 MenuImage LoadClubPortrait(int club, unsigned index);
 MenuImage LoadMenuImage(const std::string &relative, bool playstation);
 
@@ -25,7 +26,11 @@ void PrepareAssets(const std::filesystem::path &compiled_root,
 // none of them (or cannot be patched, which is logged). *redrawn counts the
 // replaced logos.
 std::shared_ptr<const std::vector<uint8_t>> PatchArenaTextures(const std::vector<uint8_t> &rx2,
-                                                               unsigned *redrawn = nullptr);
+                                                               unsigned *redrawn = nullptr, bool plain_boards = false);
+// Arcade Threes keeps separate native textures for the sheet, badge and stripe.
+enum class ThreesLayer { None, Sheet, Center, Stripe };
+ThreesLayer ThreesIceLayer(std::string_view filename);
+std::shared_ptr<const std::vector<uint8_t>> ThreesIce(const std::vector<uint8_t> &rx2, ThreesLayer layer);
 // An ice decal .rx2 (rendering/icesurface ad or centre-ice texture) laid onto the ice: every
 // texel made opaque, its colour blended over the ice white where it was see-through, base
 // level and mips. For the 3 on 3 outdoor rink (online/client/match/three_on_three.cpp), whose
@@ -39,6 +44,9 @@ std::shared_ptr<const std::vector<uint8_t>> GmcIceLogo(const std::vector<uint8_t
 enum class IcePartner { kNone, kZamboni, kRinkSide };
 std::shared_ptr<const std::vector<uint8_t>> IcePartnerLogo(const std::vector<uint8_t> &rx2, IcePartner partner);
 bool NativeMenuThemeEnabled();
+// Only the Threes card movies resolve to cropped roster art.
+std::shared_ptr<const std::vector<uint8_t>> ThreesPortrait(std::string_view path,
+                                                          const std::filesystem::path &host);
 std::shared_ptr<const std::vector<uint8_t>> QuickSettings(std::string_view path,
                                                          const std::filesystem::path &host);
 std::shared_ptr<const std::vector<uint8_t>> MenuLogo(std::string_view path,

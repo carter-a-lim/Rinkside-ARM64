@@ -16,6 +16,7 @@ list(APPEND RINKSIDE_CORE_SOURCES
     online/client/lobby/lobby_pictures.cpp
 
     online/client/match/afk_kick.cpp
+    online/client/match/camera_side.cpp
     online/client/match/component_guards.cpp
     online/client/match/forfeit.cpp
     online/client/match/goal_camera.cpp
@@ -45,6 +46,7 @@ list(APPEND RINKSIDE_CORE_SOURCES
 
     shared/gameplay/anim_object_guard.cpp
     shared/gameplay/animation_blend.cpp
+    shared/gameplay/skater_overall.cpp
 
     shared/media/womens_commentary.cpp
 
@@ -54,6 +56,7 @@ list(APPEND RINKSIDE_CORE_SOURCES
 )
 
 list(APPEND RINKSIDE_GAME_SOURCES
+    offline/franchise/career_roster.cpp
     offline/franchise/bagm32.cpp
     offline/franchise/fantasy_draft_check.cpp
     # Be a GM Live Start: the real season so far (documentation/game/bagm-32-teams.md).
@@ -61,6 +64,8 @@ list(APPEND RINKSIDE_GAME_SOURCES
     offline/franchise/live_league.cpp
     offline/franchise/live_start.cpp
 
+    offline/presentation/referee.cpp
+    offline/presentation/referee_voice.cpp
     offline/pwhl/jailbreak.cpp
     offline/pwhl/pwhl.cpp
 
@@ -86,6 +91,7 @@ list(APPEND RINKSIDE_GAME_SOURCES
     online/client/gm-connected/league_transport.cpp
 
     online/client/hut/auction_prices.cpp
+    online/client/hut/hut_squad_reload.cpp
     online/client/hut/hut_boosts.cpp
     online/client/hut/hut_coins.cpp
     online/client/hut/hut_favorite.cpp
@@ -151,8 +157,10 @@ list(APPEND RINKSIDE_GAME_SOURCES
     online/client/spectating/midjoin_pro.cpp
     online/client/spectating/midjoin_probe.cpp
     online/client/spectating/midjoin_report.cpp
+    online/client/spectating/midjoin_scouting.cpp
     online/client/spectating/midjoin_tags.cpp
     online/client/spectating/midjoin_teams.cpp
+    online/client/spectating/team_lines.cpp
     online/client/spectating/observer.cpp
     online/client/spectating/observer_alias.cpp
     online/client/spectating/observer_camera.cpp
@@ -177,11 +185,14 @@ list(APPEND RINKSIDE_GAME_SOURCES
     shared/frontend/ice_partners.cpp
     shared/frontend/modern_team_assets.cpp
 
+    shared/gameplay/arcade_threes.cpp
+    shared/gameplay/threes_score.cpp
     shared/gameplay/camera_director_lock.cpp
     shared/gameplay/goalie_interference.cpp
     shared/gameplay/hybrid_icing.cpp
     shared/gameplay/overtime.cpp
     shared/gameplay/pro_unlocks.cpp
+    shared/gameplay/camera_spring.cpp
     shared/gameplay/shootout_camera.cpp
 
     shared/input/pad_activity.cpp
@@ -189,6 +200,7 @@ list(APPEND RINKSIDE_GAME_SOURCES
     shared/input/ps_buttons.cpp
 
     shared/media/movie_shutdown.cpp
+    shared/media/threes_wipe.cpp
 
     shared/profile/profile.cpp
     shared/profile/save_guard.cpp
@@ -204,8 +216,9 @@ list(APPEND RINKSIDE_GAME_SOURCES
     shared/runtime/script_stack_guard.cpp
 )
 
-# Fused operations change hybrid icing decisions in lockstep play.
-set_source_files_properties(shared/gameplay/hybrid_icing.cpp PROPERTIES
+# Keep rounding identical across architectures for hybrid icing decisions
+# and the velocity and position limits on the first strides after a Threes reset.
+set_source_files_properties(shared/gameplay/hybrid_icing.cpp shared/gameplay/arcade_threes.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>")
 
 # The SDK sets source options during setup. Append afterwards, and only to
@@ -216,3 +229,15 @@ function(rinkside_guest_math)
             COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/online/client/netplay/det_log2.h")
     endif()
 endfunction()
+
+
+# The client and both league servers use the same ranges, shares and attribute slots.
+set(skater_table "${CMAKE_CURRENT_SOURCE_DIR}/tools/content/skater-overall.csv")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${skater_table}")
+file(STRINGS "${skater_table}" skater_rows)
+set(skater_data "")
+foreach(row IN LISTS skater_rows)
+    string(APPEND skater_data "{${row}},\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/skater_categories.inc" CONTENT "${skater_data}" @ONLY)
+set_property(SOURCE shared/gameplay/skater_overall.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")

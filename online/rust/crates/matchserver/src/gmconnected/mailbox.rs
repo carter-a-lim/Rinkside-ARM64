@@ -101,6 +101,15 @@ pub(crate) fn offered_players(item: &J) -> Vec<i64> {
     meta(item).as_arr().into_iter().flatten().filter_map(|p| p.g("playerid").as_id()).collect()
 }
 
+/// A single waiver for a team with no active GM. The caller checks the player's rights against the league.
+pub(crate) fn cpu_waiver(members: &[J], item: &J) -> Option<(i64, i64)> {
+    let parts = meta(item);
+    let [part] = parts.as_arr()?.as_slice() else { return None };
+    let team = part.g("teamid").as_id()?;
+    let player = part.g("playerid").as_id()?;
+    (team >= 0 && player >= 0 && gms_of(members, team).is_empty()).then_some((team, player))
+}
+
 /// The `recipientId` of `me`'s offer: a GM of the one other team in it, the member named if he is one. None when it is
 /// not his to make: he runs no team, or it takes from two others.
 pub(crate) fn asked(members: &[J], item: &J, me: i64) -> R<Option<i64>> {

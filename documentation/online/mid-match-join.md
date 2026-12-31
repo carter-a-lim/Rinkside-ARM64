@@ -347,9 +347,27 @@ checkpoint's, which put a changed skater 0.2 off his faceoff spot; `TakeRatings`
 | `PEN1` | each skater's part of the last penalty | he steered around it differently |
 | `GAU1` | the AI's second normal deviate, kept from the last pair (`0x83C87110`) | the next CPU decision used another number |
 | `STP1` | the state of the injured skaters' handling (`sub_833D9578`, 3 = done), and where the last stoppage was | a newcomer's copy starts that handling, which play waits for |
+| `LNS1` | both teams' lines and who the lineup manager holds (`team_lines.cpp`, below) | the newcomer's copy put other skaters on while a team was short |
 | controllers | the sender's own under his slot's code, not 0, and one for each slot | nobody got the stick of the player whose copy sent it; with a slot given again, a newcomer could take its last player's (run fc3) |
 
 Every skater's height is set at the restore on every copy, not a tick later.
+
+**Who plays on which line** (prod, 2026-12-27 to 12-29). Of 542 games, 23 fell out of step, every one of them after a
+mid-match join; 45 other games with joins did not. In the players' sync traces the joiners' copies had two things of
+their own:
+
+- *The held rosters.* The lineup manager (`u32[0x83C175C0]`, `sub_8314D5B0`) keeps the roster number of each position's
+  human (+228) and the power-play and penalty-kill units (+84), filled once as the match is set up (`sub_8314BFB8`). A
+  joiner's copy sets its match up with nobody in place and held roster 0 everywhere (the five bytes at +38090 of the
+  team record show it: 0 0 0 0 0 beside 0 1 2 12 13). At full strength nothing reads them. At a faceoff with a team short
+  a skater it dressed other skaters, or put the same ones in other places (13296, 13337, 13415).
+- *The lines themselves*, on a copy that joined before the first faceoff (next section, "The two teams"): another
+  starting goalie stood in the net (13259, 13398).
+
+Tag `LNS1` carries 464 bytes of each team's record from +38036 (the roster's lines and starting goalie, and from +38268
+the lines in play), from the sim's records and the match store's, and the manager's 208 bytes from +84. Every copy takes
+the first copy's at each faceoff; `[lines] checkpoint X ...: our lines differed` names what was not the same, which on a
+player's copy that never joined should not happen. `NHL_JOIN_LINES=0` turns it off (rig).
 
 Two more are not carried but dropped at the faceoff on every copy, for what they held is of no use after it: the computer
 skaters' decision agents and their memory of earlier events (spectating.md 3.5, "What every copy forgets at R").
@@ -465,6 +483,24 @@ everybody's 0x10 with the right byte), waited four minutes, then started at the 
 the game's own; `tools/tests/test_observer_feed.cpp` covers it and `-LateFirstInput` on the rig makes it happen.
 The rig fails a joiner that misses a faceoff ("every joiner found its first faceoff").
 
+**A pause between X and R.** The players' copies restore one or two records after X, but if somebody has the game
+paused they take a record a tick for as long as the pause lasts (game 13621, 2026-12-30: X 3455, R 4196). The joiner
+restored at once and then played the paused records as if play were on: 740 records early, with every later faceoff
+looked up under the wrong number (`no stream checkpoint for X 6279 (newest 5539 ...): kept ours`), so nothing put him
+back in step. The checkpoint has both numbers, and the joiner now leaves the paused records out (`PausedRecords`,
+`JoinAct::kSkip`; `[join] the players paused between X ...`). A player who left during the pause leaves in the next record.
+How many records a copy takes from X to R (one or two) depends on the flags in them, and the skip counter does not tell it
+after a pause: the joiner is given the players' R again and again until it has restored, then goes on from the record after.
+
+Rig: `otp_match.ps1 -Copies 3 -BlazeApi -Picks "LD,RW" -ChangeTeams 3 -Churn "paused 1; wait 22; press 3 H:LW; wait 60" -Env "NHL_TEST_FACEOFF_PAUSE=3"`
+(`press` must come late enough that the joiner starts from the paused faceoff: its log has the `[join] the players paused` line).
+
+| Run | Joiner | Result |
+|---|---|---|
+| pb3 | without the fix | out of step from the first records after the faceoff |
+| pf3 | left out by the skip counter | one record too many left in, out of step |
+| pf4, pf5 | as above | PASS: no compared record differed, later faceoffs match |
+
 ### The joiner's own player
 
 A joiner plays with their own EASHL player for the position they took: ratings, name, number, height, equipment
@@ -493,6 +529,22 @@ and face, as if they had been in the lobby (`midjoin_pro.cpp`). Until 2026-12-21
 A profile with no created player, or one that does not fit the position (a skater in goal), brings none and the
 CPU skater stays. The rig fails a run where two copies seat different players ("every copy seated the same
 player for each joiner").
+
+### The joiner's own grades
+
+The grades on the screen (position, team, stats: `sub_82AC5BD8`, `sub_82AC6A80`) look for this copy's own entry in one
+lineup, that of the session's local side (`*0x83B6DCFC` + 108; `sub_82ABC5A8`). A spectator's side is pinned to 0
+(`observer.cpp`), so a joiner on the away team was not found, and a player not found has raw grades of 0: an F for the
+position, but middling ones for team and stats. The hand-over (`Give`) now sets the side. The grades that count were
+always right: the match report finds the player by itself.
+
+### Club scouting
+
+The list of both teams' players (`GetClubScoutingResults` -> `sub_82A83E48`) reads the users table each copy fills before
+the match. A joiner's has nobody who plays ("no skaters / goalies to display"), and the players' never listed the joiner.
+Once somebody joined, and on every spectator's copy, its two lookups (`sub_8313DFB8` by lineup slot, `sub_8313E000` by
+position) answer from the lineup while the list is made (`midjoin_scouting.cpp`). Somebody who was there from the start
+keeps their club on the players' copies; a joiner's club, and everybody's on a joiner's copy, is not known.
 
 ### Freezes and crashes while a joiner loads
 
@@ -574,6 +626,10 @@ not a loss; results are written once (idempotent).
   with the last two teams it had: other logos, jerseys, CPU players and ratings, and it fell out of
   step. The checkpoint names both teams and jerseys (tag `TMS1`), and the copy sets them as the
   side select does, before its match setup reads the team data (`midjoin_teams.cpp`). A spectator's too.
+  Before the first faceoff there is no checkpoint. A copy that joined in the opening kept its last two teams, and was out
+  of step as soon as their ratings, lines or goalies mattered (prod games 13259, 13398 and 13415). Every player's copy now
+  also sends the four ids to the relay once its match is set up (`RSTD` + `TMS1`, `team_records.cpp` `SendMatchTeams`), and
+  a joining copy waits up to 5 s for them (`StreamMatchTeams`; `NHL_JOIN_TEAMS=0` turns that off).
   The jersey is the one set (`SetUniform`): `GetUniform` answers the team's default after a captain picked another.
 - **Name tags.** A match draws its twelve gamertags while it loads. A joiner's copy loads without ids, so
   every tag was its team's first entry's. `midjoin_tags.cpp` sets the table and draws a new human's tag again.

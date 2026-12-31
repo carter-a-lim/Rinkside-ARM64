@@ -53,6 +53,12 @@ def league():
             "staff": [{"teamId": k} for k in nhl], "strategies": [{"teamId": k} for k in nhl], "draftpicks": []}
 
 
+def extra_skater(w, ovr):
+    # Distinguish extra players from minimum-rated teammates in the 23-man cut.
+    return Row(game_id=w, c_overall=ovr, c_defawareness=63, c_stickchecking=63,
+               c_shotblocking=63, c_offawareness=63, c_passing=63, c_speed=63)
+
+
 def roster(changes=None, extra=(), free=()):
     """A roster save's tables of league(): every player on his team (changes: {world id: slot}), plus `extra`
     [(world id, slot, position, overall)] players the league has not, and `free` players in its free agents."""
@@ -60,13 +66,15 @@ def roster(changes=None, extra=(), free=()):
     E = {t: [] for t in ("exhibitionplayers", "exhibitionplayerbiotable", "exhibitionskaterai", "exhibitiongoalieai",
                          "exhibitionskaterequipment", "exhibitiongoalieequipment", "exhibitionrostertable",
                          "exhibitionfreeagents")}
+    added = {r[0] for r in extra}
     entries = [(world_id(k, n), k, pos, 60) for k in range(64) for n, pos in enumerate(SHAPE)] + list(extra)
     for w, key, pos, ovr in entries:
         slot = gmc_roster.slot_of(changes.get(w, key))
         E["exhibitionplayers"].append(Row(index=w, playerid=w, table=1 if pos == GOALIE else 0))
         E["exhibitionplayerbiotable"].append(Row(game_id=w, position=pos, firstname="P", lastname=f"R{w}", team=slot,
                                                  proteam=slot if slot < 32 else -1, draftteam=-1, jersey=w % 99))
-        E["exhibitiongoalieai" if pos == GOALIE else "exhibitionskaterai"].append(Row(game_id=w, c_overall=ovr))
+        E["exhibitiongoalieai" if pos == GOALIE else "exhibitionskaterai"].append(
+            extra_skater(w, ovr) if w in added and pos != GOALIE else Row(game_id=w, c_overall=ovr))
         if w in free:
             E["exhibitionfreeagents"].append(Row(playerindex=w))
         else:
@@ -112,7 +120,7 @@ class OverlayTest(unittest.TestCase):
         p = by_world(out)[made]
         self.assertEqual(p["bio"]["teamID"], 2)
         self.assertNotIn(p["bio"]["playerId"], {q["bio"]["playerId"] for q in league()["players"]})
-        self.assertEqual(p["attributesSkater"]["p_overall"], 75)
+        self.assertEqual(p["attributesSkater"]["p_overall"], 11, "47 overall from the roster attributes")
 
     def test_released_players_become_free_agents_and_others_stay(self):
         gone, abroad = world_id(4, 5), world_id(5, 5)
@@ -132,11 +140,13 @@ class OverlayTest(unittest.TestCase):
                                            lastname=f"R{unsigned}", teamID=-1, proTeamID=-1, contStatus=-1),
                                "attributesSkater": {"p_overall": 60}})
         E = roster(extra=[(unsigned, 0, DEFENCE, 47)], free=[gone, unsigned])
-        next(a for a in E["exhibitionskaterai"] if a["game_id"] == gone)["c_overall"] = 45
+        for a in E["exhibitionskaterai"]:
+            if a["game_id"] in (gone, unsigned):
+                a.update({"c_" + k: 45 if a["game_id"] == gone else 47 for k in gt.SKATER_RATINGS})
         out, summary = gmc_roster.overlay(tpl, E)
         p = by_world(out)
         self.assertEqual((summary["released"], summary["added"]), (1, 0))
-        self.assertEqual([p[w]["attributesSkater"]["p_overall"] for w in (gone, unsigned)], [45, 47])
+        self.assertEqual([p[w]["attributesSkater"]["p_overall"] for w in (gone, unsigned)], [40, 44])
         self.assertEqual([(p[w]["bio"]["teamID"], p[w]["bio"]["contStatus"], p[w]["bio"]["playerId"])
                           for w in (gone, unsigned)], [(-1, -1, gone), (-1, -1, unsigned)])
 
@@ -154,7 +164,7 @@ class OverlayTest(unittest.TestCase):
         old.update(year=born[0], month=born[1], day=born[2])  # the tables' full year (gmc_template.year)
         E["exhibitionplayers"].append(Row(index=new, playerid=new, table=0))
         E["exhibitionplayerbiotable"].append(Row(old, game_id=new, juniorleague=3, juniorteam=12))
-        E["exhibitionskaterai"].append(Row(game_id=new, c_overall=82))
+        E["exhibitionskaterai"].append(Row(game_id=new, c_overall=82, c_speed=57))
         return E
 
     def test_a_player_under_another_id_is_not_doubled(self):
@@ -165,7 +175,7 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(len(same), 1, "one player, not his roster copy and his league record")
         p = same[0]
         self.assertEqual((p["bio"]["playerId"], p["bio"]["teamID"]), (w, 0), "his league record, on his team")
-        self.assertEqual(p["attributesSkater"]["p_overall"], 82, "with the roster's ratings")
+        self.assertEqual(p["attributesSkater"]["p_speed"], 57, "with the roster's ratings")
         self.assertEqual((p["bio"]["juniorLeague"], p["bio"]["juniorTeam"]), (-1, -1), "not the roster's junior club")
         self.assertEqual(summary["added"], 0)
         self.assertEqual(sum(i == w for i in next(t for t in out["teams"] if t["teamId"] == 0)["roster"]["playerID"]), 1)
@@ -195,7 +205,7 @@ class OverlayTest(unittest.TestCase):
         E["exhibitionplayers"].append(Row(index=a_there, playerid=a_there, table=0))
         E["exhibitionplayerbiotable"].append(Row(bios[a], game_id=a_there, firstname="AB", lastname="Jamsen",
                                                  year=1991, month=2, day=2, team=4, proteam=4))
-        E["exhibitionskaterai"].append(Row(game_id=a_there, c_overall=70))
+        E["exhibitionskaterai"].append(extra_skater(a_there, 70))
         E["exhibitionrostertable"].append(Row(key=len(E["exhibitionrostertable"]), team=4, playerindex=a_there,
                                               rosterstatus=1))
         out, _ = gmc_roster.overlay(tpl, E)

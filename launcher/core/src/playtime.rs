@@ -5,7 +5,11 @@
 //! `seconds` is the lifetime total, `sessions` keeps the last 30 days so the Play
 //! page can show the last two weeks. A file with only `seconds` (older launcher)
 //! keeps its total and has no recent detail.
+//!
+//! The counter came with 0.39.0. The sessions before it are read once from the logs the
+//! game keeps of every run (`from_logs`), then `"logs": true` is saved.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +35,8 @@ pub struct Session {
 pub struct Playtime {
     pub seconds: u64,
     pub sessions: Vec<Session>,
+    /// Whether the time in the game's logs is in the total.
+    pub logs: bool,
 }
 
 /// `<config dir>/playtime.json`.
@@ -68,7 +74,8 @@ impl Playtime {
                     .collect()
             })
             .unwrap_or_default();
-        Self { seconds, sessions }
+        let logs = v.get("logs").and_then(Value::as_bool).unwrap_or(false);
+        Self { seconds, sessions, logs }
     }
 
     /// Writes the total and sessions atomically (beside the file and renamed over
@@ -78,7 +85,7 @@ impl Playtime {
             let _ = std::fs::create_dir_all(dir);
         }
         let sessions: Vec<Value> = self.sessions.iter().map(|s| serde_json::json!({"ended": s.ended, "seconds": s.seconds})).collect();
-        if let Ok(text) = serde_json::to_string(&serde_json::json!({ "seconds": self.seconds, "sessions": sessions })) {
+        if let Ok(text) = serde_json::to_string(&serde_json::json!({ "seconds": self.seconds, "sessions": sessions, "logs": self.logs })) {
             let _ = crate::config::write_private(path, text.as_bytes());
         }
     }
@@ -96,6 +103,23 @@ impl Playtime {
         }
     }
 
+    /// Adds what the logs have and the counter does not: a log's session less the parts of
+    /// it the counter was running for.
+    pub fn add_logs(&mut self, logs: &[Session], now: SystemTime) {
+        let now = unix_secs(now);
+        let start = |s: &Session| s.ended.saturating_sub(s.seconds);
+        let counted = self.sessions.clone();
+        for log in logs {
+            let both: u64 = counted.iter().map(|c| c.ended.min(log.ended).saturating_sub(start(c).max(start(log)))).sum();
+            let seconds = log.seconds.saturating_sub(both);
+            self.seconds = self.seconds.saturating_add(seconds);
+            if seconds > 0 && log.ended.saturating_add(KEEP) > now {
+                self.sessions.push(Session { ended: log.ended, seconds });
+            }
+        }
+        self.logs = true;
+    }
+
     /// Seconds played in the last two weeks (14 days up to `now`), from the kept sessions.
     pub fn recent_seconds(&self, now: SystemTime) -> u64 {
         let now = unix_secs(now);
@@ -104,6 +128,49 @@ impl Playtime {
             .filter(|s| s.ended.saturating_add(RECENT) > now)
             .fold(0u64, |sum, s| sum.saturating_add(s.seconds))
     }
+}
+
+/// The sessions in the game's logs (`nhllegacy_<run>.log`, a long run's earlier parts
+/// `nhllegacy_<run>.<part>.log`) last written before `until`: from a log's first line to its
+/// last, ended when the file was last written. A log without two times is left out.
+pub fn from_logs(dirs: &[PathBuf], until: SystemTime) -> Vec<Session> {
+    dirs.iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("nhllegacy_") && n.ends_with(".log")))
+        .filter_map(|e| {
+            let written = e.metadata().ok()?.modified().ok().filter(|t| *t < until)?;
+            let mut file = std::fs::File::open(e.path()).ok()?;
+            let mut head = Vec::new();
+            file.by_ref().take(LOG_END).read_to_end(&mut head).ok()?;
+            let size = file.metadata().ok()?.len();
+            file.seek(SeekFrom::Start(size.saturating_sub(LOG_END))).ok()?;
+            let mut tail = Vec::new();
+            file.take(LOG_END).read_to_end(&mut tail).ok()?;
+            let first = head.split(|b| *b == b'\n').find_map(line_time)?;
+            let last = tail.rsplit(|b| *b == b'\n').find_map(line_time)?;
+            let seconds = last.checked_sub(first).filter(|s| *s > 0)?;
+            Some(Session { ended: unix_secs(written), seconds })
+        })
+        .collect()
+}
+
+/// How much of a log's start and end is read for its times.
+const LOG_END: u64 = 64 * 1024;
+
+/// The time of a log line, `[2026-12-30 12:59:01.123] ...`, in seconds. Local time: only for
+/// the difference between two lines.
+fn line_time(line: &[u8]) -> Option<u64> {
+    let t = std::str::from_utf8(line.get(..20)?).ok()?;
+    let n = |i: usize, len: usize| t.get(i..i + len)?.parse::<u64>().ok();
+    let marks = [(0, "["), (5, "-"), (8, "-"), (11, " "), (14, ":"), (17, ":")];
+    if !marks.iter().all(|(i, m)| t.get(*i..i + 1) == Some(*m)) {
+        return None;
+    }
+    let (y, m, d) = (n(1, 4)?, n(6, 2)?, n(9, 2)?);
+    // Days since the year 0, the years starting in March so that February's length never matters.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y.checked_sub(1)?, m + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d;
+    Some(days * 86_400 + n(12, 2)? * 3600 + n(15, 2)? * 60 + n(18, 2)?)
 }
 
 /// How a playtime total reads on the Play page: "30.2 hrs", "107.5 hrs".
@@ -180,13 +247,13 @@ mod tests {
         let dir = temp_dir("fields");
         let p = dir.join("playtime.json");
         std::fs::write(&p, r#"{"seconds": 123456}"#).unwrap();
-        assert_eq!(Playtime::load(&p), Playtime { seconds: 123456, sessions: Vec::new() });
+        assert_eq!(Playtime::load(&p), Playtime { seconds: 123456, sessions: Vec::new(), logs: false });
         std::fs::write(&p, r#"{"seconds": 7, "sessions": [{"ended": 1000, "seconds": 60}, {"ended": 2000, "seconds": 0}, {"ended": 3000}, {"seconds": 5}, {"ended": -1, "seconds": 5}, {"ended": 1.5, "seconds": 5}, {"ended": 4000, "seconds": "5"}, "x", 7], "extra": true}"#).unwrap();
-        assert_eq!(Playtime::load(&p), Playtime { seconds: 7, sessions: vec![Session { ended: 1000, seconds: 60 }] });
+        assert_eq!(Playtime::load(&p), Playtime { seconds: 7, sessions: vec![Session { ended: 1000, seconds: 60 }], logs: false });
         std::fs::write(&p, r#"{"seconds": 7, "sessions": "oops"}"#).unwrap();
-        assert_eq!(Playtime::load(&p), Playtime { seconds: 7, sessions: Vec::new() });
+        assert_eq!(Playtime::load(&p), Playtime { seconds: 7, sessions: Vec::new(), logs: false });
         std::fs::write(&p, "\u{feff}{\"seconds\": 42, \"sessions\": [{\"ended\": 10, \"seconds\": 3}]}").unwrap();
-        assert_eq!(Playtime::load(&p), Playtime { seconds: 42, sessions: vec![Session { ended: 10, seconds: 3 }] });
+        assert_eq!(Playtime::load(&p), Playtime { seconds: 42, sessions: vec![Session { ended: 10, seconds: 3 }], logs: false });
         std::fs::write(&p, r#"{"seconds": 18446744073709551615}"#).unwrap();
         assert_eq!(Playtime::load(&p).seconds, u64::MAX);
         let _ = std::fs::remove_dir_all(&dir);
@@ -196,13 +263,13 @@ mod tests {
     fn save_and_load_round_trip() {
         let dir = temp_dir("save");
         let p = dir.join("nested").join("playtime.json");
-        let pt = Playtime { seconds: 387_000, sessions: vec![Session { ended: 1_798_000_000, seconds: 108_720 }] };
+        let pt = Playtime { seconds: 387_000, sessions: vec![Session { ended: 1_798_000_000, seconds: 108_720 }], logs: true };
         pt.save(&p);
         assert_eq!(Playtime::load(&p), pt);
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"seconds":387000,"sessions":[{"ended":1798000000,"seconds":108720}]}"#);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"logs":true,"seconds":387000,"sessions":[{"ended":1798000000,"seconds":108720}]}"#);
         assert!(!dir.join("nested").join("playtime.json.tmp").exists(), "no temp file left");
-        Playtime { seconds: 1, sessions: Vec::new() }.save(&p);
-        assert_eq!(Playtime::load(&p), Playtime { seconds: 1, sessions: Vec::new() });
+        Playtime { seconds: 1, sessions: Vec::new(), logs: false }.save(&p);
+        assert_eq!(Playtime::load(&p), Playtime { seconds: 1, sessions: Vec::new(), logs: false });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -211,7 +278,7 @@ mod tests {
         let dir = temp_dir("unwritable");
         let file = dir.join("not-a-folder");
         std::fs::write(&file, "x").unwrap();
-        Playtime { seconds: 5, sessions: Vec::new() }.save(&file.join("playtime.json"));
+        Playtime { seconds: 5, sessions: Vec::new(), logs: false }.save(&file.join("playtime.json"));
         assert!(!file.join("playtime.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -226,7 +293,7 @@ mod tests {
         pt.add(Duration::from_millis(999), at(3_000));
         assert_eq!(pt.seconds, 91);
         assert_eq!(pt.sessions.len(), 2, "a sub-second session adds nothing");
-        let mut full = Playtime { seconds: u64::MAX - 1, sessions: Vec::new() };
+        let mut full = Playtime { seconds: u64::MAX - 1, sessions: Vec::new(), logs: false };
         full.add(Duration::from_secs(10), at(4_000));
         assert_eq!(full.seconds, u64::MAX);
     }
@@ -241,6 +308,7 @@ mod tests {
                 Session { ended: now - KEEP + 1, seconds: 200 }, // kept
                 Session { ended: now - 10, seconds: 300 },
             ],
+            logs: false,
         };
         pt.add(Duration::from_secs(60), at(now));
         assert_eq!(pt.seconds, 560);
@@ -259,14 +327,16 @@ mod tests {
                 Session { ended: now, seconds: 4000 },              // counted
                 Session { ended: now + 100, seconds: 5000 },        // clock behind: still counted
             ],
+            logs: false,
         };
         assert_eq!(pt.recent_seconds(at(now)), 14_000);
         // A file with only a total (older launcher) has no window detail.
-        assert_eq!(Playtime { seconds: 387_000, sessions: Vec::new() }.recent_seconds(at(now)), 0);
+        assert_eq!(Playtime { seconds: 387_000, sessions: Vec::new(), logs: false }.recent_seconds(at(now)), 0);
         // Saturates instead of overflowing.
         let huge = Playtime {
             seconds: u64::MAX,
             sessions: vec![Session { ended: now, seconds: u64::MAX }, Session { ended: now, seconds: u64::MAX }],
+            logs: false,
         };
         assert_eq!(huge.recent_seconds(at(now)), u64::MAX);
     }

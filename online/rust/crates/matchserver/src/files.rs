@@ -84,6 +84,16 @@ fn suffix(path: &Path) -> String {
     }
 }
 
+/// Whether an If-None-Match names `etag`. Caddy's encode answers with "<etag>-gzip" (or -zstd), which comes back as is.
+pub fn etag_given(if_none_match: &str, etag: &str) -> bool {
+    if_none_match.split(',').any(|t| {
+        let t = py::strip(t);
+        let t = t.strip_prefix("W/").unwrap_or(t);
+        let t = t.strip_suffix("-gzip\"").or_else(|| t.strip_suffix("-zstd\"")).map(|s| format!("{s}\"")).unwrap_or(t.to_string());
+        t == etag
+    })
+}
+
 /// `_static`: a file under web/ ("index.html" for "/"), None when there is none.
 pub fn static_file(app: &App, path: &str, if_none_match: &str) -> Option<Resp> {
     let rel = if path.is_empty() || path == "/" { "index.html" } else { path.trim_start_matches('/') };
@@ -97,14 +107,7 @@ pub fn static_file(app: &App, path: &str, if_none_match: &str) -> Option<Resp> {
     let ext = suffix(&target);
     // A page is checked on every visit; the files it loads have no version in their names.
     let cache = if ext == ".html" { "no-cache" } else { "public, max-age=3600" };
-    // Caddy's encode answers with "<etag>-gzip" (or -zstd), which comes back as is.
-    let given = if_none_match.split(',').any(|t| {
-        let t = py::strip(t);
-        let t = t.strip_prefix("W/").unwrap_or(t);
-        let t = t.strip_suffix("-gzip\"").or_else(|| t.strip_suffix("-zstd\"")).map(|s| format!("{s}\"")).unwrap_or(t.to_string());
-        t == etag
-    });
-    if given {
+    if etag_given(if_none_match, &etag) {
         return Some(Resp::empty(304).header("ETag", etag).header("Cache-Control", cache));
     }
     Some(Resp::new(200, content_type(&ext), raw).header("ETag", etag).header("Cache-Control", cache))

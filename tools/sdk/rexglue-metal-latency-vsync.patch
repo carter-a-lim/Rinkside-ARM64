@@ -1,0 +1,24 @@
+--- a/src/ui/metal/metal_presenter.mm
++++ b/src/ui/metal/metal_presenter.mm
+@@ -217,12 +217,16 @@
+
+   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+   layer.device = device;
+-  // Limit the frames queued for display independently of the game's FPS
+-  // limiter, display sync and simulation clock. Leave GPU resource fences intact.
++  // Display sync can keep the previous surface in the compositor past
++  // vblank. Give it a spare, but keep the short queue for unsynced play.
+   const char* driver = std::getenv("RINKSIDE_MAC_DIRECT");
+-  const char* legacy = std::getenv("RINKSIDE_METAL4_LEGACY_PACING");
+-  if (driver && std::string_view(driver) == "Metal4" && !(legacy && *legacy == '1')) {
+-    layer.maximumDrawableCount = 2;
++  if (driver && std::string_view(driver) == "Metal4") {
++    const char* display_sync = std::getenv("XE_METAL_DISPLAY_SYNC");
++    const bool synced = !display_sync || *display_sync != '0';
++    const char* legacy = std::getenv("RINKSIDE_METAL4_LEGACY_PACING");
++    // The comparison rig requests the opposite queue depth at the same cap.
++    const bool compare = legacy && *legacy == '1';
++    layer.maximumDrawableCount = (synced != compare) ? 3 : 2;
+     REXLOG_INFO("MetalPresenter: Metal 4 drawable count {}", unsigned(layer.maximumDrawableCount));
+   }
+   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;

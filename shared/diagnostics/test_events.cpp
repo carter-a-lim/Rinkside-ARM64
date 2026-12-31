@@ -31,13 +31,15 @@ constexpr uint32_t kBodyOffset = 0x20;     // object: u32 trajectory body
 // The game state (sub_8335EC80 writes it from the game time): +426 i16 the seconds left in the period.
 constexpr uint32_t kGameState = 0x83C87508;
 constexpr uint32_t kClockLeft = kGameState + 426;
-// The rink's length runs along z: the goalies stand at z = +-26.4, the goal lines are at +-27.1 m.
-constexpr float kGoalLine = 27.13f;
+// Match the live goal plane, including the shorter Arcade Threes rink.
+constexpr uint32_t kGoalLine = 0x83C97D40;
 
-enum class Op { kGoalHome, kGoalAway, kGoalUser, kEnd, kLog, kReentry, kMinor, kMinorCenter, kPenaltyWhistle };
+enum class Op { kGoalHome, kGoalAway, kGoalUser, kEnd, kLog, kReentry, kMinor, kMinorCenter, kPenaltyWhistle, kPenaltyShotHome, kPenaltyShotAway, kNextPeriod };
 struct Event {
   uint32_t tick;
   Op op;
+  uint32_t infraction = 7;
+  int team = -1;
 };
 
 std::vector<Event> Parse() {
@@ -53,14 +55,28 @@ std::vector<Event> Parse() {
     const size_t colon = item.find(':');
     if (colon == std::string::npos) continue;
     const uint32_t tick = uint32_t(std::strtoul(item.c_str(), nullptr, 10));
-    const std::string op = item.substr(colon + 1);
+    std::string op = item.substr(colon + 1);
+    int team = -1;
+    if (op.starts_with("minor:") && (op.ends_with(":home") || op.ends_with(":away"))) {
+      team = op.ends_with(":home") ? 0 : 1;
+      op.resize(op.size() - 5);
+    }
     if (op == "goal:home") v.push_back({tick, Op::kGoalHome});
     else if (op == "goal:away") v.push_back({tick, Op::kGoalAway});
     else if (op == "goal:user") v.push_back({tick, Op::kGoalUser});
     else if (op == "end") v.push_back({tick, Op::kEnd});
     else if (op == "log") v.push_back({tick, Op::kLog});
-    else if (op == "minor") v.push_back({tick, Op::kMinor});
-    else if (op == "minor:center") v.push_back({tick, Op::kMinorCenter});
+    else if (op == "minor") v.push_back({tick, Op::kMinor, 7, team});
+    else if (op == "minor:tripping") v.push_back({tick, Op::kMinor, 26, team});
+    else if (op == "minor:hooking") v.push_back({tick, Op::kMinor, 17, team});
+    else if (op == "minor:holding") v.push_back({tick, Op::kMinor, 15, team});
+    else if (op == "minor:holding-stick") v.push_back({tick, Op::kMinor, 16, team});
+    else if (op == "minor:holding-alt") v.push_back({tick, Op::kMinor, 20, team});
+    else if (op == "minor:high-sticking") v.push_back({tick, Op::kMinor, 14, team});
+    else if (op == "minor:center") v.push_back({tick, Op::kMinorCenter, 7, team});
+    else if (op == "next-period") v.push_back({tick, Op::kNextPeriod});
+    else if (op == "penalty-shot:home") v.push_back({tick, Op::kPenaltyShotHome});
+    else if (op == "penalty-shot:away") v.push_back({tick, Op::kPenaltyShotAway});
     else if (op == "penalty-whistle") v.push_back({tick, Op::kPenaltyWhistle});
     else if (op == "reentry") v.push_back({tick, Op::kReentry});
     else REXLOG_WARN("[test-events] unknown op '{}'", op);
@@ -115,7 +131,7 @@ bool PlaceShot(uint8_t* base, int team, bool reentry = false) {
   // A re-entry starts just outside the blue line with attackers still deep.
   // Let the rules engine decide the warning, whistle and tag-up normally.
   const float x = reentry ? 9.f : (g[0] > 0 ? -0.6f : 0.6f);
-  const float z = sign * (reentry ? 6.f : kGoalLine - 0.25f);
+  const float z = sign * (reentry ? 6.f : F(base, kGoalLine) - 0.25f);
   SetF(base, prev + 0, x);
   SetF(base, prev + 4, 0.4f);
   SetF(base, prev + 8, z - sign * 0.3f);
@@ -131,11 +147,11 @@ bool PlaceShot(uint8_t* base, int team, bool reentry = false) {
 }  // namespace
 
 namespace {
-// A minor through the rules, on a skater of the team without the puck: the first from `from` in its on-ice list
+// A minor through the rules, on a skater of the specified team (default: without possession): the first from `from` in its on-ice list
 // (goalie, defence, LW, C, RW).
-void CallMinor(PPCContext& ctx, uint8_t* base, unsigned from) {
+void CallMinor(PPCContext& ctx, uint8_t* base, unsigned from, uint32_t infraction = 7, int side = -1) {
   const uint32_t owner = REX_LOAD_U32(REX_LOAD_U32(kPuck) + 180);
-  const uint32_t team = owner < 20 ? 1 : 0;
+  const uint32_t team = side < 0 ? (owner < 20 ? 1 : 0) : uint32_t(side);
   const uint32_t club = REX_LOAD_U32(0x83C1D26C + 4 * team);
   if (!club || REX_LOAD_U8(skaters::kPenaltyBox + 2168)) return;
   for (unsigned i = from; i < 7; ++i) {
@@ -144,12 +160,58 @@ void CallMinor(PPCContext& ctx, uint8_t* base, unsigned from) {
     const PPCContext saved = ctx;
     sub_8346F7E8(ctx, base);
     ctx.r4.u64 = player;
-    sub_83488270(ctx, base);
+    if (infraction == 7) {
+      sub_83488270(ctx, base);
+    } else {
+      // Equivalent to sub_83488270 with its hardcoded delay-of-game
+      // replaced. Let the game choose the gesture and penalty replay.
+      const auto rules = ctx.r3.u32;
+      ctx.r1.u32 -= 176;
+      const auto info = ctx.r1.u32 + 80;
+      ctx.r3.u64 = info;
+      sub_8330B3B0(ctx, base);
+      REX_STORE_U8(info + 36, REX_LOAD_U8(player + 57));
+      ctx.r3.u64 = rules;
+      ctx.r4.u64 = player;
+      ctx.r5.u64 = 0;
+      ctx.r6.u64 = 1;
+      ctx.r7.u64 = infraction;
+      ctx.r8.u64 = info;
+      ctx.r9.u64 = 1;
+      sub_83485BD0(ctx, base);
+    }
     ctx = saved;
     REXLOG_INFO("[test-events] record {}: minor on team {}, skater {}, pending {}", nhl::probe::StreamIndex(), team, i,
                 unsigned(REX_LOAD_U8(skaters::kPenaltyBox + 2168)));
     return;
   }
+}
+
+// A penalty shot through the rules: the team's centre takes it, for a foul by the other team's first defender.
+bool CallPenaltyShot(PPCContext& ctx, uint8_t* base, uint32_t team) {
+  const uint32_t club = REX_LOAD_U32(0x83C1D26C + 4 * team), other = REX_LOAD_U32(0x83C1D26C + 4 * (1 - team));
+  const uint32_t shooter = club ? REX_LOAD_U32(club + 424 + 4 * 4) : 0, offender = other ? REX_LOAD_U32(other + 424 + 4) : 0;
+  if (!Body(base, shooter) || !Body(base, offender)) return false;
+  const PPCContext saved = ctx;
+  sub_8346F7E8(ctx, base);  // the rules
+  ctx.r4.u64 = offender;
+  sub_83488270(ctx, base);  // the foul itself
+  ctx = saved;
+  sub_8346F7E8(ctx, base);
+  // Their record of the shot to come: the foul, that there is one, who takes it and who fouled him.
+  constexpr uint32_t kShot = 0x83C85EE0;
+  REX_STORE_U8(kShot + 67, 7);
+  REX_STORE_U8(kShot + 68, 1);
+  REX_STORE_U32(kShot + 80, shooter);
+  REX_STORE_U32(kShot + 84, offender);
+  REX_STORE_U32(kGameState + 4, shooter);  // who the setup (sub_833C2240) puts at centre ice
+  ctx.r4.u64 = shooter;
+  ctx.r5.u64 = offender;
+  ctx.r6.u64 = 7;  // the foul, as CallMinor's
+  sub_83485F90(ctx, base);
+  ctx = saved;
+  REXLOG_INFO("[test-events] penalty shot for team {}, player {}", team, int8_t(REX_LOAD_U8(shooter + 57)));
+  return true;
 }
 
 void Whistles(PPCContext& ctx, uint8_t* base) {
@@ -306,16 +368,31 @@ void AfterATick(PPCContext& ctx, uint8_t* base) {
   if (live) ++tick;
   // "end": every period from then on has 1 s left (also each new one: PeriodCap caps its length).
   if (g_period_cap > 0 && int16_t(REX_LOAD_U16(kClockLeft)) > g_period_cap) REX_STORE_U16(kClockLeft, uint16_t(g_period_cap));
+  static bool period_ends = false;
+  if (period_ends && !live) period_ends = false;
+  if (period_ends && int16_t(REX_LOAD_U16(kClockLeft)) > 1) REX_STORE_U16(kClockLeft, 1);
   while (next < events.size() && tick >= events[next].tick) {
     const Event& e = events[next];
     if (e.op == Op::kMinor || e.op == Op::kMinorCenter) {
       if (!live) break;
       // Use the rules path so presentation receives the penalty event
-      // and offender, not just a new penalty-box entry. Pick a skater
+      // and offender, not just a new penalty-box entry. By default pick a skater
       // from the team without possession for a delayed call.
-      CallMinor(ctx, base, e.op == Op::kMinorCenter ? 4 : 1);
+      CallMinor(ctx, base, e.op == Op::kMinorCenter ? 4 : 1, e.infraction, e.team);
       ++next;
       continue;
+    }
+    if (e.op == Op::kNextPeriod) {
+      if (!live) break;
+      period_ends = true;
+      REXLOG_INFO("[test-events] tick {}: this period ends", tick);
+      ++next;
+      break;
+    }
+    if (e.op == Op::kPenaltyShotHome || e.op == Op::kPenaltyShotAway) {
+      if (!live || !CallPenaltyShot(ctx, base, e.op == Op::kPenaltyShotAway)) break;
+      ++next;
+      break;
     }
     if (e.op == Op::kPenaltyWhistle) {
       // Use the game's penalty stoppage (8348824C). A whistle alone must
@@ -387,6 +464,24 @@ void AfterATick(PPCContext& ctx, uint8_t* base) {
     if (!PlaceShot(base, team)) REXLOG_WARN("[test-events] tick {}: no puck or goalie to place a goal", tick);
     break;
   }
+}
+
+static int g_pause_left = 0;  // A ticks, one a record while the match stands still
+
+void AtFaceoff(uint8_t* base) {
+  static const int at = [] { const char* v = std::getenv("NHL_TEST_FACEOFF_PAUSE"); return v ? std::atoi(v) : 0; }();
+  static int seen = 0;
+  const uint32_t game = REX_LOAD_U32(0x83BFE998);
+  if (!at || !game || ++seen != at) return;
+  REX_STORE_U32(game + 0x30, 3);  // the sub-state asked for, taken at the next A tick
+  g_pause_left = 740;             // as long as in game 13621
+  REXLOG_INFO("[test-events] record {}: pause at faceoff {}", nhl::probe::StreamIndex(), at);
+}
+
+void AtLatch(uint8_t* base, uint32_t game) {
+  if (!g_pause_left || --g_pause_left) return;
+  REX_STORE_U32(game + 0x30, REX_LOAD_U32(game + 0x38));
+  REXLOG_INFO("[test-events] record {}: the pause ends", nhl::probe::StreamIndex());
 }
 
 void OnGoalHandler() {

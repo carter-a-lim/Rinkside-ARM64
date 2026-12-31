@@ -28,6 +28,8 @@ enum : uint32_t {
   kHideAll = (1u << 8) - 1,
 };
 
+// Rendering only. Keep the normal-mode preference available to both settings menus.
+bool ShowFourOfficials();
 uint32_t GetHidden();         // current bits; reads nhl_enhancements.ini once
 void SetHidden(uint32_t bits);  // live; does not save
 

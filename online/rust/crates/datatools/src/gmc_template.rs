@@ -205,7 +205,7 @@ const NHL_TEAMS: i128 = 30;
 pub const GOALIE: i128 = 1;
 /// bio position: 0 C, 1 LW, 2 RW, 3 D, 4 G
 pub const GOALIE_POSITION: i128 = 4;
-const SKATER_RATINGS: &str = "acceleration aggression agility balance bodychecking defawareness deking discipline durability endurance faceoffs fightingskill handeye offawareness passing poise puckcontrol shotblocking slapaccuracy slapshotpower speed stickchecking strength wristaccuracy wristshotpower";
+pub const SKATER_RATINGS: &str = "acceleration aggression agility balance bodychecking defawareness deking discipline durability endurance faceoffs fightingskill handeye offawareness passing poise puckcontrol shotblocking slapaccuracy slapshotpower speed stickchecking strength wristaccuracy wristshotpower";
 const GOALIE_RATINGS: &str = "aggression agility positioning breakaway durability endurance 5hole gsh gsl passing poise pokecheck puckplayfrequency reboundcontrol shotrecover speed ssh ssl vision";
 pub const SKATER_GEAR: &str = "helmetbrand visortype visorcolor shoulderpads gloves skatebrand skatesocktuck stickflex stickcurve skaterocker pantstypecode stick sticktapecolor jerseytuck";
 pub const LINE_SLOTS: &str = "g1 g2 l1c l1ld l1lw l1rd l1rw l2c l2ld l2lw l2rd l2rw l3c l3ld l3lw l3rd l3rw l4c l4lw l4rw pk3_1c pk3_1ld pk3_1rd pk3_2c pk3_2ld pk3_2rd pk4_1c pk4_1ld pk4_1lw pk4_1rd pk4_2c pk4_2ld pk4_2lw pk4_2rd pp1c pp1ld pp1lw pp1rd pp1rw pp2c pp2ld pp2lw pp2rd pp2rw pp4_1c pp4_1ld pp4_1lw pp4_1rd pp4_2c pp4_2ld pp4_2lw pp4_2rd s1 s2 s3 s4 s5 x1 x2 ot_1c ot_1ld ot_1lw ot_1rd ot_2c ot_2ld ot_2lw ot_2rd ot_3c ot_3ld ot_3lw ot_3rd";
@@ -299,14 +299,50 @@ fn ratings(a: Rec, names: &str, prefix: &str) -> Result<Vec<(String, Value)>, St
     names.split(' ').map(|r| Ok((format!("{prefix}{r}"), a.get(&format!("c_{r}"))?))).collect()
 }
 
+/// Same rows as tools/content/skater_overall.py. Six per position, each a low, high,
+/// category share, then (one-based slot, weight) pairs in worth2.brk order.
+pub fn skater_overall(position: i64, ratings: &[i64; 25]) -> Option<i64> {
+    static ROWS: std::sync::LazyLock<Vec<Vec<i64>>> = std::sync::LazyLock::new(|| {
+        include_str!("../../../../../tools/content/skater-overall.csv").lines()
+            .map(|line| line.split(',').map(|n| n.parse().expect("skater weight")).collect()).collect()
+    });
+    if !(0..=3).contains(&position) || ratings.iter().any(|v| !(0..=63).contains(v)) {
+        return None;
+    }
+    let start = if position == 3 { 6 } else { 0 };
+    let mut total = 0;
+    for (i, row) in ROWS[start..start + 6].iter().enumerate() {
+        let (low, high, share) = (row[0], row[1], row[2]);
+        let mut sum = 0;
+        for pair in row[3..].chunks_exact(2) {
+            sum += (ratings[pair[0] as usize - 1] + 36) * pair[1];
+        }
+        // The attribute weights of each category sum to 100.
+        let mut score = ((sum - low * 100) * 10 / (high - low)).max(0);
+        if !matches!(i, 1 | 3) || sum <= high * 100 {
+            score = score.min(999);
+        }
+        total += share * score;
+    }
+    Some((total / 1000).clamp(36, 99) - 36)
+}
+
 /// `skater_of`: Err for a field the row lacks (KeyError).
-pub fn skater_of(a: Rec) -> Result<Value, String> {
+pub fn skater_of(a: Rec, position: i128) -> Result<Value, String> {
     let mut d = ratings(a, SKATER_RATINGS, "delta_p_")?;
     for (k, f) in [("shoot_passbias", "shoot_passbias"), ("pass_carrybias", "pass_carrybias"), ("off_defbias", "off_defbias"), ("p_fighting", "c_fighting"), ("p_style", "playerstyle")] {
         d.push((k.into(), a.get(f)?));
     }
     d.extend(ratings(a, SKATER_RATINGS, "p_")?);
-    d.push(("p_overall".into(), a.get("c_overall")?));
+    let mut ratings = [0; 25];
+    for (slot, name) in ratings.iter_mut().zip(SKATER_RATINGS.split(' ')) {
+        *slot = a.num(&format!("c_{name}"))? as i64;
+    }
+    let value = match skater_overall(position as i64, &ratings) {
+        Some(v) => Value::Int(v as i128),
+        None => a.get("c_overall")?,
+    };
+    d.push(("p_overall".into(), value));
     d.push(("traits".into(), traits(a)));
     growth(a, &mut d)?;
     Ok(Value::Obj(d))
@@ -430,7 +466,7 @@ fn build(tables: &BTreeMap<String, Tab>) -> Value {
             rec.push(("attributesGoalie".into(), goalie_of(goalies[&pid]).unwrap_or_else(|e| die(&e))));
             rec.push(("equipmentGoalie".into(), gear(ggear.get(&pid), &ggear_keys)));
         } else if let Some(s) = skaters.get(&pid) {
-            rec.push(("attributesSkater".into(), skater_of(*s).unwrap_or_else(|e| die(&e))));
+            rec.push(("attributesSkater".into(), skater_of(*s, b.n("position")).unwrap_or_else(|e| die(&e))));
             rec.push(("equipmentSkater".into(), gear(sgear.get(&pid), &skater_gear)));
         } else {
             continue;

@@ -8,6 +8,20 @@ use super::config::{Filters, Pack, Randomized};
 use super::statics::Statics;
 use super::store::Version;
 use super::{other, Hut, R};
+use crate::db::Tx;
+
+/// The seconds after a pack in which the club's other side (game or website) opens none.
+const PACK_GAP_S: f64 = 3.0;
+
+/// A pack's cards, the pairs the collection already holds, the club's versions after.
+pub type Opened = (Vec<CardData>, Vec<CardIdPair>, VersionInfo);
+
+pub enum Turn {
+    Open,
+    Busy,
+    /// This order was opened before: its cards.
+    Opened(Vec<i64>),
+}
 
 /// A card type's table and, where the table does not say it, its sub type.
 fn table(card_type: &str) -> Option<(&'static str, Option<CardSubType>)> {
@@ -158,16 +172,50 @@ impl Hut {
         Ok(cards)
     }
 
-    /// The pack's cards, saved as the club's, those the collection already holds and the club's
-    /// versions after; None when the club cannot pay for it.
-    pub async fn open_pack(&self, pack: &Pack, user: i64) -> R<Option<(Vec<CardData>, Vec<CardIdPair>, VersionInfo)>> {
-        let cost = if self.eco.sandbox() { 0 } else { pack.coin_cost as i32 };
-        // Everything on the pack's own connection, none of it queued behind other players' queries
-        // on the shared ones. No price check first (C# reads the club's coins before rolling):
-        // add_pucks refuses what the club cannot pay, with the same minimum.
+    /// Whose turn it is to open a pack, inside the pack's transaction. Packs of one club wait for each other here, from the game,
+    /// the website and both Blaze slots. Within PACK_GAP_S of a pack from the one, the other opens none: the
+    /// player pressed both at once and wants one pack. The game's own next pack never waits.
+    /// `order`: the website's id for its order, None for the game's.
+    pub async fn pack_turn(&self, tx: &Tx<'_>, user: i64, order: Option<&str>) -> R<Turn> {
+        tx.query("SELECT 1 FROM hut_general_info WHERE user_id = $1 FOR UPDATE", &[&user]).await?;
+        let key = order.unwrap_or("");
+        // clock_timestamp, not now(): that is when this transaction began, before it waited.
+        let opens = tx.query("SELECT order_id, card_ids, opened_at > clock_timestamp() - make_interval(secs => $2) AS recent FROM hut_pack_opens WHERE user_id = $1",
+            &[&user, &PACK_GAP_S]).await?;
+        if let Some(r) = opens.iter().find(|r| order.is_some() && r.get::<_, &str>(0) == key) {
+            return Ok(Turn::Opened(r.get(1)));
+        }
+        if opens.iter().any(|r| r.get::<_, bool>(2) && (order.is_some() || !r.get::<_, &str>(0).is_empty())) {
+            return Ok(Turn::Busy);
+        }
+        tx.execute("DELETE FROM hut_pack_opens WHERE user_id = $1 AND opened_at < now() - interval '1 day'", &[&user]).await?;
+        tx.execute("INSERT INTO hut_pack_opens (user_id, order_id, opened_at) VALUES ($1, $2, clock_timestamp()) \
+            ON CONFLICT (user_id, order_id) DO UPDATE SET opened_at = clock_timestamp()", &[&user, &key]).await?;
+        Ok(Turn::Open)
+    }
+
+    /// The game's pack: `open_pack_on` in its own transaction, on its own connection, none of it queued behind other
+    /// players' queries on the shared ones.
+    pub async fn open_pack(&self, pack: &Pack, user: i64) -> R<Option<Opened>> {
         let mut c = self.db.checkout().await?;
         let tx = c.transaction().await?;
-        let mut rolled = self.roll_pack(&*self.statics_on(&tx).await?, pack)?;
+        if !matches!(self.pack_turn(&tx, user, None).await?, Turn::Open) {
+            return super::code(super::ERR_UNKNOWN);
+        }
+        let opened = self.open_pack_on(&tx, pack, user).await?;
+        if opened.is_some() {
+            tx.commit().await?;
+        }
+        Ok(opened)
+    }
+
+    /// The pack's cards, saved as the club's, those the collection already holds and the club's
+    /// versions after; None when the club cannot pay for it (the caller drops the transaction).
+    pub async fn open_pack_on(&self, tx: &Tx<'_>, pack: &Pack, user: i64) -> R<Option<Opened>> {
+        let cost = if self.eco.sandbox() { 0 } else { pack.coin_cost as i32 };
+        // No price check first (C# reads the club's coins before rolling): add_pucks refuses what
+        // the club cannot pay, with the same minimum.
+        let mut rolled = self.roll_pack(&*self.statics_on(tx).await?, pack)?;
         if pack.coin_cost == 0 {
             // A free pack (the starter pack, again for a club that sold every player or was
             // deleted): its cards quick-sell for 1 coin, so it makes no coins.
@@ -180,17 +228,16 @@ impl Hut {
         // round trip instead of one a statement, so the connection goes back to the pool sooner.
         // Whatever ran before a refused price is rolled back with the rest. The lookup reads the
         // collection (deck 7), where none of the new cards go.
-        let pay = async { Ok::<_, super::HutError>(cost == 0 || self.add_pucks(&tx, user, -cost).await?) };
-        let saves = self.insert_cards(&tx, rolled.clone(), user, DeckType::CARDHOUSE_DECK_UNASSIGNED);
+        let pay = async { Ok::<_, super::HutError>(cost == 0 || self.add_pucks(tx, user, -cost).await?) };
+        let saves = self.insert_cards(tx, rolled.clone(), user, DeckType::CARDHOUSE_DECK_UNASSIGNED);
         // The new cards are in the club's unassigned items: the game reloads them on this.
-        let unassigned = self.increment_version_on(&tx, user, Version::Unassigned);
-        let general = async { if cost > 0 { self.increment_version_on(&tx, user, Version::General).await.map(Some) } else { Ok(None) } };
-        let held = self.collection_copies(&tx, user, &rolled);
+        let unassigned = self.increment_version_on(tx, user, Version::Unassigned);
+        let general = async { if cost > 0 { self.increment_version_on(tx, user, Version::General).await.map(Some) } else { Ok(None) } };
+        let held = self.collection_copies(tx, user, &rolled);
         let (paid, cards, v, g, held) = futures_util::future::try_join5(pay, saves, unassigned, general, held).await?;
         if !paid {
-            return Ok(None); // rolled back as it drops
+            return Ok(None);
         }
-        tx.commit().await?;
         let duplicates = super::store::duplicate_pairs(&held, &cards);
         Ok(Some((cards, duplicates, g.unwrap_or(v))))
     }

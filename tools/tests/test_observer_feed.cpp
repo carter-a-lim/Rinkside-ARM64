@@ -30,6 +30,11 @@ int main() {
   const uint8_t other[] = {2, 0, 0, 0, 0, 0, 0, 0};
   assert(!ParseTick(other, sizeof other, f));
 
+  // A joiner's start: nothing to leave out at a plain faceoff.
+  assert(PausedRecords(2839, 2840) == 0 && PausedRecords(9191, 9193) == 0);
+  // Game 13621, 2026-12-30: paused for 741 records. The one record left in is R itself.
+  assert(PausedRecords(3455, 4196) == 740 && 3455 + 740 + 1 == 4196);
+
   SlotRules rules;
   // Frame 7: slot 1 has never sent a real input, so the start gate is shut and nobody's counts
   // (sub_83210B60: saved, not posted), however often slot 0 sends or repeats.
@@ -115,6 +120,21 @@ int main() {
   m = sync.Player(0, {3, 0xCC, 200});  // the tag is each copy's own count: a leaver shifts it (run ch3)
   assert(m.empty() && sync.Compared() == 3);
   assert(sync.Player(0, {2, 0xCC, 300}).empty() && sync.Compared() == 3);
+  // Out of step: records in a row unlike everybody's. One player who is, beside one who is not, never adds up.
+  SyncCheck apart;
+  for (uint32_t t = 1; t <= 12; ++t) {
+    apart.Own({0, 0xAA, t});
+    apart.Player(0, {0, 0xBB, t});
+    apart.Player(1, {0, 0xAA, t});
+  }
+  assert(apart.Apart() == 0 && apart.Compared() == 24);
+  for (uint32_t t = 13; t <= 22; ++t) {
+    apart.Own({0, 0xAA, t});
+    apart.Player(0, {0, 0xBB, t});
+  }
+  assert(apart.Apart() == 10);
+  apart.Restart();
+  assert(apart.Apart() == 0 && apart.Compared() == 34);
 
   // Session (C8): a token starts it, leaving stops it, the same game never restarts it.
   SpectateSession in_game(false);

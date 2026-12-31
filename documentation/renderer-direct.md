@@ -86,6 +86,12 @@ Written down before the code:
 | Memory of a copied picture reused for a normal texture | Old picture shown on another object | Writes to a copy's own pages end the copy |
 | Copies the CPU reads never reach guest memory | Black or wrong helmets and goalie gear | Pictures of players and goalie |
 | Shaders compile while playing | Stutter | Compiled on other threads and saved; draws wait only while gear is painted |
+| Known pipelines not saved, because closing the window ends the process at once | Every launch compiles everything again | Saved while playing; second launch in `tools/e2e/shader_start_test.ps1` starts with them |
+| Half a file saved, a damaged one, or one from another version | Crash (the driver believes its cache) or wrong shaders at start | Written under another name first; size, version and a hash of the contents are checked |
+| Preparing holds back a pipeline the picture needs now | Things missing for longer than before | What a draw asks for goes first; `late` and `left_out` in the log |
+| Preparing slows the start or the menus | Longer start, stutter in the menus | Start-up time and worst menu frame with and without, same test |
+| The driver crashes on a prepared pipeline | The game dies at every launch | `direct_shaders/preparing` counts unfinished tries; after three in a row nothing is prepared for a day |
+| A shader in the list is not in the player's files (mod, other version) | Wrong shader | The program's hash must match, else it is left out |
 | Queue used by two threads at once | Device lost | Submit under the SDK's queue lock |
 | Picture handed over before its work is submitted | Tearing, black frames | Same submission draws the frame and the shown picture |
 | Memory or descriptors grow during a long session | Crash after some matches | Counts in the log over a full match |
@@ -137,10 +143,22 @@ ReXGlue headers and the renderer.
 - **Memory.** `MemoryWatch` write-protects pages the renderer has copied, so that a write by the game marks them as
   changed. Each caught write is slow, so memory and textures that change in nearly every frame are not watched but
   copied whenever new commands arrive.
-- **Copies for the CPU.** Small copies (`NHL_VK_READBACK_MAX_LEN`) are written back to guest memory, which painted
-  gear needs.
+- **Copies for the CPU.** `DirectCommandProcessor::CpuReads` normally skips copies over
+  `NHL_VK_READBACK_MAX_LEN` (3,000,000 bytes) to avoid waiting for the GPU on every frame. For pro photos
+  and equipment, [composite_readback.cpp](../shared/media/composite_readback.cpp) temporarily sets
+  `readback_resolve_ignore_size_gate` until the game can read the pixels. This includes the 1280×720 frame
+  (3,686,400 bytes) cropped for Live the Life and EASHL portraits, and 1024×1024 custom jerseys. Otherwise
+  the game can save leftover bytes as the portrait. An already damaged photo needs a new capture.
+  On Windows, run `tools\e2e\pro_head_test.ps1 -Out out\pro-direct -Env 'NHL_DIRECT_RENDERER=1,NHL_TEST_P1_ENV=NHL_VK_SS=1.5'`
+  to check the shared capture path via Edit Pro and inspect the saved PNG. For Live the Life, apply a player
+  appearance change and check Career Statistics before and after reloading the career.
 - **Shaders** are compiled on worker threads and saved in the folder `direct_shaders`, or `NHL_DIRECT_SHADERS`. A draw
-  whose shader is not ready is left out. Compiling needs `shaderc_shared.dll` beside the game.
+  whose shader is not ready is left out. Compiling needs `shaderc_shared.dll` beside the game. Everything drawn with
+  before is made again when the game opens, behind the intro and menus (a few seconds): `known.bin` lists the pipelines
+  with their programs, `pipelines.bin` is the driver's own cache. What a draw needs goes first. A first launch uses the
+  list in `known_pipelines.inc`, which holds no programs, only where they are in the player's own files; make it with
+  `tools/build/known_pipelines.py <game folder> <known.bin>...`. `NHL_DIRECT_PREPARE=0` turns preparing off. Test:
+  `tools/e2e/shader_start_test.ps1`.
 - **Showing frames.** The window's own thread shows each frame, which takes Windows 1 ms or more. The next frame is
   drawn meanwhile, and waits just before it is handed over, so none is lost. Waiting after the hand-over, as the
   shipping renderer does, was about 20% slower when the two were switched every quarter second in a match. More

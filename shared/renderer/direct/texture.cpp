@@ -220,6 +220,31 @@ NHL_SSSE3 static bool UnpackTiled(const uint8_t* base, uint64_t available, const
   return true;
 }
 
+#ifdef RINKSIDE_METAL4
+// The game streams wide linear textures every frame. Convert directly into
+// the upload buffer, without copying through a row or swapping padding.
+template <uint32_t endian>
+static bool UnpackLinear(const uint8_t* base, uint64_t available, const TextureLevel& level, uint32_t bytes,
+                         uint8_t* out) {
+  const uint64_t pitch = uint64_t(level.row_blocks) * bytes;
+  const uint64_t width = uint64_t(level.width) * bytes;
+  for (uint32_t z = 0; z < level.depth; ++z) {
+    const uint64_t slice = uint64_t(level.z + z) * level.slice_rows;
+    for (uint32_t y = 0; y < level.height; ++y) {
+      const uint64_t offset = (slice + level.y + y) * pitch;
+      if (offset > available || width > available - offset) return false;
+      if constexpr (endian == 0) {
+        std::memcpy(out, base + offset, width);
+      } else {
+        for (uint64_t x = 0; x < width; x += 16) Swap16Bytes(out + x, base + offset + x, endian);
+      }
+      out += width;
+    }
+  }
+  return true;
+}
+#endif
+
 bool UnpackTexture(const TextureDescription& t, const TextureLevel& level, uint32_t layer, const uint8_t* memory, uint8_t* out) {
   const uint32_t bytes = GetTextureFormat(t.format).block_bytes, shift = Log2Floor(bytes);
   const uint64_t start = level.address + uint64_t(level.layer_bytes) * layer;
@@ -227,6 +252,16 @@ bool UnpackTexture(const TextureDescription& t, const TextureLevel& level, uint3
   const uint8_t* const base = memory + start;
   const uint64_t available = kMemorySize - start;
   const bool is_3d = t.shape == TextureShape::k3D;
+#ifdef RINKSIDE_METAL4
+  if (!t.tiled && !level.x && level.width <= level.row_blocks && (level.width * bytes % 16 == 0)) {
+    switch (t.endian & 3) {
+      case 0: return UnpackLinear<0>(base, available, level, bytes, out);
+      case 1: return UnpackLinear<1>(base, available, level, bytes, out);
+      case 2: return UnpackLinear<2>(base, available, level, bytes, out);
+      default: return UnpackLinear<3>(base, available, level, bytes, out);
+    }
+  }
+#endif
   if (t.tiled && !is_3d && shift && !level.x && !level.y && !(level.width & 7)) {
     switch (t.endian) {
       case 0: return UnpackTiled<0>(base, available, level, shift, out);

@@ -158,7 +158,9 @@ name. Keys not in the file keep the defaults below.
 | `Config` | `{OSDK_MAX_PER_OTP_SIDE: "6"}` | String map returned by `fetchClientConfig` (merged with built-in club keys; the file's values win). |
 | `ZamboniTopology` | `PeerHosted` | Topology for head-to-head games. Team Play/EASHL ask for Dedicated themselves. |
 | `VersusOnGameServer` | true | Every online game (any `OSDK_gameMode`: Versus in all its forms, the Online Shootout, HUT, Play a Friend and its co-op) on a dedicated game server, matchmade or made with `createGame` (`GameManager.OnGameServer`). The 2-player comm then needs the Versus repeat (on by default; `NHL_VERSUS_REPEAT=0` turns it off) (`online/client/netplay/versus_repeat.cpp`) to avoid waiting on a late input; never mix in one game. Off: they use `ZamboniTopology`. |
-| `PeerWhenFaster` | true | Two-player games with a player far from the server (`PeerFarMs`) play peer hosted. A matched head-to-head pair (one host, one guest, no more) is probed first (`GameManager.PeerIfFar`, `ResultForwarder.PeerProbe` -> match server `POST /api/server/peer-probe`, up to ~3 s; once more when a far pair got no direct answer): peer hosted when either is far and the direct round trip is no more than the two round trips to the tunnel together; else, or when the probe can't run (no match server, a game without a direct socket, no answer), the game server. Logs `match: A vs B: direct N ms, server a/b ms, far F -> peer hosted\|game server`. A two-player game made with `createGame` (a lobby, Play a Friend) is not probed: nobody knows who will join, and the host's game refuses a change of topology later (two copies, 2026-12-22: it leaves or destroys the game). Its host's own distance decides (Rust server only): the connection's lowest TCP round trip (`net/conn.rs` `Conn::ping`, Linux). Logs `NAME: N ms from the server, far F -> peer hosted`. When the second player joins such a lobby, `open_direct_path` runs the same probe in the background: only a probe makes the two games use their direct path, without it their traffic goes through the tunnel. So a near host's lobby stays on the server when a far player joins it. |
+| `PeerWhenFaster` | true | Two-player games with a player far from the server (`PeerFarMs`) play peer hosted. A matched head-to-head pair (one host, one guest, no more) is probed first (`GameManager.PeerIfFar`, `ResultForwarder.PeerProbe` -> match server `POST /api/server/peer-probe`, up to ~3 s; once more when a far pair got no direct answer): peer hosted when either is far and the direct round trip is no more than the two round trips to the tunnel together; else, or when the probe can't run (no match server, a game without a direct socket, no answer), the game server. Logs `match: A vs B: direct N ms, server a/b ms, far F, regions EU/EU -> peer hosted\|game server`. A two-player game made with `createGame` (a lobby, Play a Friend) is not probed: nobody knows who will join, and the host's game refuses a change of topology later (two copies, 2026-12-22: it leaves or destroys the game). Its host's own distance decides (Rust server only): the connection's lowest TCP round trip (`net/conn.rs` `Conn::ping`, Linux). Logs `NAME: N ms from the server, far F -> peer hosted`. When the second player joins such a lobby, `open_direct_path` runs the same probe in the background: only a probe makes the two games use their direct path, without it their traffic goes through the tunnel. So a near host's lobby stays on the server when a far player joins it. All of it only within `PeerOnlyOutsideNorthAmerica`. |
+| `PeerOnlyOutsideNorthAmerica` | true | A two-player game is peer hosted only when both players are known to be outside North America; with either in it, or of unknown region, it plays on the game server whatever the pings (a peer hosted match between two North American players felt worse than the server at a lower ping). See "Players' regions" below. Off: only the pings decide. |
+| `IpRegionsFile` | `""` | A region table read at start in place of the built-in one (same format). One that can't be read is an error in the log and leaves every region unknown: every match on the game server. |
 | `PeerFarMs` | 60 | The round trip to the server, in ms, from which a player counts as far. Players matched 2026-12-12 to 22: most of North America 10-50, its far coast 60-80, Europe 90-130. Replaced `PeerMarginMs` on 2026-12-22. Rigs set 0 to force peer hosted (`RINKSIDE_PEER_FAR_MS`). |
 | `TestPingMs` | -1 | Rust, rigs and checks: every player's ping for `createGame` (-1: measured; only Linux can) (`RINKSIDE_TEST_PING_MS`). |
 | `Telemetry` | true | Forward relay/game telemetry (needs match server URL and key). |
@@ -318,6 +320,30 @@ else `ZamboniTopology`. No provider instance for a Relayed/Dedicated game: `Serv
 the data stayed dedicated and a Play a Friend creator waited forever). `SendToMatchMakingGame` then asks `PeerIfFar` for a head-to-head pair (`HeadToHead`: not
 the team modes' dedicated search, no third searcher), which may turn it peer hosted (`PeerWhenFaster`).
 
+**Players' regions** (`state/regions.rs`, C# `Regions.cs`; `PeerOnlyOutsideNorthAmerica`). A player's region is looked up
+from the address its game's Blaze connection comes from, the same address the match server has just matched with the
+account's tunnel registration at sign-in (`RequireVerifiedPlayers`, `/api/server/verify`); games connect to Blaze directly, not through
+Caddy or the tunnel. The table is built into both servers: `online/rust/crates/blazeserver/data/ip-regions.txt` (148,000
+runs of IPv4 addresses, 1.7 MB), so no address is sent anywhere. Regions: NA (US, Canada, Mexico, and also Central America, the
+Caribbean, Bermuda and Greenland, whose way to the server, in eastern North America, is a North American one), EU, AS, AF, SA, OC (with
+Guam and the other Pacific US territories; Hawaii is NA). Unknown (`?`): private, loopback and carrier-grade NAT addresses, IPv6, addresses the data does not list.
+- Source: `user-country` of [ip-location-db](https://github.com/sapics/ip-location-db), rebuilt daily from the
+  registries' and networks' published files, PDDL 1.0 (free to redistribute, no attribution needed). Refresh every few
+  months: `python tools/content/ip_regions.py` (checks the published SHA-256), then rebuild and deploy Blaze, or put the file
+  on the server and name it in `IpRegionsFile`. `--look <address>` tells an address's region. The date is in the file's first line.
+- Wrong for a player behind a VPN (the VPN's country counts) and for addresses that moved since the table was made. Against
+  DB-IP's free table on 2026-12-29, 1.4% of the addresses DB-IP puts in North America are elsewhere in ours.
+- Matched pair (Versus, Shootout, HUT): `peer_if_far` / `PeerIfFar` checks both regions before it probes. Logs
+  `match: A vs B: regions NA/EU, peer hosted only outside North America -> game server`; the probe's own lines name the regions too.
+- `createGame` (Play a Friend, private and league lobbies): always the game server, since who joins is not known and the topology
+  can't change later. Two friends in Europe therefore play a private lobby on the server. Logs `NAME: region EU, N ms from the
+  server, far F -> game server (the opponent's region is not known yet)` where the host's distance would have made it peer hosted.
+- A peer hosted lobby one of the two left (`region_refuses` / `RegionRefuses`): a search from someone not known to be outside North America
+  is not put into it (`open_for`), and their `joinGame` gets `GAMEMANAGER_ERR_GAME_ENTRY_CRITERIA_FAILED`.
+- Not covered: a game made peer hosted because no game server instance was free (else there would be no match), and
+  `VersusOnGameServer: false` or `ZamboniTopology`, which are the operator's own choice for every game.
+- Test: `rinkside-blaze-harness peer` ([../workflows/testing-and-rigs.md](../workflows/testing-and-rigs.md), Blaze harness).
+
 **Direct creation.** `CreateGameAsync` (friend games; `LobbyDropInSettings` adds `Ranked` to a mode-3 session with
 `ClubRules=1` and no practice club, because the game runs its drop-in setup only for ranked games with club rules
 (`nhlsideselectscreen`, per the code comment)); `ResetDedicatedServerAsync` (always `Dedicated`; used by the EASHL
@@ -356,10 +382,14 @@ response for `getUserSetGameListSubscription`, so `ZamboniCoreServer.UserSetGame
 `OSDK_matchExact` rules; room lists show games of room members; observers see only their game) and
 `UpdateGameLobbies` batches updates to one pass per 100 ms (`LobbyPassDelayMs`). Browser entries mark spectatable
 in-progress games with `RSLIVE`, `RSMODE`, `RSWCH` (`ListedAttributes`). Team Play games (mode 3 or 5) get a
-`band` attribute (`3v3` when `Skaters=3`, otherwise `5v5`) for the room screen's format label; the client side is
+`band` attribute (`Arcade` for Arcade Drop-In, `3v3` when `Skaters=3`, otherwise `5v5`) for the room screen's format label; the client side is
 `tools/content/ui_patch.py`, which patches `room.big`'s member row `txtSkillLevel` field. `IsThreeOnThree` (mode 3, `ClubRules=1`,
-`Skaters=3`, or a club game: mode 5, `Skaters=3`) caps the game at 8 players (`ThreeOnThreePlayers`, enforced in `ServerGame.PlayerCapacity`; client side
+`Skaters=3` or `33`, or a club game: mode 5, `Skaters=3`) caps the game at 8 players (`ThreeOnThreePlayers`, enforced in `ServerGame.PlayerCapacity`; client side
 in `online/client/match/three_on_three.cpp`).
+
+**Arcade Threes** is a Drop-In session with mode 3, `ClubRules=1`, `Skaters=33` and no club practice ID.
+It has three-minute periods and a fixed eight-player limit. The browser and presence report that
+limit even when the original request reserved more slots. See [EASHL 3 on 3](../online/eashl-3v3.md).
 
 **EASHL club searches: 5v5 or 3v3** (`IsClubThreeOnThree`; Rust `matchmaking.rs` `club_three_on_three`). A mode 5 search whose
 first `Skaters` value is `3` is 3v3; `5`, `abstain` or no rule (older games) is 5v5. Searches pair only within a
@@ -708,6 +738,8 @@ lookup, so no sponsored event id is sent). These are UI-side facts, not hooks; s
   player card's order. Save % lists goalies with under 10 games (5 a month, 3 a week: `qualifying_games`) after the others.
   `GET /<id>/boards` (API port, observer key) has the seven EASHL boards of each period, 50 rows each, with how many of
   the first three count as leaders (none with a zero): the match server's `/api/eashl/players` and leaders' name tags.
+  **HUT for the website** (`hut/site.rs`, `web.rs`, `web_sell.rs`; API port, observer key): see "The website's HUT tab" in
+  [zamboni-hut.md](zamboni-hut.md).
   **Column metadata** is `alignment|width|link|entity link|hidden|property` (guest `sub_82F49640`): a summary card finds its
   values by the property number (`Card`), and a hidden column is one only the card shows (`Hidden`). Season card
   (LeaderboardSeasonsCard): 1 name, 2 W, 3 L, 4 OTL, 5 season, 6 league titles, 7 / 8 cups won / entered, 9 titles, 10

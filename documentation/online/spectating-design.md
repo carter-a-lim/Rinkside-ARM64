@@ -18,7 +18,7 @@ Nothing here has been run yet. See "Not verified" at the end.
 2. Open **Online > Lobby**, then the lobby for the game's mode (Team Play, Versus...).
 3. Matches in progress are listed as live. Pick one to watch it.
 
-The website's cards for watchable games say the same thing ("Watch it in your game: Online > Lobby > ... lobby, then pick this match.") and show how many people are watching.
+The Watch button of the website's cards for watchable games says the same thing when pointed at ("Watch it in your game: Online > Lobby > ... lobby, then pick this match.") and show how many people are watching.
 
 ### Watch from the website
 

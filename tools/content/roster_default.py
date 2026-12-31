@@ -435,6 +435,46 @@ def link_card_players(tdb, data):
     return out
 
 
+# Commentary team names come from exhibitionteams.audioid: the game asks the speech bank for the
+# sample of that id, not for the team's own name. A roster that renames a stock slot keeps the
+# slot's recording, so the announcer calls the team it replaced: Utah Mammoth (22) still had
+# Arizona's 22, and Seattle Kraken (30) and Vegas Golden Knights (31) the All-Star rows' 1378 and
+# 1323. A team left on the stock custom-team value 0 gets the Anaheim Ducks (0 is their sample).
+# 511 is the stock value for teams with no commentary name: Karlskrona, Malmö, KooKoo, Vålerenga,
+# EASHL 1 and EASHL 2 use it.
+NO_COMMENTARY_NAME = 511
+TEAM_AUDIOIDS = {
+    22: NO_COMMENTARY_NAME,  # Utah Mammoth: stock slot 22 was the Arizona Coyotes
+    30: NO_COMMENTARY_NAME,  # Seattle Kraken: stock slot 30 was an All-Star team
+    31: NO_COMMENTARY_NAME,  # Vegas Golden Knights: stock slot 31 was an All-Star team
+}
+ANAHEIM_TEAM = 0            # the team whose exhibitionteams.audioid is 0
+
+
+def team_audioids(tdb, data):
+    """`data` (a database's bytes) with NO_COMMENTARY_NAME as the commentary name of the teams
+    whose stock slot's recording is not theirs (TEAM_AUDIOIDS) and of the teams still on the stock
+    0 (Anaheim's, the custom-team value). The [(index, old, new, name)] changed."""
+    f = parse_db(tdb, data)
+    teams = f.tables["ttOk"]
+    changed = []
+    for i in range(teams.cur_rec):
+        index = teams.get(i, "qEfv")   # index: the team rows are keyed by it
+        audio = teams.get(i, "Nzao")   # audioid
+        new = TEAM_AUDIOIDS.get(index)
+        if new is None and audio == 0 and index != ANAHEIM_TEAM:
+            new = NO_COMMENTARY_NAME
+        if new is None or new == audio:
+            continue
+        teams.set(i, "Nzao", new)
+        changed.append((index, audio, new, teams.get(i, "JkmY")))
+    if not changed:
+        return data, changed
+    out = f.build_db()
+    parse_db(tdb, out)  # re-read: every CRC must hold
+    return out, changed
+
+
 def merge(tdb, db, roster_bytes):
     game = parse_db(tdb, db)
     roster = tdb.RosterFile(data=roster_bytes)
@@ -451,6 +491,10 @@ def merge(tdb, db, roster_bytes):
         own.cur_rec = T.cur_rec
     out = game.build_db()
     parse_db(tdb, out)  # re-read: every CRC must hold
+    if "ttOk" in game.tables:
+        out, changed = team_audioids(tdb, out)
+        for index, old, new, _ in changed:
+            print(f"team {index}: commentary name {old} -> {new}")
     return out
 
 

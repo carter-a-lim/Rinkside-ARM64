@@ -671,6 +671,7 @@ listed). The next game start picks the files up through the `_mods` overlay (sec
 | `tools/content/test_art_pack.py` | `art_pack` on a made-up game folder |
 | `tools/content/lobby_picture.py` | draws the EASHL Lobby `l.png` / `r.png` (1472 x 320) into `online/matchserver/web/` for the room list band |
 | `tools/content/hut_cards.py` | HUT player cards (`fcc_playercards` pg_dump) from the roster |
+| `tools/content/hut_pack_art.py` | the HUT store's pack pictures out of the game folder, for the website |
 | `tools/content/gmc_template.py`, `gmc32_*.py` | GM Connected league template from `nhlng.db` (see [gm-connected.md](../online/gm-connected.md)) |
 
 ## 9. Gotchas collected

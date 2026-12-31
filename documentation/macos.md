@@ -74,6 +74,9 @@ and release and uses the same profile roots as a standalone launch.
 Use a dedicated checkout on Apple Silicon with Xcode, CMake 3.25 or newer, Ninja,
 Git, Python 3 and Rust 1.92 or newer. The deployment target is macOS 15. The SDK and compiler must
 support C++23. The SDK builds its own SDL and audio dependencies.
+The Mac build script downloads the pinned libusb 1.0.29 source archive on first
+use, verifies its SHA-256 and builds an ARM64 dylib for SDL. The game includes
+that library and its license. Players do not need Homebrew or a separate USB driver.
 
 1. Use your own supported disc and an existing extracted RinkSide installation.
    Its game folder should contain `default.xex`, the original archives and
@@ -111,10 +114,223 @@ support C++23. The SDK builds its own SDL and audio dependencies.
    # Open the RinkSide Launcher.app printed by the build.
    ```
 
+   The usual local build automatically bundles both Native Metal and
+   [Native Metal 4 Direct](#native-metal-4-direct) with a macOS 26 or newer
+   SDK. Older SDKs produce a Native Metal launcher. Check the `Bundled` line
+   in the build log before distributing an update.
+
    The first build generates hundreds of C++ files, then configures CMake again to include them. Use `NHL_BUILD_JOBS=4` to
    limit compiler parallelism. Subsequent builds reuse the SDK and generated
    sources. The app is signed locally with an ad hoc signature. Never upload
    the app, a disc image, generated sources, converter libraries or player data.
+
+### Native Metal 4 Direct
+
+This experimental renderer uses the [Direct command reader](renderer-direct.md),
+game shader inventory and texture decoder. Building it requires the macOS 26
+SDK or newer. Check with `xcrun --sdk macosx --show-sdk-version`.
+[Apple lists Xcode 26.3](https://developer.apple.com/xcode/system-requirements)
+as compatible with macOS 15.6 and including the macOS 26.2 SDK. Running
+the helper or GPU check requires macOS 26 or newer and a Metal 4 GPU.
+
+The first build downloads pinned glslang and SPIRV-Cross archives, verifies
+their SHA-256 hashes, builds static libraries under `out/metal4` and bundles
+their licenses. Subsequent builds reuse these files. For offline builds with
+both libraries installed under one prefix, set `RINKSIDE_METAL4_PREFIX`
+to the directory containing `include` and `lib`.
+
+To exercise the GPU without building the game or installing ReXGlue, use the
+game link from step 1 and run `tools/e2e/macos_metal4.sh`. It also accepts
+a path to the game's `_compiled/shaders` directory as its first argument.
+See `out/metal4/linked.txt` for linked libraries and `out/metal4/validation.log`
+for the GPU, pipeline counts and pixel results.
+
+The shader compiler uses GLSL and SPIR-V as intermediate formats, then emits
+Metal Shading Language 4.0. Native Metal 4 handles pipeline creation,
+resource binding and submission. The check links every listed pipeline and
+revisits it in the same process. This checks in-memory reuse only. Metal API
+validation runs during both the compilation and GPU readback checks.
+
+The [offscreen check](../shared/renderer/direct/metal4/README.md) sends
+constructed packets with the game's screen shaders. It exercises clip-space
+triangles, 16-bit and 32-bit indices, color masks and tiled RGBA8 textures
+on single-sample targets. It also drives the live renderer without a game
+window, switching from resolved depth to streaming color textures over
+eight frames each at 720p, 1080p and 1440p. It verifies every pixel after the presenter queue
+has consumed the frames. Game-specific lighting and video cadence still
+require match testing.
+
+The live backend shares guest geometry handling
+with Direct, uses native Metal 4 command buffers and argument tables for
+draws, depth and stencil, texture copies and multisample resolves, then
+applies the guest gamma ramp into the existing Metal presenter. It needs
+no Vulkan loader or driver. Two frame slots isolate CPU updates while a
+shared event orders the
+presenter after the corresponding render. CPU equipment readbacks still
+wait for completion. Startup prepares known pipelines from
+local game data and can take longer on a cold shader cache. The current
+inventory covers 315 shared pipelines and 64 additional Metal 4 pipelines
+from gameplay including Winter Classic and the PWHL pre-game presentation. The latter cover snow, glass,
+crowd, arena lighting, player effects including hair, and post-processing
+seen during stoppages. This moves first-use work to startup at all three resolutions.
+Clear, copy and resolve helpers also compile at startup.
+
+To refresh the Metal 4 supplement, run
+`python3 tools/build/known_pipelines.py out/game /path/to/metal4-1440-v1.bin --metal4-extra`.
+Use a clean-exit recording made with the current build so it includes the
+existing inventory. Pass additional recordings together if needed. Only
+commit the generated `metal4/extra_pipelines.inc` metadata. Game programs
+stay local. Each program must match its recorded hash after reconstruction.
+A vertex pass can also move one remaining interpolator to another slot
+after dropping unused outputs. The supplement records its byte offset and
+destination slot. No shader instructions are stored.
+Check `metal4_check out/game/_compiled/shaders` for a complete inventory,
+successful linking and reuse on the second pass.
+
+At startup Metal 4 also specializes opaque multisampled draws so hidden
+pixels can be rejected before shading. The general pipeline still handles
+alpha tests, sample masks, shader kills and depth output. A newly encountered
+draw uses the general path until the next warmup. Preparing both variants
+can increase the first launch time.
+
+For full-size color targets that previously ended in a whole-image copy,
+Metal can resolve the samples as the pass ends. The destination is a spare
+texture until the actual copy matches. Partial color copies of two-sample targets can resolve just the changed
+rectangle with a compute dispatch when the destination permits shader
+writes. Other layouts retain the general copy path. The log reports full
+and partial fast paths as `inline/swap` and `tiles/swap` respectively.
+
+Full clears use Metal attachment load actions when possible. Resolves
+retain untouched tiles and avoid opening an extra source pass unless it
+needs initialization or a pending clear. A depth resolve from this frame
+takes precedence over stale guest bytes when an overlapping page changes.
+Streaming textures reuse allocations only after the GPU finishes reading
+them. For linear textures starting at the left edge with a whole number
+of 16-byte groups per row, Metal 4 copies the visible row directly into
+the upload buffer. It converts guest byte order in the same pass. The
+384 × 160 and 384 × 64 RGBA32Float textures used in play take this path.
+Cropped rows with a horizontal offset, shorter final groups and tiled
+images keep their existing unpacking paths. This work happens before
+submission and does not change the frame limiter or number of drawables.
+
+Metal 4 also converts the index buffer for each indexed draw. It picks
+the byte order once per draw so Apple Clang can process multiple indices
+together. Guest memory can be unaligned. The 16-bit path swaps both modes
+1 and 2 and copies modes 0 and 3 unchanged. The 32-bit path keeps all four
+byte orders. Each draw still snapshots the current guest bytes into the
+same frame allocation, including when the guest reuses an address.
+
+The texture cache sweeps every 120 frames. After 480 unused frames, the
+renderer can retain a single-image entry through a cutaway for another
+30 seconds, checked at each sweep. These entries share a 96 MiB allocation
+budget. Streamed image pairs and resolved pictures keep their earlier
+lifetimes. On return, Metal 4 checks the guest base level and mip contents
+again before binding the old image. With tracing enabled, `Metal4 texture
+return` reports reused images, their allocated bytes and changed images
+that required another upload. The byte count measures Metal allocations,
+which can differ from the number of source bytes copied.
+
+Player lighting, intro pacing and replay stalls remain under review.
+
+#### Local packaging
+
+Keep the Ninja build tree in `out/macos`. After the first game build, run
+`bash launcher/build-macos.sh` from the checkout root to rebuild the launcher
+and Metal 4 helper using the existing Native Metal game. The packaging
+script refreshes the helper from that game's SDK objects and checks the
+game executable against the original before signing. It prints the final
+launcher path on stdout and build diagnostics on stderr.
+
+| Build setting | Packaging behavior |
+| --- | --- |
+| `RINKSIDE_METAL4=auto` (default) | Include both helpers with the standard local game and SDK 26+. An error building Metal 4 stops packaging. |
+| `RINKSIDE_METAL4=1` | Require both helpers, including when packaging on an older SDK or from a standalone bundle. |
+| `RINKSIDE_METAL4=0` | Include only Native Metal. |
+| `RINKSIDE_METAL4_APP` | Use this matching prebuilt helper instead of rebuilding it, unless disabled with `0`. |
+
+A standalone game copied outside the normal build tree defaults to Native
+Metal alone. Supply an absolute path in `RINKSIDE_METAL4_APP` to pair it with
+a prebuilt helper. The `RINKSIDE_GAME_ONLY=1` build stops before assembling
+the launcher. The same automatic selection applies when subsequently
+running `launcher/package-macos.sh` against the standard local game.
+
+Select **Native Metal 4 Direct (New)** in **Settings → Graphics → Graphics engine**.
+On macOS 26 or later
+the launcher lists the available helpers. Native Metal stays the default
+and uses the original macOS 15 bundle. Each choice uses the same game data.
+The launcher reads `macos_metal4` only when the bundled Metal 4 helper
+is available on macOS 26 or later. Otherwise it hides the selector and uses
+Native Metal, including after an update or a move from a newer Mac.
+The update feed uses the launcher's macOS 15 minimum. The Metal 4 helper
+has its own macOS 26 minimum. An update replaces the entire launcher, so
+each release that offers both options must package both game helpers. Confirm
+`Live Metal4 Direct ready 720p` in a 720p run.
+
+For an offline CPU vs. CPU comparison, point APP at the printed launcher
+path and USER_DIR at a test user folder with the first-run prompts finished.
+Run modes `metal` and `metal4` sequentially.
+
+```bash
+python3 tools/e2e/macos_direct.py --app "$APP" --game out/game --user "$USER_DIR" --mode metal4 --uncapped
+```
+
+The rig uses separate profiles and defaults to a 720p window with V-Sync off.
+Use `--borderless` to fill the current desktop and `--vsync` to enable display sync.
+Pass `--resolution 1440` for 2560 × 1440 or use `--mode metal4 --resolution 1080`
+for 1920 × 1080. The rig checks
+the presenter log for the selected resolution. Pass `--watch-intro` to
+play the full pre-faceoff presentation without the usual skip input. The
+pre-faceoff measurement includes scene loading from the loading screen
+exit to the first live frame. The other samples start with live play. The rig reports the
+number of frames over 25 ms per minute separately for live play and
+stoppages. Compare runs at the same cap. A 30 FPS cap already has a
+33.3 ms frame interval. Stoppages include replays and other breaks in play.
+For the PWHL scorebug, use `--pwhl` with a combined roster and a profile
+that opens both team pickers on NHL. The rig selects the PWHL for both
+teams and checks the rules log. Captures show the guest image before
+display scanout. A split visible only on the monitor can still occur with
+V-Sync off, even with an FPS cap equal to the display refresh rate.
+
+For the outdoor arena, add `--winter-classic --watch-intro`. The rig
+selects Washington at Pittsburgh in 2011 and checks the historical
+team ID and both CPU assignments. The rig allows at least 24 seconds
+from the first logged frame before starting the Winter Classic menu
+sequence. Uncapped startup can reach the frame threshold while the
+logos are still playing. Allow about 100 seconds for the full presentation
+before puck drop. Use a fresh test profile to check
+for new `DirectTime` pipeline entries in the log. The report measures
+guest frame times separately from Metal display timestamps.
+Use `--fps 60` to test the 60 FPS cap. Omitting both `--fps` and
+`--uncapped` selects 120 FPS. For visual checks run separately with
+`MTL_DEBUG_LAYER=1` and `--capture 2000,4000,6000,8000`. Inspect the
+printed profile directory for frames and the timing report.
+
+The live Metal 4 backend preserves invariant vertex positions across passes
+that test for equal depth. When a vertex range changes after a draw has used
+it, later draws can use a separate copy until that submission finishes.
+Look for `Metal4 protected` messages with `RINKSIDE_DIRECT_TIMES=1`.
+The same option records pipeline preparation times for new draws. Times
+include translation, library compilation and linking on the GPU worker.
+Ordinary Metal 4 launches log a summary every five seconds. Look for
+`Metal4 1440p swaps/s`, `Metal4 1080p swaps/s` or `Metal4 720p swaps/s` in the game log. This
+counts guest swaps, including menus. Each sample includes the worst
+interval, intervals over 50 ms, draw load, optimized draws and resolves,
+total pipeline preparation time, average CPU wait for frame resources,
+thermal state and Low Power Mode. A thermal state is a point sample.
+
+With tracing enabled, the `Metal4 work` lines report CPU time waiting for the GPU, transferring
+equipment back to guest memory and uploading textures in microseconds.
+The timings cover separate operations and do not measure video decoding.
+A long frame alone cannot identify which operation stalled.
+
+On clean exit the renderer saves newly observed pipeline descriptions and
+the local guest programs in `direct_shaders/metal4-720-v1.bin` or its
+1080p or 1440p equivalent under the profile or settings root. The next launch adds
+these to the verified game list. This is a local warmup inventory. Metal
+still builds the pipeline states at launch. Use `--repeat` to run twice
+in the same isolated profile and compare `Metal4 inventory` lines.
+Use `--metal4-profile PATH` to seed just the matching resolution's
+inventory from a prior rig profile with additional pipelines.
 
 ## Fork checks
 
@@ -132,11 +348,12 @@ bash tools/e2e/macos_release.sh "${CARGO_TARGET_DIR:-$PWD/launcher/target}/debug
 unset RINKSIDE_SPARKLE_DIR
 ```
 
-The rehearsal stamps a temporary copy, bundles a tiny stand-in game, creates a
+The rehearsal stamps a temporary copy, bundles two stand-in helpers, creates a
 throwaway key and checks a signed XML feed and ZIP on disk. It verifies the
-restored bundle and rejects a key mismatch and changed bytes. The only update
+restored bundle, the macOS 15 feed minimum and the separate macOS 26 helper.
+It rejects a key mismatch and changed bytes. The only update
 host in the fixture is `updates.invalid`. An optional second argument is an
-absolute path to a local game app to copy in place of the stand-in. Never
+absolute path to a local game app to test a release with just Native Metal. Never
 supply private inputs to pull request jobs. See the [Mac release handoff](macos-release.md) for upstream setup.
 
 ## Play
@@ -158,7 +375,8 @@ Use the D-pad, left stick, arrow keys or mouse. Press **A** or **Return**
 to cycle the crowd between Full, Empty seats and Off. Empty seats keeps the
 seats visible. Off hides the seats too. Toggle post-processing, ice and glass
 reflections, shadows, coaches, camera flashes and particles independently.
-**Four officials** shows two referees and two linesmen. It starts off.
+**Four officials** shows two referees and two linesmen on Native Metal
+and Native Metal 4 Direct. It starts off. Both renderers share the setting.
 The change applies locally on the next frame, with the crew appearing once
 the game supplies the meshes. **Restore full quality** brings back the full
 crowd and all seven effects while preserving the officials setting.
@@ -172,11 +390,14 @@ offline and online sessions. An explicit `RINKSIDE_PROFILE` isolates these
 settings for testing. Resolution, frame cap and V-Sync stay in the launcher.
 
 The [Metal draw wrapper](../shared/gpu/macos/rinkside_metal_officials.h)
-uses the [same formations, skinning and replay history as Vulkan](renderer.md#four-on-ice-officials).
+and [Metal 4 Direct draw handler](../shared/gpu/macos/metal4_officials.h)
+use the [same formations, skinning and replay history as Vulkan](renderer.md#four-on-ice-officials).
 The title supplies guest memory, the local switch and a goal counter. The
 Mac target omits the Windows scorer banner, so its goal hook just increments
 the counter and calls the game. `NHL_OFFICIALS_TRACE=1` logs the formation
 when available. Check for `[metal-officials] enabled=true` after switching on.
+Add `--four-officials` to `tools/e2e/macos_direct.py` to check all four
+poses during CPU vs CPU gameplay in an isolated profile.
 
 The Mac build omits the lineup position reporter when its source list lacks
 `live_score.cpp`. Builds that include the live score publisher also compile
@@ -195,7 +416,7 @@ app directly still uses its own defaults.
 | V-Sync | Synchronizes Metal presentation with the display. Enabled by default, independent of the guest clock and frame cap. |
 | Display | Windowed is resizable. Borderless fills the current desktop. Fullscreen opens a macOS Space and is the default. |
 | Window size | Sets the initial size in points. On a 2× Retina display, 640 × 360 points gives a 1280 × 720 window. At 1280 × 720 points the window has 2560 × 1440 pixels. Resizing leaves the render resolution unchanged. |
-| Render resolution | 720p by default or 1440p with a 2× draw scale on both axes. Higher resolution increases memory and GPU load. The PC 1.5× Vulkan path for rendering at exactly 1080p is unavailable on Metal. |
+| Render resolution | All Mac renderers offer 720p (default) and 1440p. Native Metal 4 Direct also offers 1080p (1920 × 1080) at 1.5× on each axis. Changing renderers preserves the 1080p choice for Metal 4 and uses the last integer scale for the other two. |
 | Upscaling | System fit (default) lets macOS scale the finished frame. Bilinear and MetalFX Spatial draw into a full display resolution buffer. MetalFX adds a sharpening and scaling pass that can lower FPS. 1:1 centers the original pixels in larger windows. All modes shrink the image to fit smaller windows. |
 
 For higher frame rates, start with **720p** and **System fit**. Metal
@@ -203,6 +424,12 @@ draws the picture and any letterboxing into a buffer sized for the render
 resolution. Core Animation scales that buffer to the window. A taller screen
 keeps narrow bars above and below the 16:9 picture. Previously saved choices
 stay in effect, including **Off (native size)**, now labeled **1:1 (borders)**.
+
+For a direct 1080p launch, set `RINKSIDE_METAL4_1080P=1` with the Metal 4
+helper and leave both SDK scale values at 1. The renderer scales the
+attachments, shader coordinates and resolves. System fit uses a 1920 × 1080
+drawable for a 16:9 window that can fit it. Reapply the Mac SDK patches and
+rebuild the presenter before packaging an existing checkout.
 
 For pixel-for-pixel 1440p, select **1440p** and **1:1 (borders)** on
 a display with at least 2560 × 1440 available pixels. A 1080p window with
@@ -228,6 +455,14 @@ changing them. There is no automatic merge or sync between computers.
 
 ### Standalone game
 
+For a local build that uses the same roster and art as the Mac launcher, set
+`RINKSIDE_LOCAL_GAME` to the full path of the launcher installation’s `game`
+folder before packaging. This optional path goes in the local app’s Info.plist.
+The files stay in the installation and launcher updates apply on the next start.
+An explicit `RINKSIDE_GAME` still takes priority. Holding Option on a local build
+chooses a different folder for one run and leaves the regular app’s saved path alone.
+Leave the variable unset for portable builds.
+
 Place the app next to `game/` or `RinkSide Library/NHL Legacy/game/`, or pick
 the game directory when prompted. Hold Option during launch to choose a different
 installation. The launcher verifies the same executable hash as the build script.
@@ -239,6 +474,28 @@ Choose **Play Offline** for regular play. The window title shows the guest
 frame submissions per second over the last second. It counts completed
 `VdSwap` calls. The display can show fewer distinct frames. The simulation
 tick rate and the FPS counter measure different things.
+
+### Controllers
+
+All Mac renderers share the SDL gamepad driver. For a wired GameSir in XInput
+mode, the gamepad may appear as an Xbox 360 controller even when macOS exposes
+only the keyboard interface to HID. SDL uses the bundled libusb backend for
+the Xbox USB interface. DualShock 4, DualSense and Switch Pro use SDL’s existing
+controller support. Connect a wireless controller in macOS before playing.
+A saved Bluetooth pairing alone does not mean the controller is connected.
+
+Look for `SDL gamepad opened` in the game log to see the device name, USB IDs
+and SDL player index. The subsequent `New controller connected to user` entry
+shows the game assignment. The optional `gamecontrollerdb.txt` file is for extra
+mappings. SDL includes standard mappings.
+
+After building, run `tools/e2e/macos_gamepads.sh "/path/to/RinkSide.app"` with
+`REXSDK_DIR` set. It loads the game’s actual input module, lists any physical
+pads and checks virtual Xbox One, DualShock 4, DualSense and Switch Pro
+connections, buttons, sticks, triggers and removal. It also checks a pad
+connected before driver startup and a duplicate connection event. Results
+go to `out/macos-gamepads/results.txt`. Test actual USB or Bluetooth transport
+with the corresponding hardware.
 
 The Mac uses the [PC controller settings](../shared/input/pad_tuning.h) in
 `nhl_enhancements.ini` in the current profile. That includes stick curves,
@@ -584,6 +841,18 @@ The script prints the directory under `out/` containing the log, PPM frames and
 isolated profile. To check another installation or app, pass `--game` or `--app`.
 The executable also accepts `RINKSIDE_GAME` and `RINKSIDE_PROFILE` in its environment.
 
+For visual checks, run `out/macos/RinkSide.app/Contents/MacOS/RinkSide`
+with an absolute `RINKSIDE_GAME` and a disposable `RINKSIDE_PROFILE` under
+`out/`. The launcher sets the refresh clock, Metal resolve and presentation
+defaults, resource paths and working directory before starting the engine.
+Launching `nhllegacy` directly with uncapped timing can produce single-frame
+changes in jersey brightness on the benches during the opening camera shot.
+Check the same shot and live play in both Play Now and NHL Threes using the
+launcher before attributing a difference to the rink. With default display
+settings look for `MetalPresenter: display sync on, upscaling system`.
+`REX_SCREENSHOT` writes `guest_output_<frame>.ppm` into the working directory.
+Keep raw frames in the disposable profile and remove them after inspection.
+
 Run `python3 tools/e2e/macos_graphics.py` with the same optional paths for
 five isolated offline boots. It checks system fit in a window and fullscreen,
 the render target, Metal presentation options and submitted frame caps,
@@ -626,7 +895,11 @@ to test pause, then close the client and reopen the same profile.
 ## Implementation
 
 The top-level CMake project selects [the Mac configuration](../tools/build/macos/configure.cmake)
-on Apple hosts. The Mac manifest shares the function map and adds Metal SDK
+on Apple hosts. The [Mac source inventory](../tools/build/macos/engine.cmake)
+lists `hut_site.cpp` and `hut_pictures.cpp` as platform exceptions because
+only the Vulkan HUT overlay uses them. Both platforms build `hut_squad_reload.cpp`.
+
+The Mac manifest shares the function map and adds Metal SDK
 switch-table and job/replay corrections. A registration table keeps the same
 call order without compiling a single function with thousands of call sites.
 The local compatibility headers adapt ReXGlue's newer hook and logging API.
@@ -655,6 +928,69 @@ Geometry emulation and memory exports keep their synchronous paths.
 Run `prepare-sdk.sh` before rebuilding an existing SDK checkout.
 
 ### Gameplay frame pacing
+
+**Metal 4 Direct** requests two CAMetalLayer drawables with V-Sync off
+to limit display latency. With V-Sync on, it requests three. The extra
+drawable lets Metal keep presenting while the compositor retains an earlier
+frame. This can add a refresh interval of delay. The choice follows V-Sync
+at every FPS cap, Mac default and uncapped. For a steady cadence, try a
+cap matching the display refresh rate. At 90 FPS on a 60 Hz display, one
+refresh can advance one game frame and the next can advance two.
+Direct Play keeps its own simulation clock. Controller polling, the GPU
+resource ring and its completion fences are unchanged. Native Metal keeps
+its existing presentation behavior.
+
+Metal 4 can start the arena work before the guest asks to present it.
+After the last tile of the guest's 1280 × 720 multisample color image,
+the renderer can submit one early batch on the existing queue. The guest
+dimensions are the same at all three render resolutions. The next frame qualifies if
+the previous scene was ready more than 1 ms before swap and the earlier
+GPU work had finished by then. The renderer checks the completion event
+without waiting. This works independently of FPS, display sync and the
+guest clock. Both batches share a frame allocator and retain resources
+through the final completion event.
+
+Enable `RINKSIDE_DIRECT_TIMES=1` to see `Metal4 early scene` markers.
+The Mac test rig reports the number of early batches and median lead
+time during the match. Lead time measures how early work was sent to
+Metal. Use the separate presentation intervals to evaluate smoothness
+and check for long gaps under load.
+
+Run `tools/build/macos/prepare-sdk.sh` before rebuilding to upgrade
+an existing presenter. Confirm `MetalPresenter: Metal 4 drawable count 2`
+with V-Sync off and `MetalPresenter: Metal 4 drawable count 3` with it on.
+
+To compare both queue depths, use a built launcher and an isolated test user
+with the first-run prompts completed. Run each command on the same display,
+with the same profile inventory if using `--metal4-profile`. Leave the window
+visible throughout each sample. To compare other settings, replace
+`--fps 60` in both commands with `--uncapped`, `--fps 0` for Mac default, or
+any launcher cap. Add `--vsync` to both commands for display sync.
+
+```bash
+python3 tools/e2e/macos_direct.py --app "$APP" --game out/game --user "$USER_DIR" --mode metal4 --resolution 1440 --fps 60 --legacy-pacing
+python3 tools/e2e/macos_direct.py --app "$APP" --game out/game --user "$USER_DIR" --mode metal4 --resolution 1440 --fps 60
+```
+
+The rig enables `RINKSIDE_FRAME_TIMES=1` and saves a report next to the log.
+`MacFrame` measures game submissions. `MacPresent` uses microseconds of system
+uptime to measure the interval from the present command to the drawable’s
+reported presentation time. This interval excludes the physical controller,
+game input sampling, simulation and panel response. The summary skips the
+first second after live play begins, counts missing presentation timestamps
+separately and reports both presentations per second and long gaps between
+displayed frames. The comparison flag `--legacy-pacing` sets
+`RINKSIDE_METAL4_LEGACY_PACING=1` for that process only. It selects the
+opposite drawable count, leaving the cap and V-Sync setting alone.
+
+For a sustained run, use `--uncapped --seconds 360` in place of `--fps 60`.
+Starting at two minutes of match time, the report also groups live frames
+by elapsed minute since puck drop. Stoppages advance the clock and leave
+fewer seconds of live play in that minute. Each row gives the live sample
+length, FPS, p99 frame time and count of frames over 50 ms. Metal 4 also
+logs the macOS thermal states observed across the whole interval, including
+stoppages. These are system readings. Changes in scene complexity or other
+work on the Mac can affect FPS even within one thermal state.
 
 With an explicit FPS cap, the render thread requests macOS
 user-interactive scheduling priority at its first D3D swap. This helps it
@@ -967,6 +1303,22 @@ playback about 43 ms more protection against a stalled producer and adds
 the same amount of potential audio delay. To compare with the prior
 128 ms queue, launch with `RINKSIDE_AUDIO_QUEUE_FRAMES=24`. The SDL
 device buffer still requests one period per pull.
+
+The [Mac audio patch](../tools/sdk/rexglue-metal-audio.patch) gives a
+draining 32-period stream a bounded fallback during pauses and window
+changes. After the queue has reached 28 periods, falling to 20 or fewer
+allows up to seven extra periods (about 37 ms) before the usual fade to
+silence. Each extension uses two overlapping windows with the same timing
+across channels. Only original periods return credits to the producer.
+Steady playback uses the existing queue depth. During recovery the sound
+can stretch briefly. A longer interruption may still be audible.
+
+After preparing the SDK and building the Mac game, run
+`tools/e2e/macos_audio.sh`. It compiles the SDK mixer with an offline output
+device, simulates a producer missing 36 or 37 pulls, and verifies steady
+playback, credit counts, long stalls, split device pulls and stream reuse.
+Results go to `out/macos-audio/results.txt`. The test does not exercise
+CoreAudio hardware, game thread scheduling or the macOS window manager.
 
 Every two seconds the app checks the cumulative underrun counter. A change adds
 an `NHL audio:` entry to the normal session log with the most recent swap

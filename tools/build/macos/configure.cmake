@@ -7,6 +7,15 @@ set(REXGLUE_USE_VULKAN OFF)
 set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "")
 # SDL has Objective-C sources. Enable both languages before the SDK configures SDL.
 enable_language(OBJC OBJCXX)
+# XInput USB interfaces can be invisible to both GameController and IOHID.
+# Link the bundled dylib directly so the app never searches Homebrew for it.
+set(LibUSB_INCLUDE_PATH "${CMAKE_BINARY_DIR}/libusb")
+set(LibUSB_LIBRARY "${LibUSB_INCLUDE_PATH}/libusb-1.0.0.dylib")
+if(NOT EXISTS "${LibUSB_LIBRARY}")
+    message(FATAL_ERROR "Run tools/build/macos/libusb.sh before configuring")
+endif()
+set(SDL_HIDAPI_LIBUSB ON)
+set(SDL_HIDAPI_LIBUSB_SHARED OFF)
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 target_include_directories(rexgpu-xenos-metal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared/gpu/macos")
 target_link_libraries(rexgpu-xenos-metal PRIVATE rexkernel)

@@ -51,7 +51,7 @@ try {
   const lead = (body, name) => run(`(() => { const a = [...document.querySelectorAll("${body} a.name")].find((x) => x.textContent === "${name}"); return a ? a.className + "|" + getComputedStyle(a).textShadow : ""; })()`);
   const press = (box, value) => run(`document.querySelector('${box} button[data-v="${value}"]').click()`);
   await cdp("Runtime.enable"); await cdp("Page.enable");
-  await cdp("Page.navigate", { url: site + "/" });
+  await cdp("Page.navigate", { url: site + "/#eashl" });
 
   check("EASHL players: all-time goals and the category buttons", await until(`document.querySelectorAll("#prosBoard button").length === 7`));
   await press("#prosBoard", "ClubPlayerGoalsLB");
@@ -69,10 +69,11 @@ try {
   await press("#boardPeriod", "week");
   check("Ranked, this week: the rating gained", await until(`document.querySelector("#boardValue").textContent === "Gained" && document.querySelector("#board .strong")?.textContent === "+16"`),
     await run(`document.querySelector("#board").innerText`));
-  await shot("standings-light", "#standings");
+  const to = async (hash) => { await run(`location.hash = "${hash}"`); await until(`document.querySelector("#${hash}").offsetHeight > 0`); };
+  await to("versus"); await shot("standings-light", "#versus"); await to("eashl");
   await shot("eashl-light", "#prosPeriod");
   await run(`document.documentElement.dataset.theme = "dark"`);
-  await shot("standings-dark", "#standings");
+  await to("versus"); await shot("standings-dark", "#versus"); await to("eashl");
   await press("#prosBoard", "ClubPlayerGoalsLB"); await press("#prosPeriod", "all");
   await until(`document.querySelector("#pros a.name")?.textContent === "Old_Star"`);
   await shot("eashl-dark", "#prosPeriod");

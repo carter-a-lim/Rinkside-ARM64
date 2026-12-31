@@ -28,6 +28,9 @@
 
 #ifdef __APPLE__
 #include "shared/app/macos/stream.h"
+#include <cerrno>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include "shared/app/macos/guest_pages.h"
 #else
 #include <winsock2.h>
@@ -39,6 +42,7 @@
 #endif
 
 #include "online/client/spectating/c1.h"
+#include "shared/gameplay/arcade_threes.h"
 
 #include <algorithm>
 #include <chrono>
@@ -47,10 +51,7 @@
 #include <cstring>
 #include <filesystem>
 #include <array>
-#include <condition_variable>
 #include <cstdint>
-#include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -66,8 +67,10 @@
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/midjoin_pro.h"
 #include "online/client/spectating/observer.h"
+#include "online/client/match/match_rules.h"
 #include "online/client/network/online.h"
 #include "online/client/diagnostics/probe.h"
+#include "shared/diagnostics/test_events.h"
 
 REX_EXTERN(__imp__sub_8331E8A8);
 REX_EXTERN(__imp__sub_8341C8C8);
@@ -211,10 +214,10 @@ void SendToRelay(uint16_t port, std::string hello, std::vector<uint8_t> body, st
     REXLOG_WARN("[c1] {} not taken by the relay (port {}): {}", what, port, answer.empty() ? "no answer" : answer);
 }
 
-// A TCP connection to the relay's observer port for the agreement, with its options set, from
-// the address this copy plays from. INVALID_SOCKET when it cannot connect. Holds a WSAStartup
-// reference that CloseRelay gives back.
-SOCKET ConnectRelay(uint16_t port) {
+// Connect from this player's address. CloseRelay releases the Winsock reference.
+// Faceoff sockets stay nonblocking through the reply. The join worker
+// still uses a blocking socket with its own, longer receive timeout.
+SOCKET ConnectRelay(uint16_t port, bool nonblocking = false) {
 #ifdef __APPLE__
   SOCKET s = StreamSocket();
   if (s == INVALID_SOCKET) return INVALID_SOCKET;
@@ -241,8 +244,24 @@ SOCKET ConnectRelay(uint16_t port) {
   relay.sin_addr.s_addr = nhl::online::ServerAddr();
   const char* local_ip = std::getenv("NHL_ONLINE_IP");
   const bool bind_local = local_ip && inet_pton(AF_INET, local_ip, &local.sin_addr) == 1;
-  if ((bind_local && bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0) ||
-      connect(s, reinterpret_cast<sockaddr*>(&relay), sizeof relay) != 0) {
+  bool ok = !bind_local || bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) == 0;
+  if (ok && nonblocking) {
+#ifdef __APPLE__
+    int on = 1;
+    ok = s < FD_SETSIZE && ioctl(s, FIONBIO, &on) == 0;
+#else
+    u_long on = 1;
+    ok = ioctlsocket(s, FIONBIO, &on) == 0;
+#endif
+  }
+  if (ok && connect(s, reinterpret_cast<sockaddr*>(&relay), sizeof relay) != 0) {
+#ifdef __APPLE__
+    ok = nonblocking && errno == EINPROGRESS;
+#else
+    ok = nonblocking && WSAGetLastError() == WSAEWOULDBLOCK;
+#endif
+  }
+  if (!ok) {
     closesocket(s);
 #ifndef __APPLE__
     WSACleanup();
@@ -302,53 +321,37 @@ void AwaitPro(uint16_t port, std::string join) {
   }
 }
 
-// The agreement's connection, opened at FACEOFF enter (X's A tick) on its own thread so the
-// restore a few records later does not wait for the TCP handshake (one round trip of the ~4 the
-// exchange used to take: issue #367). The relay waits HelloTimeoutMs (5 s) for the hello, far
-// more than X to R. Sim thread owns g_pre; the connecting thread fills the shared state.
-struct PreConnect {
-  std::mutex m;
-  std::condition_variable cv;
-  bool done = false, abandoned = false;
-  SOCKET s = INVALID_SOCKET;
-};
-std::shared_ptr<PreConnect> g_pre;
+// Start the handshake at FACEOFF enter. The simulation thread owns this
+// socket and checks completion only when the archive is ready at restore.
+SOCKET g_pre = INVALID_SOCKET;
 uint16_t g_pre_port = 0;
 
-void AbandonPreConnect() {
-  if (!g_pre) return;
-  std::lock_guard lock(g_pre->m);
-  if (g_pre->done) CloseRelay(std::exchange(g_pre->s, INVALID_SOCKET));
-  g_pre->abandoned = true;  // a connect still under way closes its own socket
-  g_pre.reset();
-}
-
 void StartPreConnect(uint16_t port) {
-  AbandonPreConnect();
-  auto pre = std::make_shared<PreConnect>();
-  g_pre = pre;
+  CloseRelay(g_pre);
+  g_pre = ConnectRelay(port, true);
   g_pre_port = port;
-  std::thread([pre, port] {
-    const SOCKET s = ConnectRelay(port);
-    std::lock_guard lock(pre->m);
-    if (pre->abandoned) return CloseRelay(s);
-    pre->s = s;
-    pre->done = true;
-    pre->cv.notify_all();
-  }).detach();
 }
 
-// The pre-opened connection for `port`, waiting for its connect at most `wait`; INVALID_SOCKET
-// when there is none (the caller connects itself).
-SOCKET TakePreConnect(uint16_t port, std::chrono::milliseconds wait) {
-  if (!g_pre || g_pre_port != port) return AbandonPreConnect(), INVALID_SOCKET;
-  auto pre = std::move(g_pre);
-  std::unique_lock lock(pre->m);
-  if (!pre->cv.wait_for(lock, wait, [&] { return pre->done; })) {
-    pre->abandoned = true;
-    return INVALID_SOCKET;
-  }
-  return std::exchange(pre->s, INVALID_SOCKET);
+using Clock = std::chrono::steady_clock;
+
+// Socket timeouts alone do not bound connect(), and a trickling reply
+// would restart a receive timeout for every byte. Share one deadline.
+bool RelayReady(SOCKET s, bool writing, Clock::time_point deadline) {
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
+  if (us <= 0) return false;
+  timeval wait{long(us / 1000000), int(us % 1000000)};
+  fd_set ready, errors;
+  FD_ZERO(&ready);
+  FD_ZERO(&errors);
+  FD_SET(s, &ready);
+  FD_SET(s, &errors);
+#ifdef __APPLE__
+  const int count = s + 1;
+#else
+  const int count = 0;  // ignored by Winsock
+#endif
+  return select(count, writing ? nullptr : &ready, writing ? &ready : nullptr, &errors, &wait) > 0 &&
+         !FD_ISSET(s, &errors) && FD_ISSET(s, &ready);
 }
 
 // The agreement exchange: "RSC1 2\n", u32 length, the checkpoint; the relay answers
@@ -360,51 +363,78 @@ std::vector<uint8_t> AgreeWithRelay(uint16_t port, const std::vector<uint8_t>& b
   std::string head = "RSC1 2\n";
   for (int i = 0; i < 4; ++i) head += char(uint8_t(body.size() >> (8 * i)));
   std::string line;
-  // One exchange on `s` (closed after): fills `line` and, for "C1", `answer`.
-  auto exchange = [&](SOCKET s) {
-    if (s == INVALID_SOCKET) return;
+  const auto start = Clock::now();
+  const auto deadline = start + std::chrono::milliseconds(kAgreeWaitMs);
+  const auto retryAt = start + std::chrono::milliseconds(kAgreeWaitMs / 2);
+  auto exchange = [&](SOCKET s, Clock::time_point connectBy) {
+    if (s == INVALID_SOCKET) return false;
+    // A failed connect can also make a POSIX socket writable.
+    int error = 0;
+#ifdef __APPLE__
+    socklen_t size = sizeof(error);
+#else
+    int size = sizeof(error);
+#endif
+    const bool connected = RelayReady(s, true, connectBy) &&
+        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) == 0 && error == 0;
     auto send_all = [&](const char* p, size_t n) {
-      for (int k; n; p += k, n -= size_t(k))
-        if ((k = send(s, p, int(n), 0)) <= 0) return false;
+      while (n) {
+        if (!RelayReady(s, true, deadline)) return false;
+        const int k = int(send(s, p, int(n), 0));
+        if (k <= 0) return false;
+        p += k;
+        n -= size_t(k);
+      }
       return true;
     };
-    if (send_all(head.data(), head.size()) && send_all(reinterpret_cast<const char*>(body.data()), body.size())) {
+    if (connected && send_all(head.data(), head.size()) &&
+        send_all(reinterpret_cast<const char*>(body.data()), body.size())) {
       char c;
-      while (line.size() < 64 && recv(s, &c, 1, 0) == 1 && c != '\n') line += c;
+      bool complete = false;
+      while (line.size() < 64 && RelayReady(s, false, deadline) && recv(s, &c, 1, 0) == 1) {
+        if (c == '\n') {
+          complete = true;
+          break;
+        }
+        line += c;
+      }
+      if (!complete) line.clear();
       if (line.rfind("C1 ", 0) == 0) {
         const long n = std::strtol(line.c_str() + 3, nullptr, 10);
         if (n > 0 && n <= 64 * 1024) {
           answer.resize(size_t(n));
           size_t got = 0;
-          for (int k; got < answer.size() && (k = recv(s, reinterpret_cast<char*>(answer.data() + got),
-                                                        int(answer.size() - got), 0)) > 0;)
+          while (got < answer.size() && RelayReady(s, false, deadline)) {
+            const int k = int(recv(s, reinterpret_cast<char*>(answer.data() + got), int(answer.size() - got), 0));
+            if (k <= 0) break;
             got += size_t(k);
-          if (got != answer.size()) answer.clear();
+          }
+          if (got != answer.size()) {
+            answer.clear();
+            line.clear();
+          }
         }
       }
     }
     CloseRelay(s);
+    return connected;
   };
-  const auto start = std::chrono::steady_clock::now();
-  const auto half = std::chrono::milliseconds(kAgreeWaitMs / 2);
+  SOCKET pre = std::exchange(g_pre, INVALID_SOCKET);
+  if (g_pre_port != port) CloseRelay(std::exchange(pre, INVALID_SOCKET));
   const char* how = "pre-opened";
-  SOCKET s = TakePreConnect(port, half);
-  if (s == INVALID_SOCKET) {
-    how = "new";
-    s = ConnectRelay(port);
+  const bool connected = exchange(pre, retryAt);
+  // Retry a missing, stalled or stale preconnection once, using only the
+  // time remaining in the original budget. Never apply a partial reply.
+  if (line.empty() && Clock::now() < (connected ? retryAt : deadline)) {
+    how = connected ? "reopened" : "new";
+    exchange(ConnectRelay(port, true), deadline);
   }
-  exchange(s);
-  // A pre-opened connection the relay had already given up on: once more on a new one, time allowing.
-  if (line.empty() && how[0] == 'p' && std::chrono::steady_clock::now() - start < half) {
-    how = "reopened";
-    exchange(ConnectRelay(port));
-  }
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
   if (line == "SAME")
     REXLOG_INFO("[c1] checkpoint X {}: relay answered in {} ms ({} connection): same as ours", x, ms, how);
   else if (answer.empty())
     REXLOG_WARN("[c1] checkpoint X {}: no agreement from the relay (port {}, {} ms): {}", x, port, ms,
-                line.empty() ? "no answer" : line);
+                ms >= kAgreeWaitMs ? "deadline expired, keeping local checkpoint" : line.empty() ? "no answer" : line);
   else
     REXLOG_INFO("[c1] checkpoint X {}: relay answered in {} ms ({} connection)", x, ms, how);
   return answer;
@@ -563,6 +593,9 @@ constexpr char kGaussTag[4] = {'G', 'A', 'U', '1'};
 constexpr uint32_t kGauss = 0x83C87110;  // u8: one is kept; +4 float: it
 constexpr char kStoppageTag[4] = {'S', 'T', 'P', '1'};
 constexpr char kTeamsTag[4] = {'T', 'M', 'S', '1'};
+constexpr char kThreesTag[4] = {'P', 'C', 'K', '1'};
+constexpr char kRestartTag[4] = {'R', 'S', 'T', '1'};
+constexpr char kLinesTag[4] = {'L', 'N', 'S', '1'};
 constexpr char kControlsTag[4] = {'C', 'T', 'L', '1'};
 constexpr char kChemistryTag[4] = {'C', 'H', 'M', '1'};
 constexpr uint32_t kChemistryAt = 0x54C;  // in a player object: what sub_83502318 adds to each of his 29 ratings
@@ -807,6 +840,24 @@ std::vector<uint8_t> Serialize(const Checkpoint& c) {
       for (const int8_t v : values) out.push_back(uint8_t(v));
     }
   }
+  if (!c.lines.empty()) {
+    out.insert(out.end(), kLinesTag, kLinesTag + 4);
+    Put32(out, uint32_t(c.lines.size()));
+    out.insert(out.end(), c.lines.begin(), c.lines.end());
+  }
+  if (c.threes) {
+    out.insert(out.end(), kThreesTag, kThreesTag + 4);
+    Put32(out, c.threes->seed);
+    Put32(out, c.threes->goals);
+    Put32(out, c.threes->home);
+    Put32(out, c.threes->away);
+    if (c.restart) {
+      out.insert(out.end(), kRestartTag, kRestartTag + 4);
+      Put32(out, c.restart->lastDrawPeriod);
+      Put32(out, uint32_t(c.restart->lastTeam + 1));
+      Put32(out, uint32_t(c.restart->goalRestart + 1));
+    }
+  }
   return out;
 }
 
@@ -947,6 +998,24 @@ std::optional<Checkpoint> Parse(const std::vector<uint8_t>& bytes) {
       if (r.ok) c.chemistry.emplace_back(object, values);
     }
   }
+  if (r.ok && r.at + 8 <= bytes.size() && std::memcmp(bytes.data() + r.at, kLinesTag, 4) == 0) {
+    r.at += 4;
+    const uint32_t size = r.U32();
+    if (size == nhl::midjoin::kTeamLinesSize && r.at + size <= bytes.size()) {
+      c.lines.assign(bytes.begin() + r.at, bytes.begin() + r.at + size);
+      r.at += size;
+    }
+  }
+  if (r.ok && r.at + 20 <= bytes.size() && std::memcmp(bytes.data() + r.at, kThreesTag, 4) == 0) {
+    r.at += 4;
+    c.threes = nhl::arcade::ScoreCheckpoint{r.U32(), r.U32(), r.U32(), r.U32()};
+    if (r.at + 16 <= bytes.size() && std::memcmp(bytes.data() + r.at, kRestartTag, 4) == 0) {
+      r.at += 4;
+      const uint32_t period = r.U32(), last = r.U32(), goal = r.U32();
+      if (last <= 2 && goal <= 2)
+        c.restart = nhl::arcade::RestartCheckpoint{period, int(last) - 1, int(goal) - 1};
+    }
+  }
   return c;
 }
 
@@ -955,12 +1024,17 @@ void TakeRatings(PPCContext& ctx, uint8_t* base, const Checkpoint& c) {
   for (const auto& [object, bits] : c.scales)
     if (object < 40) g_agreed_scales[object] = bits;
   AgreeRatings(base, c);
+  nhl::midjoin::TakeTeamLines(base, c.lines, c.x);
   ScalesAtRestore(ctx, base);
 }
 
 void AgreeRng(uint8_t* base, const Checkpoint& first, bool joining) {
   const uint32_t own = nhl::det::SimRngNow(base).ticks;
   nhl::det::SimRngTake(base, first.rng);
+  if (first.threes && nhl::online::ArcadeThrees()) {
+    nhl::arcade::RestoreScore(*first.threes);
+    if (first.restart) nhl::arcade::RestoreRestart(first.take_tick, *first.restart);
+  }
   if (joining)
     REXLOG_INFO("[join] random numbers go on from the players' tick {} (ours was {})", first.rng.ticks, own);
   else if (first.rng.ticks && own != first.rng.ticks)
@@ -1082,6 +1156,7 @@ extern "C" REX_FUNC(sub_8331E8A8) {
     if (const uint16_t port = nhl::observer::RelayPort(); port && g_agree && !nhl::observer::On()) StartPreConnect(port);
   }
   __imp__sub_8331E8A8(ctx, base);
+  if (!nhl::observer::On()) nhl::test_events::AtFaceoff(base);
 }
 
 namespace {
@@ -1162,6 +1237,10 @@ nhl::c1::Checkpoint Take(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t 
   // Ultimate Team only: no other match has any.
   if (nhl::online::OnlineGameMode() != 6) c.chemistry.clear();
   c.rng = nhl::det::SimRngNow(base);
+  if (nhl::online::ArcadeThrees()) {
+    c.threes = nhl::arcade::SaveScore();
+    c.restart = nhl::arcade::SaveRestart(c.take_tick);
+  }
   c.has_gauss = true;
   // A used one is of no matter, and differs.
   c.gauss = {REX_LOAD_U8(kGauss), REX_LOAD_U8(kGauss) ? REX_LOAD_U32(kGauss + 4) : 0};
@@ -1170,6 +1249,7 @@ nhl::c1::Checkpoint Take(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t 
   c.pros = nhl::midjoin::SeatedPros();
   c.left = nhl::midjoin::LeftSkaters();
   c.teams = nhl::midjoin::TeamsOfMatch();
+  if (nhl::online::TeamPlayGame()) c.lines = nhl::midjoin::ReadTeamLines(base);
   return c;
 }
 
@@ -1220,8 +1300,11 @@ std::string Differences(const nhl::c1::Checkpoint& a, const nhl::c1::Checkpoint&
   part("pros", a.pros == b.pros);
   part("left", a.left == b.left);
   part("penalties", a.penalties == b.penalties);
+  part("lines", a.lines == b.lines);
   part("gauss", a.gauss == b.gauss);
   part("stoppage", a.stoppage == b.stoppage);
+  part("threes", a.threes == b.threes);
+  part("restart", a.restart == b.restart);
   part("rng", a.rng.ticks == b.rng.ticks && a.rng.words == b.rng.words);
   return out;
 }
@@ -1285,6 +1368,7 @@ void SpectatorAgree(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t archi
   // from its second faceoff (run t1), so its sync records' tags differed from everyone's.
   if (const uint32_t counter = REX_LOAD_U32(kSyncCounterBase))
     std::memcpy(REX_RAW_ADDR(counter + 0x3C0C), first->sync_counter.data(), 2);
+  nhl::observer::InStep();
   const uint32_t take_tick = REX_LOAD_U32(mgr + 0xC);
   if (first->archive.size() == used && first->take_tick == take_tick &&
       std::memcmp(REX_RAW_ADDR(buffer), first->archive.data(), used) == 0) {
@@ -1526,7 +1610,7 @@ extern "C" REX_FUNC(sub_833DEAE0) {
   const bool lockstep = nhl::observer::RelayPort() != 0 || nhl::observer::On();
   uint32_t any_phase = 0;
   if (lockstep && ReadU32(base, kAD + 0x48, any_phase) && any_phase == 1) CanonicalScales(ctx, base, stream_index);
-  __imp__sub_833DEAE0(ctx, base);
+  if (!nhl::arcade::Restart(ctx, base)) __imp__sub_833DEAE0(ctx, base);
   if (log_after) {
     logged = true;
     last_stream_index = stream_index;

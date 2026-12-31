@@ -42,6 +42,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/netplay/sim_pass.h"
 #include "shared/diagnostics/test_events.h"
+#include "shared/gameplay/arcade_threes.h"
 #include "online/client/spectating/observer.h"
 #include "online/client/diagnostics/probe.h"
 
@@ -179,6 +180,9 @@ extern "C" REX_FUNC(sub_8340A670) {
   OnATick();
   if (g_timer && t_in_pass) ++t_a_ticks;
   nhl::observer::SpectatorATick(base);
+  // Exactly once per A tick. A host pass batches a variable number of
+  // ticks, so applying a second clamp at the pass boundary breaks lockstep.
+  nhl::arcade::LimitRestartMotion(ctx, base);
   __imp__sub_8340A670(ctx, base);
   OvertimeAfterATick(ctx, base);
 #ifdef __APPLE__

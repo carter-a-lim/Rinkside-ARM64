@@ -116,7 +116,8 @@ const SCHEMA: &[&str] = &[
                     user_id NUMERIC(20,0) NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (game_id, user_id)
-                );",
+                );
+                CREATE INDEX IF NOT EXISTS reports_hut_user ON reports_hut (user_id);",
     "CREATE TABLE IF NOT EXISTS games_l (
                     game_id BIGINT PRIMARY KEY,
                     fnsh BOOLEAN,

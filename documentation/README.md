@@ -68,7 +68,9 @@ symbols with a quick grep before relying on them.
 | [game/frontend-and-assets.md](game/frontend-and-assets.md) | App start-up, menus, branding, accounts, chat, voice, input hook, crash reports, loose-file serving |
 | [game/probes-and-diagnostics.md](game/probes-and-diagnostics.md) | Off-by-default probes and dev tools: thread/camera/score/audio probes, CPU sampler, watchpoints |
 | [game/mods.md](game/mods.md) | Player mods (`<game>\mods`): files over the game's, Xenia patches (crowd / team order), mods win over branding and Utah, online off while on |
+| [game/referee-announcements.md](game/referee-announcements.md) | Offline penalty calls, signals, voice, camera and replay checks |
 | [game/pwhl.md](game/pwhl.md) | PWHL expansion: its engine patches (rules offline only), roster merge, save conversion |
+| [game/echl.md](game/echl.md) | ECHL and NCAA Division I rosters, uniforms, roster management and online team selection |
 | [game/broadcast-overlays.md](game/broadcast-overlays.md) | Classic Broadcast match overlays (scorebug, goal card, banners, intermission, videos): merge check, packs, rig |
 | [game/env-vars.md](game/env-vars.md) | Every `NHL_*` environment variable the game reads, with effect and file |
 | [online/client-online.md](online/client-online.md) | Game-side online stack: Xbox Live emulation, DNS redirect, tunnel client, friends, rules, Team Play/EASHL/HUT hooks, probes |
@@ -164,7 +166,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Every `*.ea.com` name redirected to our server | online/client-online.md | `online/client/network/xnet.cpp` hook `__imp__NetDll_XNetDnsLookup` |
 | Fake Xbox Live sign-in state | online/client-online.md | `online/client/network/xnet.cpp` `XamUserGetSigninState`, `XNetLogon*` |
 | UDP tunnel client (relay of peer traffic) | online/client-online.md | `online.cpp` `JoinTunnel`, `TunnelSend`, `online/client/network/datagrams.cpp` `TunnelReceive` |
-| Direct player-to-player path (peer hosted when faster), tunnel fallback | online/client-online.md "Direct path"; servers/blaze.md `PeerWhenFaster` | `online/client/network/direct_path.cpp`, `Tunnel.peer_probe` (`matchserver.py`, Rust `tunnel.rs`), `GameManager.PeerIfFaster` |
+| Direct player-to-player path (peer hosted when faster), tunnel fallback | online/client-online.md "Direct path"; servers/blaze.md `PeerWhenFaster`, `PeerOnlyOutsideNorthAmerica` ("Players' regions") | `online/client/network/direct_path.cpp`, `Tunnel.peer_probe` (`matchserver.py`, Rust `tunnel.rs`), `GameManager.PeerIfFaster` |
 | Which games play on a game server (every online mode by default) | servers/blaze.md `VersusOnGameServer` | `GameManager.OnGameServer`, `ServerGame.CreateAsync` (peer-host fallback) |
 | UDP tunnel server and packet format | servers/matchserver.md | `online/matchserver/matchserver.py` `Tunnel`, `TUNNEL_MAGIC` (`NHLT`, UDP 47801) |
 | Friends and invites in the game | online/client-online.md | `online/client/social/friends_invites.cpp` `FriendList`, `SendInvite`, `AcceptGameInvite` |
@@ -270,6 +272,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Build caches and junction view | build-and-sdk.md | `tools/build/build_view.ps1`, `tools/build/_env.bat` |
 | Launcher settings file | launcher-and-release.md | `launcher/core/src/config.rs` (`launcher.json`) |
 | Env vars the launcher gives the game | launcher-and-release.md | `launcher/core/src/launch.rs` `game_env`; `launcher/app/src/app.rs` `App::start_game` |
+| Enhanced graphics switch (ice, crowd, light, jerseys) | launcher-and-release.md | `launcher/core/src/graphics_mod.rs`, `graphics_mod/recipes.rs` |
 | Launcher self-update | launcher-and-release.md | `launcher/core/src/updater.rs` `run_update` |
 | Installer from a disc image | launcher-and-release.md | `launcher/builder/src/install.rs`, `xdvdfs.rs` |
 | The player's setup download | launcher-and-release.md | `launcher/setup/` |

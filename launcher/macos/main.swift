@@ -43,7 +43,9 @@ func chooseGame() throws -> URL {
     }
     let parent = bundle.deletingLastPathComponent()
     let saved = try? String(contentsOf: savedPath, encoding: .utf8)
-    let candidates = [saved.map { URL(fileURLWithPath: $0) },
+    let local = Bundle.main.object(forInfoDictionaryKey: "RinkSideLocalGame") as? String
+    let candidates = [local.map { URL(fileURLWithPath: $0) },
+                      saved.map { URL(fileURLWithPath: $0) },
                       parent.appendingPathComponent("game"),
                       parent.appendingPathComponent("RinkSide Library/NHL Legacy/game")]
     if !NSEvent.modifierFlags.contains(.option) {
@@ -66,7 +68,10 @@ func chooseGame() throws -> URL {
             alert.runModal()
             continue
         }
-        try url.path.write(to: savedPath, atomically: true, encoding: .utf8)
+        // A local build's one-off selection must not change the regular app.
+        if local == nil {
+            try url.path.write(to: savedPath, atomically: true, encoding: .utf8)
+        }
         return url
     }
     exit(0)

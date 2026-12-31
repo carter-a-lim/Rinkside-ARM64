@@ -18,6 +18,20 @@ public static class HutTradeManager
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
     private const int MaxSearchPage = 100;
 
+    // The nationalities the Search screen names (fcc_playercards.nation); the rest are its Rest of the World.
+    private const string Nations = "0, 14, 67, 68, 69, 76, 78, 82, 85, 95, 97";
+    private const int RestOfTheWorld = 999;
+
+    // A quality (the Search screen's Item Level) is 1 bronze, 2 silver, 3 gold; the categories it offers are from 8.
+    // Player and staff searches send them in CAT and LEV; training, healing, contracts and team information the
+    // other way round.
+    private static (CardSubTypeSearchParameter Category, int Quality) CategoryAndQuality(ISSearchRequest request)
+    {
+        var (cat, lev) = ((int)request.mCategory, request.mLevel);
+        if (cat is >= 1 and <= 3 || lev > 3) (cat, lev) = (lev, cat);
+        return ((CardSubTypeSearchParameter)cat, lev);
+    }
+
     public static async Task<ISSearchResponse> SearchTradesAsync(ISSearchRequest request, long searcherUserId)
     {
         List<ISTradeInfo> results = new List<ISTradeInfo>();
@@ -47,15 +61,18 @@ public static class HutTradeManager
             case CardSearchTypeParameter.SEARCH_CONTRACTS: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_CONTRACT_PLAYER); break;
             case CardSearchTypeParameter.SEARCH_ARENAS: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_STADIUM); break;
             case CardSearchTypeParameter.SEARCH_HEALING: sql.Append(" AND sub_type = ANY(@healingTypes)"); break;
+            case CardSearchTypeParameter.SEARCH_GOLDEN_TICKETS: sql.Append(" AND false"); break; // there are none here
             case CardSearchTypeParameter.ANY: break;
             default: throw new NotImplementedException();
         }
 
-        // Formation and field zone (NHL 12's search) are not searched on.
+        // Formation and field zone (NHL 12's search) are not searched on, nor is the player type (STYL): no card
+        // data here has it.
+        var (category, quality) = CategoryAndQuality(request);
 
-        if (request.mCategory >= (CardSubTypeSearchParameter)1)
+        if (category >= (CardSubTypeSearchParameter)1)
         {
-            switch (request.mCategory)
+            switch (category)
             {
                 case CardSubTypeSearchParameter.SEARCH_HEAD_COACH: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_STAFF_HEADCOACH); break;
                 case CardSubTypeSearchParameter.SEARCH_TEAM_INFORMATION_LOGOS: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_BADGE); break;
@@ -74,6 +91,11 @@ public static class HutTradeManager
                 default: throw new NotImplementedException();
             }
         }
+
+        // The quality each card is drawn with: HutHelper.Grade.
+        if (quality >= 1) sql.Append(" AND (CASE WHEN c.rating >= 80 OR (c.rating = 0 AND c.rare_flag <> 0) THEN 3 WHEN c.rating >= 70 THEN 2 ELSE 1 END) = " + quality);
+        if (request.mNation == RestOfTheWorld) sql.Append($" AND c.db_id IN (SELECT carddbid FROM fcc_playercards WHERE nation NOT IN ({Nations}))");
+        else if (request.mNation >= 0) sql.Append(" AND c.db_id IN (SELECT carddbid FROM fcc_playercards WHERE nation = " + request.mNation + ")");
 
         switch (request.mSpecialPlayerTypeParameter)
         {
@@ -96,7 +118,8 @@ public static class HutTradeManager
         if (request.mMinBuyPrice > 0) sql.Append(" AND t.buy_out_price >= @minBuy");
         if (request.mMaxBuyPrice > 0) sql.Append(" AND t.buy_out_price <= @maxBuy AND t.buy_out_price > 0");
         
-        sql.Append(" ORDER BY expire_time ASC");
+        // The trade's id too: listings that end in the same second keep their order from page to page.
+        sql.Append(" ORDER BY expire_time ASC, t.trade_id ASC");
         // A page at most: each listing costs a few lookups (ReadTrade).
         sql.Append(" LIMIT " + (request.mNumRetrieve is > 0 and <= MaxSearchPage ? request.mNumRetrieve : MaxSearchPage));
         if (request.mStart > 0) sql.Append(" OFFSET " + request.mStart);
@@ -115,9 +138,9 @@ public static class HutTradeManager
         if (request.mCardType == CardSearchTypeParameter.SEARCH_TRAINING) cmd.Parameters.AddWithValue("trainingTypes", CardHouseComponent.TrainingTypes.Select(x => (int)x).ToArray());
         if (request.mCardType == CardSearchTypeParameter.SEARCH_HEALING) cmd.Parameters.AddWithValue("healingTypes", CardHouseComponent.HealingTypes.Select(x => (int)x).ToArray());
 
-        if (request.mCategory == CardSubTypeSearchParameter.SEARCH_TRAINING_PLAYER) cmd.Parameters.AddWithValue("trainingPlayerTypes", CardHouseComponent.TrainingPlayerTypes.Select(x => (int)x).ToArray());
-        if (request.mCategory == CardSubTypeSearchParameter.SEARCH_TRAINING_GOALIE) cmd.Parameters.AddWithValue("trainingGoalieTypes", CardHouseComponent.TrainingGoalieTypes.Select(x => (int)x).ToArray());
-        if (request.mCategory == CardSubTypeSearchParameter.SEARCH_TRAINING_POSITION) cmd.Parameters.AddWithValue("trainingPositionTypes", CardHouseComponent.TrainingPositionTypes.Select(x => (int)x).ToArray());
+        if (category == CardSubTypeSearchParameter.SEARCH_TRAINING_PLAYER) cmd.Parameters.AddWithValue("trainingPlayerTypes", CardHouseComponent.TrainingPlayerTypes.Select(x => (int)x).ToArray());
+        if (category == CardSubTypeSearchParameter.SEARCH_TRAINING_GOALIE) cmd.Parameters.AddWithValue("trainingGoalieTypes", CardHouseComponent.TrainingGoalieTypes.Select(x => (int)x).ToArray());
+        if (category == CardSubTypeSearchParameter.SEARCH_TRAINING_POSITION) cmd.Parameters.AddWithValue("trainingPositionTypes", CardHouseComponent.TrainingPositionTypes.Select(x => (int)x).ToArray());
 
 
         await using var reader = await cmd.ExecuteReaderAsync();

@@ -24,6 +24,7 @@
     <nav class="tabs" id="tabs" aria-label="Pages">
       <button type="button" data-page="Play" data-label="Play">Play</button>
       <button type="button" data-page="Lobbies" data-label="Lobbies">Lobbies</button>
+      <button type="button" data-page="HUT" data-label="HUT">HUT</button>
       <button type="button" data-page="Profile" data-label="Profile">Profile</button>
       <button type="button" data-page="Install" data-label="Install">Install</button>
       <button type="button" data-page="Mods" data-label="Mods">Mods</button>
@@ -85,6 +86,9 @@
       </section>
 
       <!-- Lobbies: what's going on online -->
+      <!-- HUT: the website's own page (src/hut_page.rs) -->
+      <section class="page hut" data-page="HUT" hidden></section>
+
       <section class="page" data-page="Lobbies" hidden>
         <div class="blueline" aria-hidden="true"></div>
         <div class="inner">
@@ -92,7 +96,7 @@
           <div class="lb-queues" id="lbQueues"></div>
           <section class="sec">
             <h2>Games on now</h2>
-            <div class="lb-grid" id="lbGames"></div>
+            <div id="lbGames"></div>
           </section>
           <section class="sec">
             <h2>Rooms</h2>
@@ -423,6 +427,7 @@
             <div class="row"><div class="txt"><b>Texture filtering</b><small>Keeps the ice and boards sharp when seen at an angle instead of blurry. 16x looks best and costs almost nothing on today's graphics cards.</small></div><div id="selAniso"></div></div>
             <div class="row"><div class="txt"><b>Anti-aliasing</b><small>Smooths jagged, stair-step edges on players and rink lines. FXAA is light on the graphics card but makes the picture and HUD text a little softer.</small></div><div id="selAa"></div></div>
             <div class="row"><div class="txt"><b>Soft shadows</b><small>Blurs the edges of player shadows on the ice so they look natural instead of blocky. Very light on performance.</small></div><button type="button" class="switch" id="shadowSwitch" aria-label="Soft shadows"></button></div>
+            <div class="row" id="gfxModRow"><div class="txt"><b>Enhanced graphics</b><small>Shinier ice that wears evenly, a darker crowd, calmer seats, warmer skin, deeper jersey folds, shinier gear and contact shadows on players, in every arena, online and offline. Only your own picture changes. Made from your own game files in up to a minute. Off puts your original files back.</small></div><button type="button" class="switch" id="gfxModSwitch" aria-label="Enhanced graphics"></button></div>
           </section>
 
           <section class="sec" id="hudSec" hidden>

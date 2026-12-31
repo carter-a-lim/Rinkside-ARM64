@@ -79,6 +79,10 @@ const SCHEMA: &str = "
         persona INTEGER NOT NULL, PRIMARY KEY (league, mail, persona));
     CREATE TABLE IF NOT EXISTS gmc_votes (league INTEGER NOT NULL, mail INTEGER NOT NULL,
         persona INTEGER NOT NULL, PRIMARY KEY (league, mail, persona));
+    CREATE TABLE IF NOT EXISTS gmc_results (league INTEGER NOT NULL, game TEXT NOT NULL, home TEXT NOT NULL, home_gm INTEGER,
+        away TEXT NOT NULL, away_gm INTEGER, home_score INTEGER NOT NULL, away_score INTEGER NOT NULL,
+        overtime INTEGER NOT NULL, created REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS gmc_results_created ON gmc_results (created);
 ";
 
 fn connect(path: &std::path::Path) -> R<Connection> {
@@ -245,7 +249,8 @@ impl Inner {
                     ValueRef::Text(t) | ValueRef::Blob(t) => json::loads_with(t, &mut keys),
                     _ => return fail("TypeError: a stored record is not text"),
                 };
-                let doc = doc.map_err(|_| Fail(format!("JSONDecodeError: league {league} {coll} {k}")))?;
+                let mut doc = doc.map_err(|_| Fail(format!("JSONDecodeError: league {league} {coll} {k}")))?;
+                if coll == "players" { super::overall_fit::refresh_skater(&mut doc); }
                 out.insert(k.into_boxed_str(), Arc::new(doc));
             }
             drop(rows);
@@ -340,7 +345,8 @@ impl Inner {
         };
         let mut rows = Vec::with_capacity(items.len());
         let mut keyed = Vec::with_capacity(items.len());
-        for (i, d) in items.into_iter().enumerate() {
+        for (i, mut d) in items.into_iter().enumerate() {
+            if coll == "players" { super::overall_fit::refresh_skater(&mut d); }
             let k = rules::doc_key(coll, &d, n + i as i64)?;
             rows.push((k.clone(), json::dumps(&d, json::STORED)));
             keyed.push((k, Arc::new(d)));

@@ -185,6 +185,7 @@ read while a league request writes, so an invite never waits on the lock). Table
 | `gmc_counters(league, name, value)` | last mail and member id given |
 | `gmc_mail_hidden(league, mail, persona)` | mail a member deleted that others still see |
 | `gmc_seen(league, persona, at)` | when a member last played |
+| `gmc_results(league, game, home, home_gm, away, away_gm, home_score, away_score, overtime, created)` | the games people played, for the website's results (Rust `gmconnected/results.rs`): noted from a box score's `gameresult` unless the sender's advance runs (those are simulated), once a day per league, game and teams. `gamestats` cannot tell the two apart, so games from before this table are not shown |
 | `gmc_votes(league, mail, persona)` | the yes votes for a new commissioner, by the mail that asks for them |
 | `gmc_invites(league, persona, sender, at)` | friend invites |
 
@@ -287,15 +288,10 @@ rows were unusable), so those stay the official league's and each league team (k
 - a league player among the roster's own free agents gets its looks and ratings as well, and is a free agent. Until
   2026-12-23 he kept the official ratings (player report: free agents rated up to 8 off the uploaded roster);
 - the same man under a second id (his name and birth date, a league record already taken) keeps the first row;
-- a placed player whose stored overall is more than `STALE_BY` (5) from what his ratings make gets that overall
-  ([Python](../../online/matchserver/gmc_overall.py), [Rust](../../online/rust/crates/matchserver/src/gmconnected/overall_fit.rs)): roster editors change ratings and leave the stored overall, and GM
-  Connected shows and trades by it (player report 2026-12-15, "Sam Malinski is near 2x trade value as Makar"; one
-  production upload had Makar stored as a 36 and McDavid as a 74). The fit is the roster tools'
-  (`roster_sysdata.overalls`): least squares of the official template's overalls on its ratings per position and
-  player style, else per position, else over all skaters or goalies (a small ridge so groups whose ratings move
-  together still fit; off by about 1 on the official template). A player whose ratings are his official record's
-  keeps the stored overall (48 official players are more than 5 from the fit). On the 2026-12-17 production
-  uploads: the stale one gets 653 overalls (Makar 95, McDavid 99), the others 49-69;
+- skater records get the [same overall as the client](../game/skater-overalls.md) from their current attributes.
+  The roster importer uses the new value before assigning overflow players to farm teams. Both servers refresh
+  the official and custom templates, cached league records on first read, and merged updates before storage.
+  Only goalies retain the five-point stale rating check against the official template fit.
 - an NHL player's rights (`proTeamID`) are his team's; an AHL player's are the roster's;
 - a league team's player on no league team in the roster: a free agent (no deal) when the roster has him in its
   free agents or not at all (`Matcher.roster_ids`: his id when it is him, else his name's); else (a junior or European club, or no row: the official set-up put Seattle's and
@@ -309,7 +305,7 @@ rows were unusable), so those stay the official league's and each league team (k
 
 Team names, logos, arenas and divisions stay the official ones. Checked 2026-11-29 against the live template: the
 shipped roster changes no player's team; a by-position random redraft of all NHL players passes `check` with valid
-lines everywhere. Rig (2026-11-29, online_test.ps1 -Tunnel): a roster save with every NHL team's top three forwards moved one team on (Columbus and Ottawa over the cap) uploaded through `/api/gmc/roster`; Team Select showed the moved players, the league was created from it and two advances ran (82 games simulated, every NHL team still dressed 20). Not checked in the game: players made in Edit Players (unit test only). The server package ships `gmc_template.py`, `gmc_template32.py`, `gmc_overall.py`, `roster_xbox.py` and
+lines everywhere. Rig (2026-11-29, online_test.ps1 -Tunnel): a roster save with every NHL team's top three forwards moved one team on (Columbus and Ottawa over the cap) uploaded through `/api/gmc/roster`; Team Select showed the moved players, the league was created from it and two advances ran (82 games simulated, every NHL team still dressed 20). Not checked in the game: players made in Edit Players (unit test only). The server package ships `skater_overall.py`, `skater-overall.csv`, `gmc_template.py`, `gmc_template32.py`, `gmc_overall.py`, `roster_xbox.py` and
 `tools/content/data/nhlng-roster-meta.xml` (the roster tables' part of the 32-team `nhlng-meta.xml`,
 `python online/matchserver/gmc_roster.py meta <nhlng-meta.xml> <out>`) next to `matchserver.py`.
 
@@ -588,7 +584,7 @@ would empty the new season's tabs. The advance asks the same lists (`sub_82B7112
   `{"playerIds":[...]}` in the order sent (a new season's prospects; before this fix they were all stored as player 0).
   The same body from the same player within `MAIL_REPEAT_SECONDS` gets the same ids: the game's retry made each twice.
 - `player/<id>/update`, `player/update/<x>`: `put_players` merges each section over the stored record. The game sends
-  `p_overall`/`g_overall` as 0 (it computes them); the stored non-zero values are kept (`OVERALLS`).
+  `p_overall`/`g_overall` as 0 (it computes them); a previous non-zero value is the fallback until the merged skater attributes are scored.
 - `player/delete` (body `listPlayerId`), `player/contract/remaining/<years>/list` (`contract_remaining`, Upcoming Free
   Agents screen, `sub_82B26AC8`; the summer's advance asks for `0`, the contracts that have just run out),
   `player/injured/list`, `player/draftable/<year>`, `player/rookies/<year>/promoterookies`.
@@ -780,6 +776,18 @@ end of a tick, `?endoftick=true`): it goes into the mailbox of the member the ga
 every league), of the type the game's own `processtick` lists (`waiver_request`). It was unhandled, so no waiver ever
 reached a mailbox. It is listed to every member: the game names member 1 for every waiver, and any GM may claim it.
 From 2026-12-12 to 2026-12-20 it was listed only to the commissioner, so no other GM could claim one.
+
+Game setup (`sub_82A35DF0`) also checks both rosters (`sub_82A281C8`). A salary cap problem or too few healthy
+players can trigger automatic roster moves. Sending a player down can call `sub_82967BA8` → `sub_8312C9D8` →
+`sub_8312A1F0` (`waiver/add`) under the opposing GM's ticket. The game retries a 403 three times in total and
+shows connection error 2 (`82B08D94` / `82B08ED8`). Those addresses are shared by several requests.
+
+When a non-commissioner GM posts a single waiver for a player whose `bio.proTeamID` matches a CPU team, the
+service answers `200 {}` without creating mail or changing the roster. This lets the game finish local cleanup
+without making the player available for claims. The last active GM leaving or being kicked makes the team CPU.
+A pending join leaves it CPU. A remaining co-GM or a new GM keeps the other team's waiver request at 403.
+The GM's own waivers and the commissioner's advance still create normal mail. The HTTP regression check is
+`gmc.waiver_cpu_game` on both servers.
 
 A GM claims a waiver with `waiver/<id>/accept` (empty body). It was unhandled, so claimed players stayed on their
 teams (player report 2026-12-20; four claims in the prod log that day, each `gmc: unhandled waiver/<id>/accept`). The

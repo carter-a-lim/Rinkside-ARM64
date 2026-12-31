@@ -53,6 +53,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.idle_leagues_leave_memory", run: idle_leagues, covers: &[] },
         Check { name: "gmc.box_scores", run: box_scores,
                 covers: t!("test_box_scores_feed_the_stats", "test_a_played_game_counts_once", "test_traded_player_has_one_single_stats_line") },
+        Check { name: "gmc.results", run: results, covers: &[] },
         Check { name: "gmc.members_and_roles", run: members, covers: t!("test_join_and_roles") },
         Check { name: "gmc.invites", run: invites, covers: t!("test_invited_friend_joins_a_league_that_takes_requests") },
         Check { name: "gmc.tunnel_never_waits_for_a_league_request", run: never_waits,
@@ -1376,6 +1377,37 @@ fn idle_leagues(c: &Ctx) -> R {
     // Read from /proc: Linux only. The parsed template goes later (TEMPLATE_IDLE).
     ensure!(held == 0.0 || held - left > 0.5 * (held - left + 3.0 * (one - left)), "{held:.0} MB, {left:.0} MB after the leagues went idle");
     ensure!(first < Duration::from_secs(3), "the first request after took {first:?}");
+    Ok(())
+}
+
+/// The website's results: a played game once, with its teams and GMs; never one an advance simulated.
+fn results(c: &Ctx) -> R {
+    let g = Gm::start(c, &template())?;
+    let (u, v) = (g.user("user_7")?, g.user("user_8")?);
+    let l = g.create(&u, "Shown", 0)?;
+    g.join(&u, &v, l, 1)?;
+    let day = |home: i64, away: i64, day: i64| json!({"league": 0, "homeTeamId": home, "awayTeamId": away, "year": 2015, "month": 8, "day": day});
+    g.lg(&u, l, "schedule/add/games", Some(json!({"schedule": [day(0, 1, 10), day(1, 2, 11), day(2, 0, 12)]})))?;
+    let ids: Vec<i64> = g.docs(l, "schedule")?.values().map(|d| int(&d["gameId"])).collect();
+    ensure!(ids.len() >= 3, "{ids:?}");
+    let score = |p: &P, game: i64, home: i64, away: i64| g.lg(p, l, &format!("periodType/season/game/{game}/boxscore/update"),
+        Some(json!({"gameresult": {"gameid": game, "id": game, "scorehome": home, "scoreaway": away, "otgame": (home - away == 1) as i64}})));
+    let shown = || -> R<Vec<Value>> { Ok(arr(&g.s.get("/api/results")?.1["results"])) };
+    eq!(shown()?, Vec::<Value>::new());
+    // Both copies send the game; then the commissioner's advance simulates one, and is undone.
+    score(&v, ids[0], 3, 2)?;
+    score(&u, ids[0], 3, 2)?;
+    g.lg(&u, l, "tickprocessing/start", None)?;
+    score(&u, ids[1], 5, 1)?;
+    g.lg(&u, l, "tickprocessing/restore", None)?;
+    // One against a CPU team, played for real.
+    score(&u, ids[2], 1, 4)?;
+    let got = shown()?;
+    eq!(got.len(), 2, "{got:?}");
+    let (cpu, both) = (&got[0], &got[1]);
+    eq!((both["mode"].clone(), both["home"]["player"].clone(), both["away"]["player"].clone(), both["home_score"].clone(), both["away_score"].clone(), both["overtime"].clone()),
+        (json!("gmc"), json!("user_7"), json!("user_8"), json!(3), json!(2), json!(true)));
+    eq!((cpu["home"]["cpu"].clone(), cpu["away"]["player"].clone(), cpu["away_score"].clone()), (json!(true), json!("user_7"), json!(4)));
     Ok(())
 }
 

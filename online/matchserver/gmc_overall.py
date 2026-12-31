@@ -1,16 +1,24 @@
-"""A custom roster player's overall worked out from his ratings when the one his roster save stores is stale.
+"""Exact skater overalls. Only goalies use the original stale-overall fit."""
+from pathlib import Path
+import sys
 
-Roster editors change ratings without the overall (a community save had Makar stored as a 36 and McDavid as a
-74), and GM Connected shows and trades by the stored one (player report 2026-12-15: "Sam Malinski is near 2x
-trade value as Makar"). The fit is the roster tools' (roster_sysdata.overalls): least squares of the official
-template's overalls on its ratings, per position and player style, per position where a group is small, else
-over all skaters (or goalies). The Rust server's is gmconnected/overall_fit.rs, step for step.
-"""
+# The package ships the content helpers beside this file.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools/content"))
+from skater_overall import SKATER_RATINGS, stored_overall
 
-SKATER = ("acceleration", "aggression", "agility", "balance", "bodychecking", "defawareness", "deking", "discipline",
-          "durability", "endurance", "faceoffs", "fightingskill", "handeye", "offawareness", "passing", "poise",
-          "puckcontrol", "shotblocking", "slapaccuracy", "slapshotpower", "speed", "stickchecking", "strength",
-          "wristaccuracy", "wristshotpower")
+
+def refresh_skater(p):
+    """Use the first rating set served to the game, with the same fallback as served_player.
+    Replace the section instead of mutating attributes shared with the league or template."""
+    a = p.get("attributesSkater")
+    if not isinstance(a, dict) or not isinstance(p.get("bio"), dict):
+        return
+    prefix = "delta_p_" if any(v for k, v in a.items() if k.startswith("delta_p_")) else "p_"
+    value = stored_overall(p["bio"].get("position"), [a.get(prefix + k) for k in SKATER_RATINGS])
+    if value is not None and a.get("p_overall") != value:
+        p["attributesSkater"] = dict(a, p_overall=value)
+
+
 GOALIE = ("aggression", "agility", "positioning", "breakaway", "durability", "endurance", "5hole", "gsh", "gsl",
           "passing", "poise", "pokecheck", "puckplayfrequency", "reboundcontrol", "shotrecover", "speed", "ssh", "ssl",
           "vision")
@@ -27,26 +35,21 @@ def _int(v):
 
 
 def _rated(p):
-    """(goalie, position, style, ratings + [1], stored overall, its key), None without ratings."""
-    a = p.get("attributesSkater")
-    goalie = not isinstance(a, dict)
-    if goalie:
-        a = p.get("attributesGoalie")
-        if not isinstance(a, dict):
-            return None
-    names, pre = (GOALIE, "g_") if goalie else (SKATER, "p_")
+    a = p.get("attributesGoalie")
+    if not isinstance(a, dict):
+        return None
     x = []
-    for n in names:
-        v = _int(a.get(pre + n))
+    for n in GOALIE:
+        v = _int(a.get("g_" + n))
         if v is None:
             return None
         x.append(float(v))
     x.append(1.0)
-    pos, overall = _int(p.get("bio", {}).get("position")), _int(a.get(pre + "overall"))
+    pos, overall = _int(p.get("bio", {}).get("position")), _int(a.get("g_overall"))
     if pos is None or overall is None:
         return None
-    style = _int(a.get(pre + "style"))
-    return goalie, pos, -1 if style is None else style, x, overall, pre + "overall"
+    style = _int(a.get("g_style"))
+    return pos, -1 if style is None else style, x, overall
 
 
 def _solve(rows):
@@ -81,10 +84,10 @@ class Fits:
         """The fits of players' overalls (those above 0) on their ratings; a group needs 3 players a rating."""
         groups = {}
         for r in filter(None, map(_rated, players)):
-            goalie, pos, style, x, overall, _ = r
+            pos, style, x, overall = r
             if overall <= 0:
                 continue
-            for g in ((goalie, pos, style), (goalie, pos, None), (goalie, None, None)):
+            for g in ((pos, style), (pos, None), (None, None)):
                 groups.setdefault(g, []).append((x, float(overall)))
         self.fits = {}
         for g, rows in groups.items():
@@ -98,8 +101,8 @@ class Fits:
         r = _rated(p)
         if r is None:
             return None
-        goalie, pos, style, x, _, _ = r
-        w = next((self.fits[g] for g in ((goalie, pos, style), (goalie, pos, None), (goalie, None, None))
+        pos, style, x, _ = r
+        w = next((self.fits[g] for g in ((pos, style), (pos, None), (None, None))
                   if g in self.fits), None)
         if w is None:
             return None
@@ -109,11 +112,10 @@ class Fits:
         """Gives p the overall his ratings make when his stored one is more than STALE_BY away; whether it did.
         A player with official's ratings (the league's record of him) keeps the official overall's."""
         r, v = _rated(p), self.overall(p)
-        if r is None or v is None or abs(v - r[4]) <= STALE_BY:
+        if r is None or v is None or abs(v - r[3]) <= STALE_BY:
             return False
         o = _rated(official) if official is not None else None
-        if o is not None and o[0] == r[0] and o[3] == r[3]:
+        if o is not None and o[2] == r[2]:
             return False
-        key = "attributesGoalie" if r[0] else "attributesSkater"
-        p[key] = dict(p[key], **{r[5]: v})
+        p["attributesGoalie"] = dict(p["attributesGoalie"], g_overall=v)
         return True

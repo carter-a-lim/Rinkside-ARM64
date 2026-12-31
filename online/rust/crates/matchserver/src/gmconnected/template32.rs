@@ -117,7 +117,7 @@ pub(super) fn player_record(x: &X, r: &Rec, player_id: i128) -> R<Option<J>> {
         rec.push(Key::from("attributesGoalie"), j(&gt::goalie_of(x.goalies[&pid]).map_err(Fail)?));
         rec.push(Key::from("equipmentGoalie"), gear(x.ggear.get(&pid), gt::goalie_gear().into_iter()));
     } else if let Some(s) = x.skaters.get(&pid) {
-        rec.push(Key::from("attributesSkater"), j(&gt::skater_of(*s).map_err(Fail)?));
+        rec.push(Key::from("attributesSkater"), j(&gt::skater_of(*s, num(b, "position")?).map_err(Fail)?));
         rec.push(Key::from("equipmentSkater"), gear(x.sgear.get(&pid), gt::SKATER_GEAR.split(' ').map(String::from)));
     } else {
         return Ok(None);

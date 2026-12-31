@@ -27,7 +27,7 @@ New-Item -ItemType Directory -Force (Join-Path $stage "matchserver") | Out-Null
 Get-ChildItem online\matchserver\*.py | Where-Object { $_.Name -notlike "test_*" -and $_.Name -notlike "*_rig.py" } |
     Copy-Item -Destination (Join-Path $stage "matchserver")
 # GM Connected custom rosters (gmc_roster.py) build on the template tools and the roster tables' descriptions.
-Copy-Item tools\content\gmc_template.py, tools\content\gmc_template32.py, tools\content\roster_xbox.py, tools\content\data\nhlng-roster-meta.xml `
+Copy-Item tools\content\skater_overall.py, tools\content\skater-overall.csv, tools\content\gmc_template.py, tools\content\gmc_template32.py, tools\content\roster_xbox.py, tools\content\data\nhlng-roster-meta.xml `
     (Join-Path $stage "matchserver")
 # A module left out would only show when the server starts (or at a roster upload): load them from the package alone.
 Push-Location (Join-Path $stage "matchserver")

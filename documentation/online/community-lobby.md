@@ -22,7 +22,7 @@ in `initializeFilterCarousel` is not enough, because `setStateByRoomCount`
 re-shows it via `setFiltersVisible(true)` when the room list loads, and its
 `l.png` picture then bleeds over the guide's card backgrounds.
 
-In a Team Play session with Club Rules, the Side Select header shows the current
+In a standard Team Play session with Club Rules, the Side Select header shows the current
 format. The host can open **Lobby Setup** with PlayStation Create/Share, Xbox
 View or F6. Use left/right to pick the format and Cross, A or Enter to apply.
 Circle, B or Escape cancels. This small dialog works with the full-screen menu off.
@@ -38,9 +38,11 @@ compatible client, and changes must be at least four seconds apart.
 
 ## Full-screen Team Play
 
-Choose Team Play with A or create a custom room with Y. The default room shows only open
-3v3 and 5v5 sessions, with a fixed three-column grid and two rows per page. The session ID,
-format, occupancy and free slots identify a game. The cursor follows the game ID across
+Choose Team Play with A or create a custom room with Y. When both formats have open sessions,
+**EASHL Drop-In** and **Threes Arcade** each have a row of three cards. Move up or down
+between rows and left or right to see more sessions. A single group uses both rows.
+Threes Arcade cards have a blue background and an orange stripe. The classic room list
+marks Arcade before the host name. The session ID, format, occupancy and free slots identify a game. The cursor follows the game ID across
 refreshes. Move with the stick or D-pad, press A to confirm joining, X to create and B to leave.
 RB is a room invite. To invite friends directly to a session, first create or join it and
 click the left stick at Side Select when using the game tunnel. Custom rooms use the same session cards. The classic menu retains member-based browsing.

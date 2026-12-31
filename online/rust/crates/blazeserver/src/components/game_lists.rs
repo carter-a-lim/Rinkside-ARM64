@@ -41,7 +41,11 @@ pub fn set_boards(srv: &Server, boards: HashMap<u64, String>) {
 /// A Team Play game's row in a lobby room (the room shows one member per game, rooms.rs): its
 /// format, then how full a lobby is ("5v5  2/12") or where a match is ("5v5  2nd 12:34").
 fn band(g: &Game) -> String {
-    let format = if g.attr("Skaters") == Some("3") { "3v3" } else { "5v5" };
+    let format = match g.attr("Skaters") {
+        Some("33") if crate::state::games::arcade_drop_in(&g.data.game_attribs) => "Arcade",
+        Some("3") => "3v3",
+        _ => "5v5",
+    };
     let band = if g.data.game_state == GameState::IN_GAME {
         let board = BOARDS.lock().unwrap().get(&g.id()).cloned();
         format!("{format}  {}", board.as_deref().unwrap_or("In progress"))

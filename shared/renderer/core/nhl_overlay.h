@@ -119,7 +119,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   // F1 menu pages (the launcher's and the website's look, rinkside_style.h).
   void ApplyTheme();                          // light or dark, from theme_
   // The F1 menu's pages (tab_ holds one).
-  enum Page { kPageGraphics = 0, kPageFriends = 1, kPageProfile = 2, kPageVoice = 3, kPageDeveloper = 4, kPageMatch = 5, kPageGeneral = 6, kPageLobbies = 7 };
+  enum Page { kPageGraphics = 0, kPageFriends = 1, kPageProfile = 2, kPageVoice = 3, kPageDeveloper = 4, kPageMatch = 5, kPageGeneral = 6, kPageLobbies = 7, kPageHut = 8 };
   void DrawHeader(const std::vector<int>& pages, bool invite);  // logo, page tabs, theme picker
   void TrackMenuPlace(const ImGuiIO& io, float bar_bottom);  // top-bar drag, keep on screen, save
   int chat_theme_ = 0;    // nhl::ChatTheme, the Chat section's choice
@@ -132,6 +132,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   void DrawGraphicsTab();
   void DrawFriendsTab();
   void DrawLobbiesTab();  // the games going on, to join (nhl_overlay_lobbies.cpp)
+  void DrawHutTab();  // Hockey Ultimate Team, as on the website (nhl_overlay_hut.cpp)
   void DrawVoiceTab();
   void DrawMatchTab();  // in a match: its players, to mute (voice and chat)
   // Prompts shown while the menu is closed; true while they hold the controller.

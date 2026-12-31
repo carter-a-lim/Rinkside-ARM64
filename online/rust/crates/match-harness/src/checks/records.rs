@@ -773,10 +773,27 @@ fn lobbies(c: &Ctx) -> R {
     both["home"] = json!("(H)");
     eq!(s.post_t("/api/live", both, &alice)?.0, 200);
     eq!(s.post_t("/api/live", board.clone(), &alice)?.0, 200);
-    let scored = Instant::now();
     let games = s.get("/api/lobbies")?.1["games"].clone();
     eq!(games[0]["score"], board);
     eq!(games[1]["score"], json!(null), "being set up: no scoreboard");
+    // Nobody's game named its side: Blaze's lineup places them (issue #666). A made-up side places nobody.
+    eq!(games[0]["sides"], json!(null));
+    report["games"][1]["seats"] = json!({"Alice": {"side": "home", "position": "LW"}, "BOB": {"side": "away", "position": null},
+                                         "cy": {"side": "bench", "position": "C"}});
+    presence(&s, report.clone(), None)?;
+    let placed = |g: &Value, side: &str| g["sides"][side].as_array().into_iter().flatten()
+        .map(|p| (p["username"].clone(), p["position"].clone())).collect::<Vec<_>>();
+    let game = s.get("/api/lobbies")?.1["games"][0].clone();
+    eq!(placed(&game, "home"), vec![(json!("Alice"), json!("LW"))]);
+    eq!(placed(&game, "away"), vec![(json!("bob"), json!(null))]);
+    // A player's own game knows better than the last lineup.
+    let mut own = with("side", json!("away"));
+    own["position"] = json!("G");
+    eq!(s.post_t("/api/live", own, &alice)?.0, 200);
+    let game = s.get("/api/lobbies")?.1["games"][0].clone();
+    eq!(placed(&game, "home"), vec![]);
+    eq!(placed(&game, "away"), vec![(json!("Alice"), json!("G")), (json!("bob"), json!(null))]);
+    let scored = Instant::now();
     // Who is searching, by mode.
     report["players"] = json!({"Alice": "Queue: EASHL Drop-In", "bob": "Queue: EASHL Drop-In", "cy": "Queue: Ranked"});
     presence(&s, report.clone(), None)?;

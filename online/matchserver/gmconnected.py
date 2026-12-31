@@ -26,6 +26,7 @@ import urllib.parse
 import zlib
 
 import gmc_advance
+from gmc_overall import refresh_skater
 import gmc_lines
 import gmc_mailbox
 import gmc_voting
@@ -1033,6 +1034,9 @@ class GmConnected:
             # One parse for the collection: its records then share their field names' strings (parsed
             # one by one, a league's players took 52 MB instead of 22).
             docs = json.loads("[" + ",".join(d for _, d in rows) + "]")
+            if coll == "players":
+                for p in docs:
+                    refresh_skater(p)
             self.store.cache[key] = dict(zip((k for k, _ in rows), docs))
         return self.store.cache[key]
 
@@ -1097,6 +1101,10 @@ class GmConnected:
                                "WHERE league = ? AND coll = ? AND key LIKE '#%'", (league, coll)).fetchone()[0]
         else:
             n = db.execute("SELECT COUNT(*) FROM gmc_docs WHERE league = ? AND coll = ?", (league, coll)).fetchone()[0]
+        if coll == "players":
+            items = [dict(p) for p in items]
+            for p in items:
+                refresh_skater(p)
         keys = [doc_key(coll, d, n + i) for i, d in enumerate(items)]
         db.executemany("INSERT OR REPLACE INTO gmc_docs VALUES (?, ?, ?, ?)",
                        [(league, coll, k, json.dumps(d, ensure_ascii=False)) for k, d in zip(keys, items)])
@@ -1647,8 +1655,20 @@ class GmConnected:
         if m:
             base = b if isinstance(b, dict) else {}
             if not self.is_commish(db, league, me):
-                mine = gmc_mailbox.team_of(self.members(db, league), me)
-                if mine < 0 or gmc_mailbox.giving(base) != {mine}:
+                everyone = self.members(db, league)
+                mine = gmc_mailbox.team_of(everyone, me)
+                teams = gmc_mailbox.giving(base)
+                if mine < 0 or teams != {mine}:
+                    # Pregame cleanup (sub_82A281C8) can send a waiver for the CPU opponent. A 403
+                    # aborts game setup. Acknowledge it without putting anyone up for claims.
+                    cpu = gmc_mailbox.cpu_waiver(everyone, base) if mine >= 0 and teams else None
+                    if cpu is not None:
+                        team, player = cpu
+                        p = self.doc_map(db, league, "players").get(str(player))
+                        if p and p["bio"].get("proTeamID") == team:
+                            log.info("gmc: league %d ignored pregame waiver from %d for CPU team %d, player %d",
+                                     league, me, team, player)
+                            return 200, {}
                     log.info("gmc: league %d waiver from %d refused: not his team's player", league, me)
                     return 403, {"error": "not your player"}
             held = self.repeated_mail(db, league, base, me, WAIVER_REQUEST)
@@ -2740,6 +2760,7 @@ def prepare_template(tpl):
     """A template as loaded: its years as the game reads them."""
     for p in tpl.get("players", []):
         player_years(p)
+        refresh_skater(p)
     for d in tpl.get("draftpicks", []):
         pick_years(d)
     gmc_repair.template(tpl)

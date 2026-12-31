@@ -66,6 +66,7 @@ def main():
                     help="fail on a release staging folder without the English commentary inputs")
     ap.add_argument("--decoder", help="path to vgmstream-cli with MPEG support")
     ap.add_argument("--recordings", type=pathlib.Path, help="replacement WAVs named by sample ID")
+    ap.add_argument("--expansion", action="store_true", help="include the community ECHL and NCAA release")
     args = ap.parse_args()
     game, out = pathlib.Path(args.game), pathlib.Path(args.out)
     # Full releases always rebuild the bank before enumerating _mods or
@@ -94,6 +95,12 @@ def main():
         file, sha = write_chunk(out, name, data)
         index.append({"name": name, "file": file, "sha256": sha, "size": len(data), "files": len(chunks[name])})
         total += len(data)
+    if args.expansion:
+        import expansion
+        for name, data, count in expansion.art_chunks(game):
+            file, sha = write_chunk(out, name, data)
+            index.append({"name": name, "file": file, "sha256": sha, "size": len(data), "files": count})
+            total += len(data)
     (out / "index.json").write_text(json.dumps({"chunks": index}, indent=1))
     print(f"{len(index)} picture packs, {sum(c['files'] for c in index)} files, {total // 1024 // 1024} MB "
           f"(the largest {max((c['size'] for c in index), default=0) // 1024 // 1024} MB) -> {out}")

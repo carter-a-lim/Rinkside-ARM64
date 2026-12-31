@@ -5,6 +5,7 @@
 pub mod audio_devices;
 pub mod config;
 pub mod game_settings;
+pub mod graphics_mod;
 pub mod http;
 pub mod hwid;
 pub mod launch;

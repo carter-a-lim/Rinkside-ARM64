@@ -162,6 +162,14 @@ std::string EquipNameColor(const std::string& id);
 // in *id), else why not ("nothing here" for a wrong code, "can't reach the server"...). Blocks.
 std::string UnlockCardSecret(const std::string& code, std::string* id);
 
+// One request of the HUT page's own thread (online/client/hut/hut_site.cpp): `path` "/api/hut/...", a POST with `body` when there is
+// one. The answer as it came; status 0 when none did. Blocks.
+struct Answer {
+  uint32_t status = 0;
+  std::string text;
+};
+Answer Ask(const std::string& path, const std::string& body = "");
+
 // Offline mode/match activity for the launcher's player list. Blocks on its own worker.
 bool PostActivity(const std::string& mode, bool in_match);
 

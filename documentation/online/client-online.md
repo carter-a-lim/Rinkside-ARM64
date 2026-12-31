@@ -181,7 +181,7 @@ Authoritative table is the comment above `TUNNEL_MAGIC` in `online/matchserver/m
 
 Every tunneled game opens a second UDP socket on the tunnel socket's own address (`JoinTunnel` calls `direct::Start`)
 and says DIRECT-HELLO (kind 16) to the tunnel every 2 s, so the server knows where its router maps it. When Blaze
-matches two players (`PeerWhenFaster`) the tunnel sends both PROBE-START (17) at once: each game pings the other's
+matches two players who are both outside North America (`PeerWhenFaster`, `PeerOnlyOutsideNorthAmerica`) the tunnel sends both PROBE-START (17) at once: each game pings the other's
 direct socket (19 PING / 20 PONG, every 100 ms for 1.5 s, which also opens each router for the other: a hole
 punch), then reports its best direct round trip and its own `ServerPingMs()` (18). A pong from another port than
 the tunnel saw moves the peer's endpoint there (port-restricted routers).
@@ -798,7 +798,17 @@ joining at a faceoff ([spectating.md](spectating.md), `documentation/online/spec
 - Hooks: `sub_8331E8A8` (FACEOFF enter, X's A tick): logs lineups at a match's first faceoff, captures X (`probe::StreamIndex()`), staged inputs and sequence byte;
   `sub_8341C8C8(mgr, archive)` when called from `0x834264AC` (the restore in `sub_83426430`): builds the checkpoint, then (relay game: `observer::RelayPort()` nonzero) either
   sends it (`SendToRelay`, `"RSC1 1\n"`, own thread, never retried) or, with agreement on (default), `AgreeWithRelay` (`"RSC1 2\n"`, waits up to `kAgreeWaitMs = 1500` ms on the sim thread
-  for `"C1 <len>\n"` + the relay's decided checkpoint for that faceoff, or `"SAME\n"` when that is ours already; used only when its ordinal and take tick match and its X is within `kAgreeMaxApart = 1800` records of ours, issue #368). The connection is opened at FACEOFF enter on its own thread (`StartPreConnect`, taken by `TakePreConnect` at the restore; one retry on a new connection if the relay had closed it), so the restore does not wait for the handshake (issue #367: prod 2026-12-14 median 342 ms, p90 523 ms per faceoff; the log line says `pre-opened`, `new` or `reopened`) and, if archives differ, overwrites its archive and `mgr+0xC` with the relay's. An older relay answers `OK`: keep own.
+  for `"C1 <len>\n"` + the relay's decided checkpoint for that faceoff, or `"SAME\n"` when that is ours already; used only when its ordinal and take tick match and its X is within `kAgreeMaxApart = 1800` records of ours, issue #368).
+  `StartPreConnect` starts a nonblocking TCP connection at FACEOFF enter (issue #367).
+  At restore, the simulation thread gives that handshake up to half the budget.
+  A missing or stalled connection or an early disconnect allows one fresh attempt.
+  Both attempts, writes, header and body reads share the same 1,500 ms deadline.
+  A complete matching reply can replace the archive and take tick. Keep the local
+  checkpoint on timeout, an incomplete reply or an older relay's `OK`.
+  A long wait after the story barrier opens can be a checkpoint delay. Compare
+  `[c1] captured` and `[c1] checkpoint` for the same X on both copies before
+  changing skip rules. Socket send and receive timeouts alone leave the handshake
+  unbounded and restart the timer on every partial read.
   `NHL_C1_DIR` also writes a file. `OnSkipCheck` (called from `online/client/netplay/det_clock.cpp` hooking `sub_828A0360`) records each frame's skip counter and staged inputs.
 - Spectators never capture (`nhl::observer::On()`). Capture only runs when `NHL_C1_DIR` is set or a relay port exists.
 - **Sim:** changing the archive at the restore is a state change; it is done identically for every copy because every rebuilt copy loads the first one received by the relay for the matching faceoff ordinal.

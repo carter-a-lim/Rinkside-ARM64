@@ -12,11 +12,15 @@
 #   repause <n>                        opens the pause menu, resumes, and must open it again
 #   chat <n>                           says a line, which everybody else who plays must get
 #   pause <n>                          START right after the next goal (NHL_TEST_GOALS), and leaves the pause open
+#   paused <n>                         the match must stand still at a faceoff there (NHL_TEST_FACEOFF_PAUSE)
 #   break <seconds>                    the next intermission must begin within that long
 #   skip <n>                           the players press A through the next intermission; its screen must be gone from
 #                                      spectator <n> once play goes on
 #   live <seconds>                     play must go on within that long for everybody who plays
 #   watch <n>[, <n>...]                those copies press Spectate at once; each must come level with the match
+#   switch <n>                         presses the launcher's Spectate while its game watches a match it came to by "room <n>
+#                                      watch": it must leave that one by itself and come level with the match asked for
+#   scouting <n> <home> <away>         Club Scouting in <n>'s next intermission or end menu must list that many humans
 #   ask <n>                            Spectate with its game closed (kill <n> before); boot <n> and seen <n>
 #                                      then expect the match on its screen by itself
 #   cameras <n>                        goes through every camera with RB, each photographed; the game must use it and draw a match
@@ -288,6 +292,41 @@ function Churn {
                 try { ChurnUntil "intermission screen closed on Player$n" 6 { (& $top) -notmatch $screens } }
                 finally { WindowShot $n "skip$($i)_play" }
             }
+            "switch" {
+                $n = [int]$rest; $from = LogSize $n
+                $answer = JoinAs "Player$n" $game -Watch
+                if ($answer -notlike "ok*") { throw "Player$n's Spectate was refused: $answer" }
+                ChurnUntil "switch to the other match on Player$n" 180 {
+                    (LogFrom $n $from) -match "leaving the match on the screen for another[\s\S]*\[observer\] off: [\s\S]*watch game \d+ \(\w*\): joined[\s\S]*\[observer\] caught up"
+                }
+                WindowShot $n "switch$i"
+                Say ("switched after {0:0} s" -f ($clock.Elapsed.TotalSeconds - $began))
+            }
+            "scouting" {
+                $n, $teams = $rest -split "\s+"; $n = [int]$n; $from = LogSize $n; $script:churnHold[$n] = $true
+                # A closes Coach Feedback and the XP card; the pause menu comes after them.
+                $script:churnTap = 0
+                ChurnUntil "pause menu of an intermission or the end on Player$n" 260 {
+                    $m = [regex]::Matches((LogFrom $n 0), "Screen Stack = (\S+)"); $top = if ($m.Count) { $m[$m.Count - 1].Groups[1].Value }
+                    if ($top -match "coachFeedback$|ProgressReportScreen$" -and $clock.Elapsed.TotalSeconds -ge $churnTap) { Send $n @("A"); $script:churnTap = $clock.Elapsed.TotalSeconds + 3 }
+                    $top -match "PauseMenuScreen$"
+                }
+                # Club Scouting is three rows below Resume Game, which is off at the end. A press lost while the menu slides
+                # in opens Box Score, the same screen on another page: RT goes through its pages.
+                Start-Sleep -Milliseconds 2000; WindowShot $n "scouting$($i)_menu"
+                Send $n $(if ($churnEnd[$n]) { @("DOWN", "wait 300", "DOWN", "wait 300", "A") } else { @("DOWN", "wait 300", "DOWN", "wait 300", "DOWN", "wait 300", "A") })
+                Start-Sleep -Milliseconds 2600
+                for ($k = 0; $k -lt 4 -and (LogFrom $n $from) -notmatch "club scouting: \d+ humans"; $k++) { Send $n @("RT"); Start-Sleep -Milliseconds 1200 }
+                Start-Sleep -Milliseconds 800; WindowShot $n "scouting$($i)_1"
+                Send $n @("RT"); Start-Sleep -Milliseconds 1200; WindowShot $n "scouting$($i)_2"   # the other team
+                $script:churnHold[$n] = $false
+                foreach ($t in 0, 1) {
+                    $listed = [regex]::Matches((LogFrom $n $from), "club scouting: (\d+) humans on team $t") | Select-Object -Last 1
+                    if (-not $listed) { throw "Player$n never got to club scouting (team $t)" }
+                    if ($listed.Groups[1].Value -ne $teams[$t]) { throw "Player$n's club scouting lists $($listed.Groups[1].Value) of $($teams[$t]) on team $t" }
+                }
+                Say "Player$n's club scouting lists everyone"
+            }
             "ask" {
                 $answer = JoinAs "Player$rest" $game -Watch
                 if ($answer -notlike "ok*") { throw "Player$rest's Spectate with no game open: $answer" }
@@ -418,6 +457,10 @@ function Churn {
                 $null = (LogFrom $n $from) -match "Handle_OnlineOverlay :: sAction = SHOW sData = (\S+)"
                 Say "pause overlay $($Matches[1]) on Player$n"
                 $script:churnHold[$n] = $false
+            }
+            "paused" {
+                $n = [int]$rest; $from = LogSize $n
+                ChurnUntil "pause" 120 { (LogFrom $n $from) -match "\[test-events\] record \d+: pause at faceoff" }
             }
             "live" {   # play goes on for everybody who plays
                 $playing = PlayingNow; $from = @{}; foreach ($m in $playing) { $from[$m] = LogSize $m }

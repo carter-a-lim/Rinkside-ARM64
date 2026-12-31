@@ -2,7 +2,7 @@
 //! (requests, replies matched by message number, notifications kept until asked for).
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use blaze_proto::frame::{Header, MSG_ERROR_REPLY, MSG_MESSAGE, MSG_NOTIFICATION, MSG_REPLY};
@@ -42,7 +42,20 @@ pub struct Client {
 
 impl Client {
     pub fn connect(addr: SocketAddr) -> io::Result<Client> {
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
+        Client::connect_from(None, addr)
+    }
+
+    /// `from`: the loopback address (127.x.x.x) Blaze sees the client at.
+    pub fn connect_from(from: Option<Ipv4Addr>, addr: SocketAddr) -> io::Result<Client> {
+        let stream = match from {
+            None => TcpStream::connect_timeout(&addr, Duration::from_secs(10))?,
+            Some(ip) => {
+                let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+                s.bind(&SocketAddr::from((ip, 0)).into())?;
+                s.connect_timeout(&addr.into(), Duration::from_secs(10))?;
+                s.into()
+            }
+        };
         stream.set_nodelay(true)?;
         Ok(Client { stream, buf: Vec::new(), msg_num: 0, notes: Vec::new(), decode_errors: Vec::new(), name: String::new(), id: 0 })
     }
@@ -219,7 +232,11 @@ pub fn redirect(addr: SocketAddr) -> io::Result<(Reply, Option<SocketAddr>)> {
 
 /// The sign-in a game performs on the core server; returns each step's reply.
 pub fn sign_in(addr: SocketAddr, name: &str, xuid: u64) -> io::Result<(Client, Vec<(&'static str, Reply)>)> {
-    let mut c = Client::connect(addr)?;
+    sign_in_from(None, addr, name, xuid)
+}
+
+pub fn sign_in_from(from: Option<Ipv4Addr>, addr: SocketAddr, name: &str, xuid: u64) -> io::Result<(Client, Vec<(&'static str, Reply)>)> {
+    let mut c = Client::connect_from(from, addr)?;
     let mut steps = Vec::new();
     steps.push(("preAuth", c.call("UtilComponent.preAuth", &Struct::new())?));
     let login = c.call("AuthenticationComponent.xboxLogin",

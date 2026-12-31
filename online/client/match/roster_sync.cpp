@@ -1,6 +1,7 @@
 #include "online/client/match/private_roster.h"
 #include "shared/runtime/guest_memory.h"
 #include "shared/rosters/tdb.h"
+#include "shared/gameplay/skater_overall.h"
 #include "offline/rosters/roster_upgrade.h"
 #include <atomic>
 #include "offline/franchise/live_start.h"
@@ -76,6 +77,11 @@ void SaveBuiltinRoster(PPCContext& ctx, uint8_t* base) {
     REXLOG_WARN("[online] roster: built-in roster not saved; a changed roster finds no matches");
     return;
   }
+  if (!RefreshSkaterOveralls(g_builtin_roster))
+    REXLOG_WARN("[online] roster: could not refresh cached skater overalls");
+  if (const char* dir = std::getenv("NHL_ROSTER_UPGRADE_DUMP"); dir && *dir)
+    std::ofstream(std::filesystem::path(dir) / "online.db", std::ios::binary)
+        .write(reinterpret_cast<const char*>(g_builtin_roster.data()), std::streamsize(g_builtin_roster.size()));
   REXLOG_INFO("[online] roster: built-in roster {} ({} bytes)", RosterVersion(ctx, base),
               g_builtin_roster.size());
 }
@@ -164,6 +170,7 @@ std::string custom::Apply(PPCContext& ctx, uint8_t* base, const Bytes& file) {
   bool compatible = false;
   roster_upgrade::IsOtherRoom(data, current, nullptr, &compatible);
   if (!compatible) return {};
+  if (!RefreshSkaterOveralls(data)) return {};
   LoadRosterSave(ctx, base, data);
   auto version = RosterVersion(ctx, base);
   REXLOG_INFO("[private-roster] loaded RosterFile ({} bytes), version {}", file.size(), version);

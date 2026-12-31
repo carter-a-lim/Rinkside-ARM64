@@ -220,6 +220,111 @@ one in the roster's free-agent list lost his rights (9).
   still so after the preseason (`-Sim`: simmed to 2 October, saved again); Season the same; 2014-15 roster 2 of 2.
   In the league they are on no club, as GM Connected's template has them.
 
+## Expansion roster players in new offline careers
+
+`offline/franchise/career_roster.cpp` runs in three stages during 32-team setup, before Live Start.
+Each stage checks for ECHL and NCAA men's clubs in the expansion slots.
+
+1. After club setup, check `leaguecustomplayerremap`. Legacy can reserve junior keys while
+   omitting the player rows. Restore those players at their reserved keys, including the
+   matching AI and equipment, then order all five tables by player key. The next key must
+   equal the bio count because the European importer starts allocating at that count.
+   Filling only from max(key) + 1 can alias the last college players to European prospects.
+   Renumbering after the player list exists leaves stale references in memory.
+   Seed missing eligible NCAA men, ECHL, CHL and unattached players. Leave Europe to Legacy.
+2. Immediately after the European import at `0x82B4AD5C`, add outstanding rights holders
+   before the first player list is built. Both early passes use Legacy's opening season
+   (2015) because league state 13 is still empty.
+3. On the first league read, use state 13 for the season, reconcile rights and growth and
+   build the rookie board. Check unique roster IDs as well as unique league player indices.
+   Empty IDs for generated players can repeat.
+
+It uses the active roster export, including loaded roster changes. The new dynasty is edited in a
+private buffer, checked against table capacities, sealed, imported and read back. Failed verification
+restores the original. Loading an existing career does not arm the import. GM Connected uses its own template.
+
+- Match on the roster game ID. The league field stores ID plus one. Its separate player index links
+  the bio to ratings and equipment. The stock setup can reuse CHL indices for clubless players. When this
+  happens, preserve the index used by a pro lineup and assign unique indices to the other players. Check the
+  matching skater or goalie rows by position and insertion order.
+- Import missing NHL rights holders and restore ownership, contract terms and draft history. A signed
+  ECHL player keeps his NHL deal. Unsigned rights holders have status 1 and cannot re-enter the draft.
+  Unowned ECHL players are omitted. NCAA women and the PWHL stay separate.
+- Include missing unowned, undrafted NCAA men and juniors without contracts who turn 16–20 in
+  the next draft year. First eligible year is birth year plus 18, plus one for birthdays after
+  September 15. NCAA players use the existing US prospect group. Simulated team keys are left empty.
+  No ECHL or NCAA schedules or annual school intakes are added. Legacy continues generating prospects.
+  Reserve 512 of the 6,000 bio rows for later classes when appending players.
+- The first CPU draft uses a separate scouting board (`leaguerookiedata`, 1,500 rows).
+  After fixing the league keys, drop duplicate and owned entries. Add missing eligible players
+  for the coming draft and the three prior eligible years, using scout region 3 for US colleges.
+  Keep existing scouting variation. New entries start at neutral error. The board prices real
+  players using the imported numeric potential, with a smaller adjustment for current overall.
+  If the board fills, the highest-valued additions get priority. Check the initial save for one
+  row per eligible college player and verify actual picks after auto-drafting through June.
+  A verified import also arms a one-time check in the native draft list reader
+  (`sub_82B65C60`). If the cached count at +3368 still matches the pre-import table size,
+  clear the count so the reader repopulates the array at +3372 via `sub_82B60848`.
+  Consume the request before calling the reader, since sorting calls the getter recursively.
+  Without this step the first draft can ignore imports until a save is reloaded. For an
+  end-to-end check, simulate directly from a new career through the first auto-draft and
+  compare the first selections with the draft board in the opening save.
+- Restore roster growth fields and numeric potential before the league reader. For values below
+  overall, use overall as the floor and, through age 23, at least the roster tier's lower bound.
+  If the stock setup includes a player inactive in exhibition, copy growth for that existing
+  entry only. Do not insert an inactive player or alter their rights.
+  Generated prospects keep the game's growth model. Subsequent development and trades belong to the career.
+
+To check with the expansion database, use `tools/e2e/bagm_rights_check.ps1` with a clean profile,
+then repeat with `-Sim 100` for the preseason. Check both saves, the rights report, and the
+`[career-roster]` messages in game.log. Check the first save separately for exact ownership.
+
+Run the following read-only check with the loaded expansion roster, the initial September 11
+save, and optionally one or more checkpoints from the same career after the first draft.
+
+```powershell
+python -B tools/content/verify_bagm_players.py --meta "<game>/_mods/db/nhlng-meta.xml" --roster "<RosterFile>" --json "<check.json>" "<opening save>" "<next season save>"
+```
+
+The verifier compares 25 skater and 21 goalie skills by roster ID through the league player
+key. Overall, potential and fighting frequency are handled separately by the game. It checks
+opening rights and, throughout the run, identity, custom links, equipment coverage, roster
+and rookie references. The optional live-row mode in `gmc_template.py` follows each table's
+free list so a retired player cannot be counted twice. Later reports flag identical complete
+profiles that had distinct starting skills. Investigate these groups before attributing
+them to the importer. Career development can change individual skills and team assignments.
+The post-simulation check allows trades.
+
+## Roster Management and calendar speed
+
+The last-element guard in `offline/franchise/list_guard.cpp` runs in Roster Management as
+well as careers. With a large roster the head and nodes of a list often alternate between
+memory regions. A single saved range made almost every link a system call. Keep up to eight
+readable ranges per thread, renew them every 256 walks, and discard them on a bad link.
+Windows also catches a region disappearing between the check and read. The guard remains
+on. It never caches the list or its contents.
+
+Roster Management and the offline 32-team calendar scan tables with thousands of players.
+`shared/performance/roster_query.h` filters misses in three unindexed loops generated by
+`tools/codegen/gmc32_sites.py`. The collector at 0x827A9C24, first cursor search at
+0x827AABE0 and subsequent search at 0x827AAE94 have different predicate locations.
+Only a literal equality with an unsigned field in slot zero qualifies, including the
+left term of two equalities joined by AND. The operator is the low half of the word.
+Every candidate and the final row pass through the original game code for deletion,
+full predicate evaluation, ordering, cursor movement and return status. There is
+no persistent index to invalidate on a transaction. Indexed queries, other predicate
+forms, GM Connected and classic careers retain their original loops. The roster marker
+controls this in the front end before league setup. Starting with NHL_ONLINE set disables
+the fast scans even for offline screens in that process.
+
+To compare builds, start from the same September 11 save with APT tracing enabled.
+Select October 15 in the calendar. Time the first September 11 code 1 through the
+October 14 code 0 in the sim date messages. Keep the same scout settings and note
+the time spent in dialogs. Repeat with `NHL_ROSTER_FAST_SCAN=0` for the original
+searches. Separately open NHL Team Rosters twice and Edit Lines from Roster
+Management. Measure from changeMainScreen to onAnimateInComplete. Test Edit Lines
+first after a separate restart to avoid comparing a warm screen to a cold one.
+
 ## Top Prospects teams and the Prospects Game (report 2026-12-09)
 
 Report (RinkSide 0.32.10): a 32-team Be a GM (St. Louis) answered Yes to the June 2016 Prospects Game, Select Teams

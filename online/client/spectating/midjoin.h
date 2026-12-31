@@ -58,6 +58,7 @@ void OnAptTrace(std::string_view text);
 // a moment ago. Any thread.
 bool MenusReady();
 bool MenusUp();  // the menus came up once since the game started
+uint32_t MenusShown();  // how many times a menu came up: more than before = back from a match
 // A match in progress sends this copy to its loading screen (RSGO), but not before the side select screen has
 // checked rosters and tuners. Sent while it did, the screen said "The game timed out before you were ready", left
 // the match, and opened the loading page all the same with an empty box over it (runs h2, m1 2026-12-21).
@@ -121,6 +122,12 @@ void OfferChooser();
 // or ("*", or taken meanwhile) open the chooser.
 void WantSeat(const std::string& seat);
 bool WantsSeat();
+// The human in a team's lineup slot as a record of the setup's users table (208 bytes at `user`, zeroed by the caller):
+// names, team, slot, owner, position, held skater. False when a CPU has the slot (midjoin_report.cpp).
+bool LineupUser(uint8_t* base, uint32_t user, uint32_t team, uint32_t slot);
+// While this thread makes the club scouting list: its record of a lineup slot, 0 for none (midjoin_scouting.cpp).
+bool Scouting();
+uint32_t ScoutedUser(uint8_t* base, uint32_t slot);
 // A website Watch: only watching (BACK opens the chooser).
 void WatchOnly();
 std::string SeatText(int index);  // 11 -> "H:RW"

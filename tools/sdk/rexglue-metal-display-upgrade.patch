@@ -1,0 +1,13 @@
+--- a/src/ui/metal/metal_presenter.mm
++++ b/src/ui/metal/metal_presenter.mm
+@@ -245,7 +245,9 @@
+     // Keep the drawable at the game resolution plus any letterboxing.
+     // Core Animation fits it to the view. Never enlarge smaller drawables.
+     const char* scale = std::getenv("REX_GPU_RESOLUTION_SCALE_X");
+-    const CGFloat factor = scale && std::string_view(scale) == "2" ? 2 : 1;
++    const char* intermediate = std::getenv("RINKSIDE_METAL4_1080P");
++    const CGFloat factor = intermediate && std::string_view(intermediate) == "1"
++                               ? 1.5 : (scale && std::string_view(scale) == "2" ? 2 : 1);
+     const CGFloat ratio = std::max(1280 * factor / drawable.width,
+                                    720 * factor / drawable.height);
+     if (ratio < 1) {

@@ -50,6 +50,7 @@ report still includes the launcher history.
 | Roster pack binary format | `packs::read_pack` (magic `NHLRPAK1`), produced by `tools/content/roster_pack.py` / `tools/content/art_pack.py` |
 | HTTP client used for the server | `launcher/core/src/http.rs`: `request`, `get_to`, `retrying`, `download_resuming` |
 | The game's own settings file (`nhl_enhancements.ini`) | `launcher/core/src/game_settings.rs`: `GameSettings` |
+| Enhanced graphics switch (files changed in `_compiled`, backups) | `launcher/core/src/graphics_mod.rs`: `set`, `keep`; what changes in each file: `graphics_mod/recipes.rs` |
 | Microphone list for voice chat setting | `launcher/core/src/audio_devices.rs`: `microphones` |
 | Move the install to another folder | `launcher/core/src/mover.rs`: `target_for`, `move_install` |
 | Launcher behaviour (what every button does) | `launcher/app/src/app.rs`: `App::call` (actions) and `App::tick` |
@@ -126,6 +127,7 @@ reporting, and online queue/lobby/match statuses take priority. Unknown offline 
 | `<install>/game/_compiled/` | Unpacked game archives (loose tree). |
 | `<install>/game/_mods/` | Overlay the game serves first: `rosterpack.json`, `artpacks.json`, and the pack files. While mods are laid down also `modfiles.txt` (the mods' files) and `.covered/` (pack files a mod covered). |
 | `<install>/mods/<id>/` | The launcher's mod library (Mods page): `mod.json` (name, version, author, description), `files/...` (or the mod's own subfolders) mirroring `_compiled`, roster saves. `my-music/` is the Music page's songs. Not the game's own `<install>/game/mods/` (documentation/game/mods.md). |
+| `<install>/graphics-backup/` | While Enhanced graphics is on: `files/...` the originals of the files it changed in `_compiled`, `files.txt` the SHA-256 of what it wrote, `version.txt`, `on.txt`. |
 | `<install>/rinkside-music/` | The launcher's copy (hard links) of RinkSide's pack music, so a song can go back to it. |
 | `<config dir>/music-preview/`, `<config dir>/tools/vgmstream/` | Music page: decoded previews (served to the window through Tauri's asset protocol), and vgmstream-cli downloaded from its GitHub release the first time a song is played. |
 | `<launcher folder>/tools/sx/sx.exe` | Optional: EA's Sound eXchange for converting .wav songs (not shipped; the player can pick one, `sx_path`). |
@@ -250,6 +252,25 @@ Ported from the community launcher fork (sean6on5/rinkside-launcher-test, branch
   several slots. The bank has a 4 GB limit and the launcher also keeps the individual replacement
   streams locally for rebuilding. No tracks are transferred to other players. **Restore all** removes
   My music and the replacement streams, leaving the original source files alone.
+
+#### `graphics_mod.rs` (Settings > Graphics > Enhanced graphics)
+Off by default. Makes a new look from the player's own files; nothing of the game is in the repo.
+- `recipes.rs` says what changes in each of 151 files of `_compiled`. Each recipe knows its original by SHA-256
+  (`originals.txt`), so another version of a file is left alone, and no result is larger than its original
+  (a match load has little memory to spare):
+  - `attribdb/renddb.{bin,vlt}`, `shaders/env_glass.fxo`: numbers (`light_values.txt`): light, exposure, ice, snow, skin and gear.
+  - `shaders/env_ice*.fxo`, `shaders/crowd_{rigid,skin}.fxo`: new instructions put between copied pieces of the player's own
+    shader (`shaders.txt`): even ice wear, calmer seats, shading on the fans. No extra draws, no memory writes.
+  - `scrape/default.scrape`: contact shadows on players during play too (one more drawing step).
+  - `rendering/icesurface/`: cleaner lines, new skate marks (drawn from a fixed seed). `rendering/crowd/`: darker, clearer
+    pictures. `rendering/jersey/texlib_1_999.rx2`: a softer line on the back (`back_line.rs`).
+- `set(on)`: each original goes to `<install>/graphics-backup/` before its file is replaced (write beside, then rename);
+  Off puts them all back and removes the folder. A file an update replaced since is a new original. `renddb.bin` with the
+  ice shaders, and `crowd_skin.fxo` with the crowd pictures, change all or none.
+- `keep` runs before each game and changes files an update put back. `outdated` / `update`: at start, a launcher with
+  another `recipes::VERSION` makes the files again from the originals. Raise it with any change to a recipe.
+- The changed files are in `_compiled`, so online play stays on (documentation/game/mods.md, "Online"), with the same look as offline.
+- E2E: `node tools/e2e/graphics_mod_test.mjs <launcher exe> <run dir> <installed game root>`.
 
 #### `paths.rs`
 `config_dir` (creates it; `RINKSIDE_CONFIG_DIR` override), `data_dir`, `prefix_dir`,
@@ -423,8 +444,14 @@ that calls `clean_old_files` 10 times at 1 s intervals. Then `start_update` (if
 #### `src/app.rs` (`App`)
 `App::new` picks the start page (`Play` when installed or game unsupported, else
 `Install`), `NHLLAUNCHER_TAB=<page>` overrides it. Window pages in `ui/index.html`:
-Play, Lobbies, Profile, Install, Account, Settings. Each long-running task is a
+Play, Lobbies, HUT, Profile, Install, Account, Settings. Each long-running task is a
 `Job<T>` (`jobs.rs`: one thread per slot, result taken once by the next tick).
+
+**HUT** is the website's own HUT page (servers/zamboni-hut.md) in a frame, so it never lags behind the site. `launcher/app/src/hut_page.rs`
+serves it through a `hut:` scheme (`http://hut.localhost` on Windows, `hut://localhost` elsewhere) and adds the player's session to
+`POST /api/hut/*` only; the page never sees it. On Windows Tauri takes that scheme for the launcher's own pages, so what keeps the
+launcher's commands out of the page's reach is its Content-Security-Policy (`connect-src` names only itself and the card site) and
+the frame's `sandbox`: keep both (`tools/e2e/launcher_hut_test.mjs` checks them).
 
 Actions handled in `App::call` (names sent by `app.js`):
 `navigate`, `set_friends_open`, `set_theme`, `log_in`, `create_account`
@@ -440,7 +467,7 @@ card's "GM Connected league roster" picker, shown when signed in on the 2026-27 
 asked once per sign-in and on opening Install; Delete asks for a second click, then `DELETE /api/gmc/leagues/<id>`),
 `play_online`, `play_offline`, `report_problem`, `refresh_profile`,
 `open_leaderboard`, `open_kofi` (the yellow "Buy us a coffee" button in the top bar, left of the account chip; opens https://ko-fi.com/rinksidedevs), `accept_friend`, `remove_friend`, `add_friend`, `refresh_friends`,
-`set_graphic`, `set_voice_input`, `set_voice_enabled`, `set_runner`, `check_updates`,
+`set_graphic`, `set_voice_input`, `set_voice_enabled`, `set_graphics_mod`, `set_runner`, `check_updates`,
 `set_auto_update`, `discord_login`, `discord_link`, `discord_reset`, `discord_cancel`,
 `discord_unlink`, `sign_out`, `set_staging`, `change_username`, `change_password`.
 Unknown actions are logged.
@@ -515,6 +542,11 @@ Behaviours by feature:
   message box with the log path. E2E: `tools/e2e/launcher_report_test.mjs` (a real
   `0xC0000142` from `tools/e2e/launcher_report_e2e`, and a bogus
   `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`).
+- Time played (`core/playtime.rs`, `<config dir>/playtime.json`): this PC only, counted for each
+  game the launcher starts, since 0.39.0. The time before that is read once from the logs the
+  game keeps of every run (`logs/nhllegacy_*.log`, first line to last) and added, less what was
+  already counted; `"logs": true` marks it done. Runs whose logs were deleted, or that were
+  played on another PC, are not in it. E2E: `tools/e2e/launcher_playtime_test.mjs`.
 - Settings lists the microphones (a PowerShell run on Windows) once per visit to the page.
 - Rosters/pictures: `sync_rosters_now`, `start_art_sync`, `apply_pack_choices` (defers
   while the game runs or downloads write; `classic_rosters` removes both pack types).
@@ -851,6 +883,10 @@ other version folder (names starting with a digit). `-Zip` is installed as
 `rinkside-setup-linux`. Linux files go to `<root>/linux/`.
 
 ### `tools/deploy/publish_rosters.ps1`
+The publisher includes the [ECHL and NCAA roster, menus and artwork](game/echl.md#december-30-release)
+by default. Use the unexpanded December 30 staging inputs. Pass `-NoExpansion`
+to omit the overlay from both packs. The optional jersey selection is independent.
+
 The publisher calls `art_pack.py --require-commentary` to rebuild the
 [English commentary bank](game/pwhl.md#preparing-a-content-release) in the staging
 game and include it in `audio-speech`. A generation failure stops the release before upload.

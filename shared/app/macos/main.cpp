@@ -8,7 +8,9 @@
 #include <rex/kernel/heap.h>
 #include <rex/hook.h>
 #include <atomic>
+#include "shared/gameplay/threes_score.h"
 #include "shared/gpu/macos/officials_host.h"
+#include "offline/presentation/referee.h"
 #include "shared/performance/perf_mode.h"
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
@@ -43,6 +45,7 @@
 #include "online/client/social/chat.h"
 #include "shared/app/language.h"
 #include "shared/frontend/branding.h"
+#include "shared/gameplay/arcade_threes.h"
 #include "shared/media/womens_commentary.h"
 #include "shared/frontend/ice_partners.h"
 #include <fstream>
@@ -92,24 +95,35 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     const auto fe = guest_path.rfind("\\fe\\");
     if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
+    if (auto photo = nhl::branding::ThreesPortrait(guest_path, path)) return photo;
     if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
     nhl::chat::OnAssetOpen(guest_path);
     if (auto movie = nhl::spectate_ui::ServeAsset(guest_path)) return movie;
   }
-  if (path.extension() != ".rx2") return {};
+  const bool boards = path.filename() == "anim.cba" && nhl::arcade::UsePlayerBoards();
+  if (!boards && path.extension() != ".rx2") return {};
   const auto folder = path.parent_path().filename();
-  if (folder != "icesurface" && folder != "stadium" && folder != "jumbotron" &&
+  if (!boards && folder != "icesurface" && folder != "stadium" && folder != "jumbotron" &&
       folder != "puck" && folder != "banner") return {};
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() <= 0 || file.tellg() > 128 * 1024 * 1024) return {};
   std::vector<uint8_t> bytes(size_t(file.tellg()));
   file.seekg(0);
   if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return {};
+  if (boards) {
+    if (!nhl::arcade::ResizePlayerBoards(bytes)) return {};
+    return std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+  }
   if (folder == "icesurface") {
     auto name = path.filename().string();
     SDL_strlwr(name.data());
+    if (nhl::online::ArcadeThrees()) {
+      const auto layer = nhl::branding::ThreesIceLayer(name);
+      if (layer != nhl::branding::ThreesLayer::None)
+        if (auto data = nhl::branding::ThreesIce(bytes, layer)) return data;
+    }
     if (nhl::online::GmcIce() && name.starts_with("ice_hotspot_")) {
       // Both halves of the rink, including the French variant of the ad.
       const unsigned id = nhl::online::GmcIceLogoId();
@@ -133,6 +147,14 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     if (outdoor && (name == "ice_hotspot_0_0_cm.rx2" || name == "ice_hotspot_1_0_cm.rx2" ||
                     name == "centerlogo_510_cm.rx2")) {
       if (auto data = nhl::branding::OntoOutdoorIce(bytes)) return data;
+    }
+  }
+  if (folder == "stadium" && nhl::online::ArcadeThrees()) {
+    const auto name = path.filename().string();
+    const bool ice = name.starts_with("ice_");
+    if ((ice || name.starts_with("stadium_")) && nhl::arcade::ResizeVenue(bytes, ice)) {
+      if (auto data = nhl::branding::PatchArenaTextures(bytes, nullptr, true)) return data;
+      return std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     }
   }
   return nhl::branding::PatchArenaTextures(bytes);
@@ -217,8 +239,10 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     officials_ = {
         static_cast<rex::kernel::GuestAddressSpace*>(&title.GetGuestHeap()),
-        [] { return !(nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials); },
-        [] { return nhl::scorer_banner::GoalSequence(); }};
+        [] { return nhl::perf::ShowFourOfficials(); },
+        [] { return nhl::scorer_banner::GoalSequence(); },
+        nhl::arcade::ShadowPuck,
+        nhl::referee::OnCamera};
     RinkSideInstallOfficials(&officials_);
     nhl::profile::BindContentUser();
     nhl::netplay::input = &GetInput();
@@ -284,7 +308,7 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       rex::filesystem::MountEntry entry;
       entry.path = std::string(kCacheDevice) + "\\" + name;
       entry.source = layers.front();
-      if (name == "rendering" || name == "fe") entry.read_overlay = ResourceOverlay;
+      if (name == "rendering" || name == "fe" || name == "gamedata") entry.read_overlay = ResourceOverlay;
       entry.fallbacks.assign(layers.begin() + 1, layers.end());
       if (auto mounted = files.Mount(entry); !mounted) return mounted;
     }

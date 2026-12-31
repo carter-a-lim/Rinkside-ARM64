@@ -373,6 +373,14 @@ Bytes WithSessionGrid(const Bytes &original) {
     // The server shows each game as one member row (online/rust/crates/blazeserver rooms.rs);
     // "Player1's Lobby   " and the game's label (its `band`: "5v5  2/12", "5v5  2nd 12:34") go in the row's wide name
     // field: the skill field the stock row patch uses shows only its first word.
+    // Older servers forward the session settings but label every unfamiliar
+    // format as 5v5. Read the joined room's actual game attributes in both views.
+    auto unlessArcade = [&](auto normal) {
+      for (auto [key, value] : {std::pair{"Skaters","33"}, std::pair{"ClubRules","1"}, std::pair{"OSDK_gameMode","3"}}) {
+        a.Reg(7).Mem(key).S(value).Op({K::kEquals,K::kNot});
+        a.Branch(K::kIf,normal);
+      }
+    };
     a.Reg(3).S("rsLabelRow");
     const auto label = a.Begin({"index"},9);
     {
@@ -394,8 +402,16 @@ Bytes WithSessionGrid(const Bytes &original) {
       a.Branch(K::kIf,plain);
       a.Reg(7).Mem("band").Op({K::kUndefined,K::kEquals});
       a.Branch(K::kIf,plain);
-      a.Reg(4).Mem("txtGamertag").S("text").Reg(6).Mem("name").S("'s Lobby   ").Op({K::kAdd}).Reg(7).Mem("band");
-      a.Op({K::kAdd,K::kSetMember});
+      const auto standard = a.Label(), show = a.Label();
+      a.Reg(4).Mem("txtGamertag").S("text");
+      unlessArcade(standard);
+      a.S("THREES ARCADE   ").Reg(6).Mem("name").Op({K::kAdd}).S("   ").Op({K::kAdd});
+      a.Reg(7).Mem("iNumPlayers").Op({K::kAdd}).S("/").Op({K::kAdd}).Reg(7).Mem("iMaxPlayers").Op({K::kAdd});
+      a.Branch(K::kJump,show);
+      a.Bind(standard);
+      a.Reg(6).Mem("name").S("'s Lobby   ").Op({K::kAdd}).Reg(7).Mem("band").Op({K::kAdd});
+      a.Bind(show);
+      a.Op({K::kSetMember});
       a.Reg(4).Mem("txtSkillLevel").S("_visible").Op({K::kFalse,K::kSetMember});
       a.Branch(K::kJump,done);
       a.Bind(plain);
@@ -454,7 +470,14 @@ Bytes WithSessionGrid(const Bytes &original) {
     a.Branch(K::kIf,next);
     a.Reg(7).Mem("bPrivate");
     a.Branch(K::kIf,next);
-    a.S("RSgrid:game ").Reg(6).Op({K::kAdd});
+    const auto regularGame = a.Label(), gameId = a.Label();
+    unlessArcade(regularGame);
+    a.S("RSgrid:arcade ");
+    a.Branch(K::kJump,gameId);
+    a.Bind(regularGame);
+    a.S("RSgrid:game ");
+    a.Bind(gameId);
+    a.Reg(6).Op({K::kAdd});
     for (const char* field : {"band","iNumPlayers","iMaxPlayers","RSLIVE","RSNOPEN"})
       a.S(" ").Op({K::kAdd}).Reg(7).Mem(field).Op({K::kAdd});
     a.Op({0x26});
@@ -698,6 +721,7 @@ Bytes WithDirectLobby(const Bytes &original) {
   RunOnce(a, false, 4, [&] {
     a.Reg(2).Mem(pending).Set(3);
     a.Reg(2).S(pending).Op({K::kUndefined,K::kSetMember});
+    AddOfflineThrees(a);
     a.Reg(3).S("rsOriginalEvent").Reg(3).Mem("handleEvent").Op({K::kSetMember});
     a.Reg(3).S("handleEvent");
     const auto fn = a.Begin({"keyCode"},12);

@@ -17,6 +17,10 @@ std::atomic<uint32_t> g_count{0};
 std::atomic<uint32_t> g_last[4]{};  // each pad's last state, packed: buttons, triggers, stick directions
 std::atomic<uint32_t> g_counted[4]{};  // the last state that was an action
 
+// Distinct face-button presses, before the activity counter filters
+// repeated actions. Apt may deliver several ADVANCE events for one press.
+std::atomic<uint32_t> g_presses[4][4]{};
+
 struct Action {
   uint32_t what, ms;
 };
@@ -42,6 +46,9 @@ void Sample(uint32_t pad, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, 
   const uint32_t was = g_last[pad].exchange(now, std::memory_order_relaxed);
   if (now == was) return;
   const uint32_t pressed = (now & 0x3FFFF) & ~(was & 0x3FFFF);
+  if (pressed & 0xf000u)
+    for (unsigned b = 0; b < 4; ++b)
+      if (pressed & (0x1000u << b)) g_presses[pad][b].fetch_add(1, std::memory_order_relaxed);
   const auto stick = [&](int shift) { const uint32_t d = now >> shift & 7; return d && d != (was >> shift & 7); };
   if (!pressed && !stick(18) && !stick(21)) return;
   if (g_counted[pad].exchange(now, std::memory_order_relaxed) == now) return;
@@ -50,6 +57,10 @@ void Sample(uint32_t pad, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, 
   if (g_did.size() >= kKeep) g_did.pop_front();
   g_did.push_back({now, uint32_t(ms.count())});
   g_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32_t FacePresses(unsigned pad, unsigned button) {
+  return pad < 4 && button < 4 ? g_presses[pad][button].load(std::memory_order_relaxed) : 0;
 }
 
 float Repeated(uint32_t from) {

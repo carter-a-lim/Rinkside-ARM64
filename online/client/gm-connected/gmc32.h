@@ -49,6 +49,7 @@ extern "C" uint32_t nhl_gmc32_room(uint32_t table, uint32_t rows);
 struct PPCContext;
 extern "C" void nhl_bagm32_prospects_due();
 extern "C" void nhl_bagm32_prospects_now(PPCContext& ctx, uint8_t* base);
+extern "C" void nhl_bagm32_after_europe(PPCContext& ctx, uint8_t* base);
 // A saved 32-team career is loaded (sub_82B1B9D8): one made before the fix has no Top Prospects teams; they are
 // added (keys 124 / 125) before anything reads them.
 extern "C" void nhl_bagm32_prospects_loaded(PPCContext& ctx, uint8_t* base);

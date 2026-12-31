@@ -132,6 +132,34 @@ fn send(method: &str, base: &str, path: &str, body: Body, token: &str) -> Result
     }
 }
 
+/// A file or answer of the website, as it came.
+#[derive(Clone, Default)]
+pub struct Page {
+    pub status: u16,
+    pub content_type: String,
+    pub etag: String,
+    pub date: String,
+    pub body: Vec<u8>,
+}
+
+/// GET `path`, or POST it with (JSON, session token). None when the server couldn't be reached.
+pub fn page(base: &str, path: &str, post: Option<(&[u8], &str)>, etag: &str) -> Option<Page> {
+    let req = agent().request(if post.is_some() { "POST" } else { "GET" }, &format!("{}{path}", base.trim_end_matches('/')));
+    let r = match post {
+        Some((json, token)) => req.set("Content-Type", "application/json").set("Authorization", &format!("Bearer {token}")).send_bytes(json),
+        None if etag.is_empty() => req.call(),
+        None => req.set("If-None-Match", etag).call(),
+    };
+    let r = match r {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(ureq::Error::Transport(_)) => return None,
+    };
+    let header = |name: &str| r.header(name).unwrap_or("").to_string();
+    let mut page = Page { status: r.status(), content_type: header("Content-Type"), etag: header("ETag"), date: header("Date"), body: Vec::new() };
+    r.into_reader().take(64 << 20).read_to_end(&mut page.body).ok()?;
+    Some(page)
+}
+
 pub fn get(base: &str, path: &str) -> HttpResult {
     request("GET", base, path, Body::None, "")
 }

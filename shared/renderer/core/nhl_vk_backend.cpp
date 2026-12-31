@@ -43,6 +43,8 @@
 #include <array>
 #include <rex/graphics/pipeline/texture/util.h>
 #include "shared/gameplay/skater_state.h"
+#include "shared/gameplay/threes_score.h"
+#include "shared/renderer/core/puck_shadow.h"
 #include "shared/renderer/core/officials.h"
 #include "shared/renderer/core/officials_vk.inl"
 
@@ -781,6 +783,14 @@ bool NhlVkCommandProcessor::IssueDrawImpl(
       return ok;
     }
   }
+  if (index_count == 6 && active_vertex_shader() &&
+      active_vertex_shader()->ucode_data_hash() == nhl::puck_shadow::kVertex) {
+    if (const int puck = nhl::arcade::ShadowPuck(); puck != 1)
+      return nhl::puck_shadow::Tint(puck, *register_file_,
+          [&](uint32_t i, uint32_t v) { WriteRegister(i, v); },
+          [&] { return rex::graphics::vulkan::VulkanCommandProcessor::IssueDraw(
+              primitive_type, index_count, index_buffer_info, major_mode_explicit); });
+  }
   if (show_crew_ && index_buffer_info && index_count >= 6 && active_vertex_shader() && active_pixel_shader() &&
       (officials_ || nhl::frame_pacing::InGameplay() ||
        (index_count > 1000 && register_file_->GetTextureFetch(16).size_2d.height == 159))) {
@@ -1068,7 +1078,7 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // Latch the local choice between frames so the native and replacement
   // draws never disagree. Discard stale match bindings and replay samples
   // on disable, keeping the GPU scratch allocation alive for pending draws.
-  const bool crew = !(nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials);
+  const bool crew = nhl::perf::ShowFourOfficials();
   if (show_crew_ && !crew && officials_) officials_->clear();
   show_crew_ = crew;
   if (nhl::menu_probe::g_on) {

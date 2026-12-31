@@ -1,18 +1,19 @@
 # EASHL pro photo E2E: Player1 saves its pro in Edit Pro, which makes the game capture a
 # new pro photo (a whole-frame resolve that the CPU linearizes, crops and PNG-encodes into the
 # PROFILE save, shared/media/composite_readback.cpp). The rig then pulls the PNGs out of the save and
-# checks the 256x256 head: a broken capture is transparent or a white square with coloured noise.
+# checks the 256x256 head: a broken capture is transparent, near-white or streaked with green noise.
 #
 # Usage (from the repo root):
 #   powershell -ExecutionPolicy Bypass -File tools\e2e\pro_head_test.ps1 -Out <dir>
 #   -Exe <path>       game program, relative to the repo (default: the dev build)
 #   -GameRoot <dir>   game files
-#   -Env <k=v,...>    extra environment for the copies, e.g. NHL_COMPOSITE_READBACK=0 (the bug)
+#   -Env <k=v,...>    extra environment for the copies, e.g. NHL_DIRECT_RENDERER=1 for the Direct renderer
+#                     add ,NHL_COMPOSITE_SIZE_GATE=1 to reproduce the skipped capture
 #
 # Starts the local servers and two copies (tools\e2e\online_test.ps1 -Otp; it needs two), drives
 # only Player1: title, welcome, Featured > EA SPORTS Hockey League > My Pro > Edit Pro > Center,
 # Apply (B) > Apply Changes and Continue. ~3 min. Results in -Out: shots, the extracted PNGs,
-# Player1's log and summary.txt (PASS when the head's centre is opaque and not white).
+# Player1's log and summary.txt (PASS when most of the head's centre is opaque without white or green noise).
 param(
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$Exe = "out\build\win-amd64-vk-ffx\nhllegacy.exe",
@@ -68,6 +69,9 @@ try {
     # Language picker / legal screen (A) until the title, then START until signed in.
     Until "past the legal screen" 120 { if ((Text $log) -match "\[db-open\] db\\nhlng\.db") { $true } else { Send @("A 100"); Start-Sleep 2; $false } }
     Until "at the title" 90 { $d = Draws; $d -ge 55 -and $d -lt 85 }
+    if ($env:NHL_DIRECT_RENDERER -eq "1" -and (Text $log) -notmatch '\[nhl-direct\] direct renderer running') {
+        throw "Direct renderer requested but not running"
+    }
     Until "signed in" 90 { if ((Text $blaze) -match "Player1: logged in") { $true } else { Send @("START"); Start-Sleep 3; $false } }
     Shot "ph_01_welcome" 8000
     Send @("A"); Shot "ph_02_main" 8000
@@ -77,17 +81,18 @@ try {
     Send @("DOWN", "wait 1000", "DOWN", "wait 1500", "A"); Shot "ph_04_mypro" 6000
     Send @("DOWN", "wait 1500", "A"); Shot "ph_05_editpro" 8000
     Send @("A"); Shot "ph_06_editor" 15000
+    $applyStart = Get-Date
     $before = (Text $log).Length
     Send @("B"); Shot "ph_07_apply" 3000
     Send @("UP", "wait 800", "UP", "wait 800", "A"); Shot "ph_08_saved" 12000
     $after = (Text $log).Substring($before)
     if ($after -match "\[composite-readback\] screenshot resolve \(caller ([0-9A-F]+)\)") { Say "capture resolve seen (caller $($Matches[1]))" }
-    else { Say "WARNING: no screenshot resolve logged after Apply" }
+    else { throw "no screenshot resolve logged after Apply" }
 
     # The PNGs in the newest PROFILE save.
     $save = Get-ChildItem (Join-Path $ol "p1\user") -Recurse -File -Filter "PROFILE*" |
         Where-Object { $_.DirectoryName -notmatch "Headers" } | Sort-Object LastWriteTime | Select-Object -Last 1
-    if (-not $save -or $save.LastWriteTime -lt (Get-Date).AddMinutes(-2)) { throw "no fresh PROFILE save" }
+    if (-not $save -or $save.LastWriteTime -lt $applyStart) { throw "no fresh PROFILE save" }
     $bytes = [IO.File]::ReadAllBytes($save.FullName)
     $sig = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
     $heads = @()
@@ -107,18 +112,20 @@ try {
     }
     if (-not $heads) { throw "no 256x256 head PNG in $($save.Name)" }
     # A face fills the centre with opaque skin and hair. A capture that read stale memory is
-    # transparent there (empty memory) or near-white with coloured noise (the user's report).
+    # transparent, near-white or filled with bright green stripes (Live the Life).
     Add-Type -AssemblyName System.Drawing
     $bmp = [Drawing.Bitmap]::FromFile($heads[-1])
     try {
         $face = 0; $total = 0
         for ($y = 64; $y -lt 192; $y += 2) { for ($x = 64; $x -lt 192; $x += 2) {
             $c = $bmp.GetPixel($x, $y); $total++
-            if ($c.A -gt 200 -and -not ($c.R -gt 235 -and $c.G -gt 235 -and $c.B -gt 235)) { $face++ }
+            $white = $c.R -gt 235 -and $c.G -gt 235 -and $c.B -gt 235
+            $green = $c.G -gt ($c.R + 50) -and $c.G -gt ($c.B + 50)
+            if ($c.A -gt 200 -and -not $white -and -not $green) { $face++ }
         } }
     } finally { $bmp.Dispose() }
     $frac = $face / $total
-    Say ("head centre opaque, not white: {0:P0}" -f $frac)
+    Say ("opaque head centre excluding white and green noise: {0:P0}" -f $frac)
     $result = if ($frac -gt 0.5) { "PASS" } else { "FAIL" }
 } catch {
     Say "FAILED: $_"

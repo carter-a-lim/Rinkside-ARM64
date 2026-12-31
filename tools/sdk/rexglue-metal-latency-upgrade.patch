@@ -1,0 +1,22 @@
+--- a/src/ui/metal/metal_presenter.mm
++++ b/src/ui/metal/metal_presenter.mm
+@@ -217,15 +217,11 @@
+
+   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+   layer.device = device;
+-  // Keep the compositor queue short in the Mac Metal 4 60 Hz preset.
+-  // This does not change the renderer resource ring or its GPU fences.
+-  const char* driver = std::getenv("RINKSIDE_MAC_DIRECT");
+-  const bool metal4 = driver && std::string_view(driver) == "Metal4";
+-  const char* cap = std::getenv("RINKSIDE_FPS_CAP");
+-  const char* display_sync = std::getenv("XE_METAL_DISPLAY_SYNC");
++  // Limit the frames queued for display independently of the game's FPS
++  // limiter, display sync and simulation clock. Leave GPU resource fences intact.
++  const char* driver = std::getenv("RINKSIDE_MAC_DIRECT");
+   const char* legacy = std::getenv("RINKSIDE_METAL4_LEGACY_PACING");
+-  if (metal4 && cap && std::string_view(cap) == "60" && display_sync && *display_sync == '0' &&
+-      !std::getenv("NHL_NETPLAY") && !(legacy && *legacy == '1')) {
++  if (driver && std::string_view(driver) == "Metal4" && !(legacy && *legacy == '1')) {
+     layer.maximumDrawableCount = 2;
+     REXLOG_INFO("MetalPresenter: Metal 4 drawable count {}", unsigned(layer.maximumDrawableCount));
+   }

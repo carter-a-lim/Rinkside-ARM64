@@ -47,6 +47,7 @@ constexpr uint32_t kEntrySize = 24, kMaxEntries = 64;
 constexpr int32_t kModeTeamPlay = 3, kModeClub = 5;
 
 std::atomic<bool> g_eashl{false};
+std::atomic<uint32_t> g_threes_seed{0};
 std::atomic<bool> g_relay_game{false};
 std::atomic<bool> g_eashl_fights{false};
 // A lobby Team Play session's OTP Club Rules (its ClubRules attribute "0" / "1"), -1 otherwise.
@@ -102,6 +103,8 @@ void SetOwnClubRules(uint8_t *base, int session) {
 
 namespace nhl::online {
 
+uint32_t ThreesSeed() { return g_threes_seed.load(std::memory_order_relaxed); }
+
 void UpdateMatchRules(PPCContext &ctx, uint8_t *base, uint32_t game, uint64_t game_id) {
   (void)ctx;
   std::string mode, club_rules, ejections, skaters;
@@ -138,8 +141,12 @@ void UpdateMatchRules(PPCContext &ctx, uint8_t *base, uint32_t game, uint64_t ga
   // EASHL 3 on 3 (online/client/match/three_on_three.cpp): a lobby Team Play session with OTP Club Rules on
   // and Skaters 3 (the setting is only offered, and only sent, with Club Rules on), or a club match two
   // clubs searched for as 3 on 3 (online/client/lobby/club_format.cpp).
-  g_format_host = m == kModeTeamPlay && club_rules == "1" && Attribute(base, game, "RSFmt") == "host";
-  SetThreeOnThreeSession(skaters == "3" && (m == kModeClub || (m == kModeTeamPlay && club_rules == "1")));
+  const bool drop_in = m == kModeTeamPlay && club_rules == "1" && unset("ClubIDPractice");
+  const bool arcade = drop_in && skaters == "33";
+  g_format_host = drop_in && !arcade && Attribute(base, game, "RSFmt") == "host";
+  const bool three = skaters == "3" && (m == kModeClub || (m == kModeTeamPlay && club_rules == "1"));
+  g_threes_seed.store(arcade ? uint32_t(game_id ^ (game_id >> 32)) : 0, std::memory_order_relaxed);
+  SetThreeOnThreeSession(three || arcade, arcade);
   g_session_club_rules.store(m == kModeTeamPlay && (club_rules == "0" || club_rules == "1") ? club_rules == "1" : -1,
                              std::memory_order_relaxed);
   SetOwnClubRules(base, g_session_club_rules.load(std::memory_order_relaxed));

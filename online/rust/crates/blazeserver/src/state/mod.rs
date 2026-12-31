@@ -15,6 +15,7 @@ pub mod patch_notes;
 pub mod presence;
 pub mod private_roster;
 pub mod ranked;
+pub mod regions;
 pub mod result_queue;
 pub mod results;
 pub mod telemetry;
@@ -65,6 +66,7 @@ struct Players {
 
 pub struct Server {
     pub cfg: Config,
+    pub regions: regions::Regions,
     /// CoreServerIp, or the public address when it is "auto" (C# `Program.GameServerIp`).
     pub game_server_ip: String,
     /// PostgreSQL; None when it is off.
@@ -108,6 +110,7 @@ impl Server {
     pub fn new(cfg: Config, game_server_ip: String, db: Option<Arc<crate::db::Db>>) -> Server {
         Server {
             news_text: Mutex::new(cfg.news_text.clone()),
+            regions: regions::Regions::load(&cfg.ip_regions_file),
             cfg,
             game_server_ip,
             db,

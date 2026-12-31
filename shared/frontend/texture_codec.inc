@@ -184,8 +184,10 @@ void DecodeBlock(const uint8_t *a, const uint8_t *c, Image &img, unsigned bx,
     p[3] = three && index == 3 ? 0 : alpha[(ai >> (3 * i)) & 7];
   }
 }
+// Preserve the existing encoding for cached art and unrelated game modes.
+enum class ColorFit { Legacy, Projected };
 // Always the 4-colour mode, so DXT1 output is opaque.
-void EncodeBlock(Image &img, unsigned bx, unsigned by, uint8_t *a, uint8_t *b) {
+void EncodeBlock(Image &img, unsigned bx, unsigned by, uint8_t *a, uint8_t *b, ColorFit fit) {
   float px[16][4] = {};
   float mean[3] = {}, weight = 0;
   for (unsigned i = 0; i < 16; ++i) {
@@ -235,6 +237,12 @@ void EncodeBlock(Image &img, unsigned bx, unsigned by, uint8_t *a, uint8_t *b) {
       break;
     for (unsigned c = 0; c < 3; ++c)
       axis[c] = n[c] / len;
+  }
+  // Power iteration scales by the largest component. Projecting onto a
+  // non-unit vector and back would triple the contrast on grey edges.
+  if (fit == ColorFit::Projected) {
+    const float norm = std::sqrt(axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2]);
+    for (float &component : axis) component /= norm;
   }
   float lo = 1e9f, hi = -1e9f;
   for (auto &p : px)
@@ -298,12 +306,12 @@ void DecodeAny(unsigned format, const uint8_t *block, Image &img, unsigned bx, u
       img.at(x, y)[3] = uint8_t(((block[i / 2] >> (4 * (i & 1))) & 15) * 17);
   }
 }
-void EncodeAny(unsigned format, Image &img, unsigned bx, unsigned by, uint8_t *block) {
+void EncodeAny(unsigned format, Image &img, unsigned bx, unsigned by, uint8_t *block, ColorFit fit) {
   if (format == kDxt5)
-    return EncodeBlock(img, bx, by, block, block + 8);
+    return EncodeBlock(img, bx, by, block, block + 8, fit);
   if (format == kDxt1)
-    return EncodeBlock(img, bx, by, nullptr, block);
-  EncodeBlock(img, bx, by, nullptr, block + 8);
+    return EncodeBlock(img, bx, by, nullptr, block, fit);
+  EncodeBlock(img, bx, by, nullptr, block + 8, fit);
   std::fill_n(block, 8, uint8_t(0));
   for (unsigned i = 0; i < 16; ++i) {
     const unsigned x = std::min(bx * 4 + (i & 3), img.w - 1),
@@ -335,13 +343,13 @@ Image Decode(const Bytes &t, const Layout &l) {
 }
 // Re-encodes only the elements inside [x0, x1) x [y0, y1) (texels).
 void Encode(Bytes &t, const Layout &l, Image &img, unsigned x0, unsigned y0,
-            unsigned x1, unsigned y1) {
+            unsigned x1, unsigned y1, ColorFit fit = ColorFit::Legacy) {
   if (l.blocks()) {
     for (unsigned by = y0 / 4; by < std::min((y1 + 3) / 4, (l.h + 3) / 4); ++by)
       for (unsigned bx = x0 / 4; bx < std::min((x1 + 3) / 4, (l.w + 3) / 4); ++bx) {
         const size_t off = l.data + Tiled(bx, by, l.pitch, l.log2_bytes());
         uint8_t block[16];
-        EncodeAny(l.format, img, bx, by, block);
+        EncodeAny(l.format, img, bx, by, block, fit);
         for (unsigned i = 0; i < l.bytes(); i += 2)
           t.at(off + i) = block[i + 1], t.at(off + i + 1) = block[i];
       }
@@ -704,7 +712,7 @@ std::array<unsigned, 4> Paint(Image &img, const Slot &slot, const Art &art) {
 // distance. Addresses follow the SDK's own guest layout (packed mip tail
 // included).
 void EncodeMips(Bytes &t, const Layout &l, const Image &base, unsigned x0, unsigned y0,
-                unsigned x1, unsigned y1) {
+                unsigned x1, unsigned y1, ColorFit fit = ColorFit::Legacy) {
 #ifdef __APPLE__
   namespace tu = rex::xenos;
   namespace xe = rex::xenos;
@@ -749,7 +757,7 @@ void EncodeMips(Bytes &t, const Layout &l, const Image &base, unsigned x0, unsig
         for (unsigned bx = qx0 / 4; bx < (qx1 + 3) / 4; ++bx) {
           const size_t off = at.data + Tiled(bx + ox, by + oy, pitch, l.log2_bytes());
           uint8_t block[16];
-          EncodeAny(l.format, img, bx, by, block);
+          EncodeAny(l.format, img, bx, by, block, fit);
           for (unsigned i = 0; i < l.bytes(); i += 2)
             t.at(off + i) = block[i + 1], t.at(off + i + 1) = block[i];
         }

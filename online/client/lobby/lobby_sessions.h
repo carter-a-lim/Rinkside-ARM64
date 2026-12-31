@@ -27,7 +27,7 @@ inline constexpr int kRoomColumns = 3;
 struct RoomSession {
   uint64_t id;
   int players, capacity;
-  bool three;
+  bool three, arcade;
   bool live = false;   // a match in progress: joining takes an open position from its next faceoff
   int open = 0;        // positions open now
   std::string state;   // the label after the format: "2/12", or a match's "2nd 12:34"
@@ -35,6 +35,8 @@ struct RoomSession {
 struct RoomGrid {
   std::vector<RoomSession> games;
   int selected = 0;
+  int regular = 0;  // Arcade sessions follow regular ones, sorted by game ID within each group.
+  bool split() const { return regular > 0 && regular < int(games.size()); }
   bool loaded = false, open = false;
 };
 enum class RoomForm { None, Create, Password };

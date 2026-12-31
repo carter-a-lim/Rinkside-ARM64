@@ -71,7 +71,8 @@ const char* LiveGamesHint();
 // Website "Watch" (online/client/spectating/spectate_remote.cpp): joins Blaze game `gameId` from wherever
 // the user is, through the game's own accepted-invite flow, which sends the JoinGame on the
 // game's own thread; Blaze's C8 makes it a spectate join. Busy while in a game (lobby or
-// match, as a player or spectator) or an offline match; it never takes a player out of a game.
+// match, as a player or spectator) or an offline match; it never takes a player out of a game (a
+// spectator is taken out of theirs first by spectate_remote.cpp).
 enum class SpectateRequest { Started, Busy, NotOnline, Failed };
 SpectateRequest RequestSpectate(uint64_t gameId);
 // From Started until the spectate setup begins (RSOBS seen) or fails (60 s, or a game joined
@@ -146,8 +147,16 @@ uint16_t RelayPort();
 // Live join at the latest faceoff (observer_join.cpp; NHL_LIVE_JOIN=0 turns it off): what the
 // feeder does with the merged record of relay tick n at guest `merged` before pushing it, with
 // `queued` records in the OCUQ.
-enum class JoinAct { kPush, kDrop, kHold, kPushAgain };  // kPushAgain: push it, keep it queued
+// kPushAgain: push it, keep it queued. kSkip: drop it, a player leaving in it leaves in the next one pushed.
+enum class JoinAct { kPush, kDrop, kHold, kPushAgain, kSkip };
+// The records a joiner leaves out between X and R. A copy takes one or two there (646 faceoffs, 2026-12-29); the
+// players' take one for every record of a pause, which must not be played.
+inline uint32_t PausedRecords(uint32_t x, uint32_t r) { return r > x + 2 ? r - x - 1 : 0; }
 JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued);
+// This spectator's match is another than the players' (observer_feed.cpp): JoinGate has it start again from their next
+// faceoff. InStep: it has their state again.
+bool OutOfStep();
+void InStep();
 void JoinReset();  // at StartMatch
 // The skip check's start on X's first frame: sets the capturing copy's counter and staged flags;
 // false on every other frame.
@@ -270,7 +279,8 @@ struct SyncMismatch {
 };
 class SyncCheck {
  public:
-  void Reset() { times_.clear(); compared_ = 0; }
+  void Reset() { times_.clear(); compared_ = apart_ = 0; }
+  void Restart() { times_.clear(); apart_ = 0; }  // after a restore: the records before it were another match's
   std::vector<SyncMismatch> Own(const SyncRecord& r) {
     Entry& e = At(r.time);
     e.own = true;
@@ -294,6 +304,8 @@ class SyncCheck {
     return out;
   }
   uint64_t Compared() const { return compared_; }
+  // Records in a row that differed from every player's: one player out of step alone never adds up.
+  uint32_t Apart() const { return apart_; }
 
  private:
   struct Entry {
@@ -310,10 +322,12 @@ class SyncCheck {
   void Compare(Entry& e, uint8_t slot, const SyncRecord& theirs, std::vector<SyncMismatch>& out) {
     e.done |= 1u << slot;
     ++compared_;
-    if (theirs.state != e.mine.state) out.push_back({slot, e.mine, theirs});
+    if (theirs.state != e.mine.state) out.push_back({slot, e.mine, theirs}), ++apart_;
+    else apart_ = 0;
   }
   std::map<uint32_t, Entry> times_;
   uint64_t compared_ = 0;
+  uint32_t apart_ = 0;
 };
 
 // One relay TICK frame (spec 5.2).

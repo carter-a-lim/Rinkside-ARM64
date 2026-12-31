@@ -10,7 +10,8 @@
 // The launcher's page runs without its Rust side: only its Lobbies page is drawn, from the server's
 // /api/lobbies answer (what app.rs passes through unchanged).
 //
-// <run dir> gets lobbies.json, site-<width>.png, launcher-<width>.png and result.txt.
+// <run dir> gets lobbies.json, busy.json, site-<width>.png, launcher-<width>.png, the same with "-busy"
+// (made-up games of every mode at once, dark theme) and result.txt.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -67,20 +68,23 @@ const ui = http.createServer((req, res) => {
   res.writeHead(200, type ? { "Content-Type": type } : {}).end(data);
 });
 
-// What a page shows for each game: its state line, and per team the players with their positions.
-const READ = (card, live, row, people, abbr) => `[...document.querySelectorAll(${JSON.stringify(card)})].map((c) => {
+const phone = (where) => where === "site 390";
+// What a page shows for each game: its state line, per team the players with their positions, and its size.
+const READ = (card, live, team, rosters, abbr) => `[...document.querySelectorAll(${JSON.stringify(card)})].map((c) => {
   const text = (e) => e ? e.textContent.replace(/\\s+/g, " ").trim() : "";
-  const teams = [...c.querySelectorAll(${JSON.stringify(row)})].map((r) => {
-    const l = r.nextElementSibling && r.nextElementSibling.matches(${JSON.stringify(people)}) ? r.nextElementSibling : null;
-    return text(r.querySelector(${JSON.stringify(abbr)})) + ": " + (l ? [...l.children].map((li) => {
-      const name = [...li.querySelectorAll("a, span")].filter((e) => !e.matches(".av, .avatar, .av *, .avatar *")).map((e) => {
-        const n = e.cloneNode(true); n.querySelectorAll(".av, .avatar").forEach((x) => x.remove()); return text(n); }).filter(Boolean)[0];
-      return [text(li.querySelector(".pos")), name].filter(Boolean).join(" ");
-    }).join(", ") : "-");
-  });
-  return { live: text(c.querySelector(${JSON.stringify(live)})), teams, all: text(c), over: c.scrollWidth > c.clientWidth,
-    spare: Math.round(c.getBoundingClientRect().bottom - parseFloat(getComputedStyle(c).paddingBottom) - c.lastElementChild.getBoundingClientRect().bottom) };
+  const lists = [...c.querySelectorAll(${JSON.stringify(rosters)})];
+  const teams = [...c.querySelectorAll(${JSON.stringify(team)})].map((r, i) => text(r.querySelector(${JSON.stringify(abbr)})) + ": " +
+    (lists[i] ? [...lists[i].children].map((li) => [text(li.querySelector(".pos")), text(li.querySelector("a > span:last-child, :scope > span:last-child"))].filter(Boolean).join(" ")).join(", ") : "-"));
+  const b = c.getBoundingClientRect(), last = c.lastElementChild.getBoundingClientRect();
+  return { live: text(c.querySelector(${JSON.stringify(live)})), teams, all: text(c), over: c.scrollWidth > c.clientWidth || last.bottom > b.bottom,
+    group: c.parentElement.className, size: Math.round(b.width) + "x" + Math.round(b.height),
+    buttons: [...c.querySelectorAll(".lb-go, .watch-row")].map((e) => Math.round(b.bottom - e.getBoundingClientRect().bottom))[0] };
 })`;
+// The cards of each grid that differ in size, or whose buttons sit at another height; "" when they all match.
+const uneven = (cards) => [...new Set(cards.map((c) => c.group))].map((group) => {
+  const own = cards.filter((c) => c.group === group), of = (key) => [...new Set(own.map((c) => c[key]).filter((v) => v !== undefined))];
+  return of("size").length > 1 || of("buttons").length > 1 ? `${group}: ${of("size").join(" ")} / ${of("buttons").join(" ")}` : "";
+}).filter(Boolean).join("; ");
 
 let ws, id = 0;
 const pending = new Map();
@@ -102,7 +106,11 @@ const open = async (url, width, ready) => {
   }
   throw new Error(`${url} never got ready`);
 };
-const shot = async (name, sel) => {
+const shot = async (name, sel, dark) => {
+  if (dark) {
+    await js(`document.documentElement.dataset.theme = "dark"`);
+    await send("Emulation.setDeviceMetricsOverride", { width: +name.split("-").at(-1), height: 2000, deviceScaleFactor: 1, mobile: false });
+  }
   await js(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "start", behavior: "instant" })`);
   await sleep(900);
   const { data } = await send("Page.captureScreenshot", { format: "png" });
@@ -176,28 +184,58 @@ try {
     const by = (re) => cards.find((c) => re.test(c.all));
     const club = by(/Night_Owl/), vs = by(/Ann/), half = by(/Cyr/), none = by(/Eve/);
     step(`${where}: the club game shows the time left`, club?.live === "2nd · 12:34 left", club?.live);
-    step(`${where}: its players under their team, by position`, JSON.stringify(club?.teams) === JSON.stringify([
-      "NOWL: LW Habs4Life, C Sens_Army, RD Very_Long_Named, G Night_Owl", "ICED: C Wrister, RW Ice_Dog, LD Top_Shelf"]), club?.teams.join(" | "));
+    step(`${where}: its players and open positions under their team, in line order`, JSON.stringify(club?.teams) === JSON.stringify([
+      "NOWL: LW Habs4Life, C Sens_Army, LD Open, RD Very_Long_Named, G Night_Owl", "ICED: LW Open, C Wrister, RW Ice_Dog, LD Top_Shelf"]), club?.teams.join(" | "));
     step(`${where}: the club's own names`, /Night Owls/.test(club?.all) && /Ice Dogs/.test(club?.all));
     step(`${where}: a player whose game says no side is listed apart`, new RegExp(`Team not known yet.*${old}`).test(club?.all));
     step(`${where}: a last minute clock`, vs?.live === "3rd · 45.3 s left", vs?.live);
     step(`${where}: Versus players under their teams, no positions`, JSON.stringify(vs?.teams) === JSON.stringify(["ANA: Bob", "VAN: Ann"]), vs?.teams.join(" | "));
     step(`${where}: without a scoreboard, when it started`, none?.live === "Started 9 min ago" && /Eve.*Fay/.test(none.all), none?.live);
     step(`${where}: one of two players says a side, the other has the other team`, JSON.stringify(half?.teams) === JSON.stringify(["TOR: Cyr", "MTL: Dee"]) && !/not known/.test(half.all), half?.teams.join(" | "));
-    step(`${where}: no card is stretched`, cards.every((c) => c.spare <= 2), cards.map((c) => c.spare).join(","));
+    step(`${where}: the cards of a grid are all the same size`, phone(where) || uneven(cards) === "", phone(where) ? "one column, own heights" : uneven(cards) || cards.map((c) => c.size).join(","));
     step(`${where}: nothing runs out of a card`, cards.every((c) => !c.over));
+  };
+  // A busy evening: every mode at once, full and nearly empty lobbies, long names, many goals.
+  const LINE = ["LW", "C", "RW", "LD", "RD", "G"];
+  const someone = (n, position) => ({ username: n, avatar: null, position: position || null });
+  const side = (tag, n) => LINE.slice(0, n).map((p, i) => someone(["user_1", "user_2", "WWWWWWWWWWWWWWWW", "user_4", "user_5", "user_6"][i] + tag, p));
+  const join = (more) => ({ ok: false, why: "it's a one-on-one game", access: "public", in_progress: true, watch: true, open: [], waiting: 0, spectators: [], ...more });
+  const goal = (i) => ({ type: "goal", team: i % 2 ? "home" : "away", period: "1st", clock: `1${i}:00`, away_score: i, home_score: 1 });
+  const game = (id, mode, away, home, more) => ({ id, mode, playing: true, minutes: 9, capacity: mode.startsWith("EASHL") ? 12 : 2, players: [...away, ...home], clubs: null,
+    sides: { away, home }, score: { away: "VAN", home: "BUF", away_score: 2, home_score: 0, period: "1st", clock: "12:30" }, watchable: true, watchers: [], join: join(),
+    quality: { players: [...away.map(() => ({ team: "away", grade: "good" })), ...home.map((_, i) => ({ team: "home", grade: i ? "good" : "poor" }))] }, ...more });
+  const busy = { queues: [], players: [], rooms: [], games: [
+    game("10", "Versus", [someone("user_11")], [someone("user_12")], { watchable: false, join: join({ why: "only its GM Connected league plays in it" }), events: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(goal) }),
+    game("11", "EASHL Drop-In (5v5)", side("a", 6), side("b", 6), { join: join({ why: "every position is taken" }), watchers: ["x", "y"], events: [1, 2, 3, 4, 5].map(goal) }),
+    game("12", "Versus", [someone("user_13")], [someone("user_14")], { join: join({ access: "friends" }), events: [goal(1)] }),
+    game("13", "HUT", [someone("user_15")], [someone("user_16")]),
+    game("14", "EASHL Drop-In (3v3)", [someone("user_17")], [], { playing: false, score: null, sides: null, quality: null, watchable: false, join: join({ ok: true, why: "", in_progress: false, watch: false }) }),
+    game("15", "EASHL Drop-In (3v3)", side("a", 2), side("b", 1), { join: join({ ok: true, why: "", access: "password", open: ["A:RW", "H:C", "H:G"] }) }),
+    game("16", "Ranked", [someone("WWWWWWWWWWWWWWWW")], [someone("WWWWWWWWWWWWWWWx")], { score: null, sides: null }),
+  ] };
+  fs.writeFileSync(path.join(dir, "busy.json"), JSON.stringify(busy, null, 1));
+  const checkBusy = (where, cards) => {
+    step(`${where}, busy: every game has a card, team games apart from one-on-ones`, cards.length === 7 && new Set(cards.map((c) => c.group)).size === 2, cards.map((c) => c.group).join(","));
+    step(`${where}, busy: the cards of a grid are all the same size`, phone(where) || uneven(cards) === "", phone(where) ? "one column, own heights" : uneven(cards) || cards.map((c) => c.size).join(","));
+    step(`${where}, busy: nothing runs out of a card`, cards.every((c) => !c.over));
+    step(`${where}, busy: a lobby shows its open spots`, (cards.find((c) => /user_17/.test(c.all)).all.match(/Open/g) || []).length === 11);
   };
   for (const width of [1280, 390]) {
     await open(`http://127.0.0.1:${PORT}/`, width, `document.querySelectorAll("#games .game").length === 4`);
-    check(`site ${width}`, await js(READ("#games .game", ".live", ".b-row", ".people", ".abbr")));
+    check(`site ${width}`, await js(READ("#games .game", ".live", ".b-team", ".rosters .people", ".abbr")));
     await shot(`site-${width}`, "#games");
+    await js(`(() => { const real = window.fetch; window.fetch = (u, o) => String(u).includes("/api/lobbies") ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify(busy))}, { headers: { "Content-Type": "application/json" } })) : real(u, o);
+      document.dispatchEvent(new Event("visibilitychange")); })()`);
+    await sleep(700);
+    checkBusy(`site ${width}`, await js(READ("#games .game", ".live", ".b-team", ".rosters .people", ".abbr")));
+    await shot(`site-busy-${width}`, "#games", true);
   }
   for (const width of [1280, 820]) {
     await open(`http://127.0.0.1:${UI}/`, width, `typeof window.rigLobbies === "function"`);
     await js(`rigLobbies(${JSON.stringify(lobbies)});
       for (let e = document.querySelector("#lbGames"); e && e !== document.body; e = e.parentElement) {
         e.hidden = false; for (const s of e.parentElement.children) if (s !== e && e.parentElement !== document.body && s.matches("section, .page")) s.hidden = true; }`);
-    check(`launcher ${width}`, await js(READ("#lbGames .lb-card", ".lb-live", ".lb-row", ".lb-people", "b")));
+    check(`launcher ${width}`, await js(READ("#lbGames .lb-card", ".lb-live", ".lb-team", ".lb-rosters .lb-people", "b")));
     // Join and Spectate: which buttons each game has, and what they ask of the launcher.
     const buttons = await js(`[...document.querySelectorAll("#lbGames .lb-card")].map((c) => [...c.querySelectorAll(".lb-go .btn")].map((b) => b.textContent).join("+") || "none").join(", ")`);
     step(`launcher ${width}: Join and Spectate where each works`, buttons === "Join match+Spectate, Spectate, Spectate, none", buttons);
@@ -212,6 +250,9 @@ try {
       ["join_game", { game: "1", seat: "A:LD", password: "" }], ["watch_game", { game: "1", password: "" }],
       ["watch_game", { game: "2", password: "" }], ["watch_game", { game: "3", password: "secret" }]]), calls);
     await shot(`launcher-${width}`, "#lbGames");
+    await js(`rigLobbies(${JSON.stringify(busy)})`);
+    checkBusy(`launcher ${width}`, await js(READ("#lbGames .lb-card", ".lb-live", ".lb-team", ".lb-rosters .lb-people", "b")));
+    await shot(`launcher-busy-${width}`, "#lbGames", true);
   }
 } catch (e) {
   step("the rig ran", false, e.message);

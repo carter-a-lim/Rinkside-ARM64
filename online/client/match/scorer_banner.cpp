@@ -27,6 +27,8 @@
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/profile/name_tags.h"
 #include "shared/diagnostics/test_events.h"
+#include "shared/gameplay/threes_score.h"
+#include "shared/gameplay/arcade_threes.h"
 #include "online/client/network/online.h"
 
 REX_EXTERN(__imp__sub_83408820);
@@ -532,6 +534,7 @@ extern "C" REX_FUNC(sub_833BC458) {
   const uint32_t scorer = REX_LOAD_U32(ctx.r3.u32 + 48);
   if (scorer >= 0x40000000u) {
     REXLOG_INFO("[scorer-banner] goal by {}'s player", int8_t(REX_LOAD_U8(scorer + 0x22C)) < 0 ? "the CPU" : "a human");
+    if (nhl::online::ArcadeThrees()) nhl::arcade::Goal(base, scorer);
     nhl::goal_camera::OnGoal(base, int8_t(REX_LOAD_U8(scorer + 57)));  // his global player
     OnSimGoal(base, ctx.r3.u32, scorer);
   }
@@ -545,4 +548,5 @@ extern "C" REX_FUNC(sub_83408820) {
   nhl::test_events::OnGoalHandler();
   __imp__sub_83408820(ctx, base);
   t_in_goal = false;
+  if (nhl::online::ArcadeThrees()) nhl::arcade::CountGoal(base);
 }

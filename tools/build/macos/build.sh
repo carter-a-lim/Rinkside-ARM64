@@ -6,6 +6,7 @@ sdk=${REXSDK_DIR:?Set REXSDK_DIR to the patched ReXGlue checkout}
 metal=${METAL_TOOLS:?Set METAL_TOOLS to the Metal toolchain directory}
 build=out/macos
 printf '%s  out/game/default.xex\n' d818eb15775c1fee34b057b0fc494b211535d07123230ee45bd7d40991c55624 | shasum -a 256 -c -
+bash tools/build/macos/libusb.sh
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \

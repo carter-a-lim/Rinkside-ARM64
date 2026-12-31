@@ -100,12 +100,16 @@ for ($i = 1; $i -le $Count; $i++) {
     $copyExe = [Environment]::GetEnvironmentVariable("NHL_TEST_P$($i)_EXE")
     $copyExe = if ($copyExe) { Join-Path $repo $copyExe } else { $exePath }
     if (-not (Test-Path $copyExe)) { throw "build of copy $i not found: $copyExe" }
+    # NHL_TEST_P<N>_GAME=<dir>: copy N reads its game files there (e.g. with Enhanced graphics on).
+    $copyGame = [Environment]::GetEnvironmentVariable("NHL_TEST_P$($i)_GAME")
+    if (-not $copyGame) { $copyGame = $GameRoot }
+    if (-not (Test-Path $copyGame)) { throw "game files of copy $i not found: $copyGame" }
     # $env:RINKSIDE_RIG_ARGS: extra settings for every copy, space-separated (e.g. a small window
     # and no sound for long unattended runs: "--window_width 640 --window_height 360 --audio_mute");
     # $env:RINKSIDE_RIG_LOW_PRIORITY=1 starts the copies below normal priority.
     $rigArgs = if ($env:RINKSIDE_RIG_ARGS) { @($env:RINKSIDE_RIG_ARGS -split '\s+' | Where-Object { $_ }) } else { @() }
     $game = Start-Process -FilePath $copyExe -WorkingDirectory $dir -PassThru -ArgumentList (@(
-        "--game_data_root", "`"$GameRoot`"",
+        "--game_data_root", "`"$copyGame`"",
         "--user_data_root", "`"$(Join-Path $dir 'user')`"",
         "--cache_root", "`"$(Join-Path $dir 'cache')`"",
         "--log_file", "`"$(Join-Path $dir "nhllegacy_p$i.log")`""

@@ -10,6 +10,7 @@ license.workspace = true
 rinkside-blaze-proto = { path = "../blaze-proto" }
 rinkside-node = { path = "../node" }
 serde_json.workspace = true
+socket2 = "0.6"
 ureq.workspace = true
 
 [target.'cfg(windows)'.dependencies]

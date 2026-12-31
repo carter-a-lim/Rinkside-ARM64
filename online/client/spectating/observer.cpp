@@ -87,6 +87,7 @@ constexpr uint32_t kRouterTypes = 12;
 constexpr uint32_t kMagnum = 0x83BC7410;    // u32: MagnumManager (+0, +4: the two blobs)
 constexpr uint32_t kMagnumBlob = 0x61A80;
 constexpr uint32_t kSitcom = 0x83C1D220;    // SitcomData: +0 state, +0x24 flags
+constexpr int kTeamsWaitMs = 5000;          // a joiner before the first faceoff, for the players' two teams
 constexpr uint32_t kPresentationReady = 0x01000000;
 constexpr int64_t kSetupWindowMs = 180'000;
 constexpr uint32_t kMaxHeld = 0x10000;
@@ -339,7 +340,8 @@ extern "C" REX_FUNC(sub_8313A930) {
 extern "C" REX_FUNC(sub_83217878) {
   const uint32_t setup = ctx.r3.u32;
   __imp__sub_83217878(ctx, base);
-  if (!On() || REX_LOAD_U32(setup + 0xA8) != 4) return;
+  if (REX_LOAD_U32(setup + 0xA8) != 4) return;
+  if (!On()) return nhl::observer::SendMatchTeams(base);
   const uint32_t local = REX_LOAD_U32(kNhlLocal);
   const uint32_t slot = REX_LOAD_U8(kLocalSlot);
   if (local && slot < 12) REX_STORE_U8(local + 0x1C4 + 8 * slot, 0);
@@ -354,16 +356,25 @@ extern "C" REX_FUNC(sub_83213168) {
   if (t_building) g_setups.push_back({ctx.r3.u32, guest});
 }
 
+// NHL_TEST_JOIN_OPENING=1 (rig): this copy sets its match up as one that joins before the first faceoff, with no
+// checkpoint yet.
+static bool OpeningTest() {
+  static const bool on = [] { const char* v = std::getenv("NHL_TEST_JOIN_OPENING"); return v && *v == '1'; }();
+  return on;
+}
+
 extern "C" REX_FUNC(sub_83216400) {
   const uint32_t setup = ctx.r3.u32;
   if (!On()) {
     // Versus and HUT matches are watched, too (HUT's and GM Connected's players: team_records.cpp).
     const uint32_t mode = nhl::online::OnlineGameMode();
     if (nhl::online::TeamPlayGame() || mode == 1 || mode == 6) nhl::midjoin::NoteMatchTeams();
-  } else if (const auto first = nhl::c1::Parse(nhl::observer::NewestSnap())) {
+  } else if (const auto first = OpeningTest() ? std::nullopt : nhl::c1::Parse(nhl::observer::NewestSnap())) {
     nhl::midjoin::TakeMatchTeams(ctx, base, first->teams);
+  } else if (const auto teams = nhl::observer::StreamMatchTeams(kTeamsWaitMs); teams.set) {
+    nhl::midjoin::TakeMatchTeams(ctx, base, teams);  // joined before the first faceoff
   } else {
-    REXLOG_WARN("[teams] no checkpoint yet: this copy keeps the two teams it has");
+    REXLOG_WARN("[teams] no checkpoint yet and no teams from the players: this copy keeps the two teams it has");
   }
   g_setups.clear();
   t_building = true;

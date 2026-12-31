@@ -216,7 +216,7 @@ fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch) -> Result<(), 
     let blaze = Blaze::start(exe, &dir, &Settings { redirector: false, match_server: Some(fake.addr), extra, local_provider: None, db: None })
         .map_err(e)?;
     let node = Node::connect(blaze.node_link)?;
-    full_lobby(report, &blaze, &node)?;
+    full_lobby(report, &blaze, &node, fake)?;
     starters_gone(report, &blaze, &node)?;
     walkovers(report, &blaze, &node)?;
     together(report, &blaze, &node)?;
@@ -226,7 +226,7 @@ fn run(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch) -> Result<(), 
 }
 
 /// Twelve players: one leaves and comes back, again and again, then another takes the seat.
-fn full_lobby(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), String> {
+fn full_lobby(report: &Report, blaze: &Blaze, node: &Node, fake: &FakeMatch) -> Result<(), String> {
     let (mut m, mut p) = start(blaze, node, "user_f", 12, 7000)?;
     let mut late = sign(blaze.core, "user_late", 7050)?;
     let r = m.ask(&mut late, "H:LW")?;
@@ -255,6 +255,14 @@ fn full_lobby(report: &Report, blaze: &Blaze, node: &Node) -> Result<(), String>
     let r = m.ask(&mut late, seat)?;
     let kept = r.is_ok() && m.enter(&mut late, seat, 5)?;
     report.check("12 players: another player takes a leaver's seat", kept, "");
+    // The lobby lists get everyone's side and position, a joiner's too, and nothing of one who left.
+    let want: serde_json::Map<String, Json> = m.seats.iter().map(|(n, s)| {
+        let (team, position) = s.split_once(':').unwrap();
+        (n.clone(), json!({"side": if team == "H" { "home" } else { "away" }, "position": position}))
+    }).collect();
+    let listed = fake.wait("/api/server/presence", 10 * S, |c| c.body["games"].as_array().is_some_and(|g| g.iter()
+        .any(|x| x["id"] == m.gid.to_string() && x["seats"] == Json::Object(want.clone()))));
+    report.check("12 players: the match server is told who plays where", want.len() == 12 && listed.is_some(), "");
     let r = m.ask(&mut p[5], seat)?;
     report.check("12 players: the leaver finds the match full again", r.is_err(), "");
     // Chat, both ways, and not to one who only waits.

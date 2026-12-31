@@ -1,0 +1,1393 @@
+[
+  {
+    "league": 18,
+    "city": "Air Force",
+    "code": "AFA",
+    "name": "Air Force Falcons",
+    "colors": [
+      "003594",
+      "98abb9"
+    ],
+    "art": 730,
+    "team": 768,
+    "logo": "/images/logos/afa.png"
+  },
+  {
+    "league": 18,
+    "city": "Army",
+    "code": "ARM",
+    "name": "Army Black Knights",
+    "colors": [
+      "191919",
+      "d3bc8d"
+    ],
+    "art": 731,
+    "team": 769,
+    "logo": "/images/logos/arm.png"
+  },
+  {
+    "league": 18,
+    "city": "Bentley",
+    "code": "BEN",
+    "name": "Bentley Falcons",
+    "colors": [
+      "003b70",
+      "98adbf"
+    ],
+    "art": 732,
+    "team": 770,
+    "logo": "/images/logos/ben.png"
+  },
+  {
+    "league": 18,
+    "city": "Canisius",
+    "code": "CNS",
+    "name": "Canisius Golden Griffins",
+    "colors": [
+      "00205b",
+      "f5b524"
+    ],
+    "art": 733,
+    "team": 771,
+    "logo": "/images/logos/cns.png"
+  },
+  {
+    "league": 18,
+    "city": "Holy Cross",
+    "code": "HCR",
+    "name": "Holy Cross Crusaders",
+    "colors": [
+      "542b82",
+      "a3a7af"
+    ],
+    "art": 734,
+    "team": 772,
+    "logo": "/images/logos/hcr.png"
+  },
+  {
+    "league": 18,
+    "city": "Niagara",
+    "code": "NIA",
+    "name": "Niagara Purple Eagles",
+    "colors": [
+      "542c88",
+      "c1c5c8"
+    ],
+    "art": 735,
+    "team": 773,
+    "logo": "/images/logos/nia.png"
+  },
+  {
+    "league": 18,
+    "city": "RIT",
+    "code": "RIT",
+    "name": "RIT Tigers",
+    "colors": [
+      "202024",
+      "f76902"
+    ],
+    "art": 736,
+    "team": 774,
+    "logo": "/images/logos/rit.png"
+  },
+  {
+    "league": 18,
+    "city": "Robert Morris",
+    "code": "RMU",
+    "name": "Robert Morris Colonials",
+    "colors": [
+      "13294b",
+      "e21b36"
+    ],
+    "art": 737,
+    "team": 775,
+    "logo": "/images/logos/rmu.png"
+  },
+  {
+    "league": 18,
+    "city": "Sacred Heart",
+    "code": "SAC",
+    "name": "Sacred Heart Pioneers",
+    "colors": [
+      "af182e",
+      "202022"
+    ],
+    "art": 738,
+    "team": 776,
+    "logo": "/images/logos/sac.png"
+  },
+  {
+    "league": 18,
+    "city": "Michigan",
+    "code": "MIC",
+    "name": "Michigan Wolverines",
+    "colors": [
+      "00274c",
+      "ffcb05"
+    ],
+    "art": 739,
+    "team": 777,
+    "logo": "/images/logos/mic.png"
+  },
+  {
+    "league": 18,
+    "city": "Michigan State",
+    "code": "MSU",
+    "name": "Michigan State Spartans",
+    "colors": [
+      "18453b",
+      "c2c7bb"
+    ],
+    "art": 740,
+    "team": 778,
+    "logo": "/images/logos/msu.png"
+  },
+  {
+    "league": 18,
+    "city": "Minnesota",
+    "code": "MIN",
+    "name": "Minnesota Golden Gophers",
+    "colors": [
+      "7a0019",
+      "ffbf19"
+    ],
+    "art": 741,
+    "team": 779,
+    "logo": "/images/logos/min.png"
+  },
+  {
+    "league": 18,
+    "city": "Notre Dame",
+    "code": "NDM",
+    "name": "Notre Dame Fighting Irish",
+    "colors": [
+      "0c2340",
+      "c99700"
+    ],
+    "art": 742,
+    "team": 780,
+    "logo": "/images/logos/ndm.png"
+  },
+  {
+    "league": 18,
+    "city": "Ohio State",
+    "code": "OSU",
+    "name": "Ohio State Buckeyes",
+    "colors": [
+      "ba0c2f",
+      "a7b1b7"
+    ],
+    "art": 743,
+    "team": 781,
+    "logo": "/images/logos/osu.png"
+  },
+  {
+    "league": 18,
+    "city": "Penn State",
+    "code": "PSU",
+    "name": "Penn State Nittany Lions",
+    "colors": [
+      "041e42",
+      "9ab2cd"
+    ],
+    "art": 744,
+    "team": 782,
+    "logo": "/images/logos/psu.png"
+  },
+  {
+    "league": 18,
+    "city": "Wisconsin",
+    "code": "WIS",
+    "name": "Wisconsin Badgers",
+    "colors": [
+      "c5050c",
+      "f1eeea"
+    ],
+    "art": 745,
+    "team": 783,
+    "logo": "/images/logos/wis.png"
+  },
+  {
+    "league": 18,
+    "city": "Alaska",
+    "code": "AKF",
+    "name": "Alaska Nanooks",
+    "colors": [
+      "003865",
+      "ffc425"
+    ],
+    "art": 746,
+    "team": 784,
+    "logo": "/images/logos/akf.png"
+  },
+  {
+    "league": 18,
+    "city": "Alaska-Anchorage",
+    "code": "AKA",
+    "name": "Alaska-Anchorage Seawolves",
+    "colors": [
+      "00583d",
+      "ffce34"
+    ],
+    "art": 747,
+    "team": 785,
+    "logo": "/images/logos/aka.png"
+  },
+  {
+    "league": 18,
+    "city": "Lindenwood",
+    "code": "LIN",
+    "name": "Lindenwood Lions",
+    "colors": [
+      "181818",
+      "b59d58"
+    ],
+    "art": 748,
+    "team": 786,
+    "logo": "/images/logos/lin.png"
+  },
+  {
+    "league": 18,
+    "city": "Long Island",
+    "code": "LIU",
+    "name": "Long Island Sharks",
+    "colors": [
+      "0073ac",
+      "ffc72c"
+    ],
+    "art": 749,
+    "team": 787,
+    "logo": "/images/logos/liu.png"
+  },
+  {
+    "league": 18,
+    "city": "Stonehill",
+    "code": "STN",
+    "name": "Stonehill Skyhawks",
+    "colors": [
+      "4f2683",
+      "b5b9bc"
+    ],
+    "art": 750,
+    "team": 788,
+    "logo": "/images/logos/stn.png"
+  },
+  {
+    "league": 18,
+    "city": "Augustana",
+    "code": "AUG",
+    "name": "Augustana Vikings",
+    "colors": [
+      "002f6c",
+      "ffc82e"
+    ],
+    "art": 751,
+    "team": 789,
+    "logo": "/images/logos/aug.png"
+  },
+  {
+    "league": 18,
+    "city": "Bemidji State",
+    "code": "BMJ",
+    "name": "Bemidji State Beavers",
+    "colors": [
+      "00543c",
+      "d1c6ad"
+    ],
+    "art": 752,
+    "team": 790,
+    "logo": "/images/logos/bmj.png"
+  },
+  {
+    "league": 18,
+    "city": "Bowling Green",
+    "code": "BGS",
+    "name": "Bowling Green Falcons",
+    "colors": [
+      "4f2c1d",
+      "ff7300"
+    ],
+    "art": 753,
+    "team": 791,
+    "logo": "/images/logos/bgs.png"
+  },
+  {
+    "league": 18,
+    "city": "Ferris State",
+    "code": "FSU",
+    "name": "Ferris State Bulldogs",
+    "colors": [
+      "ba0c2f",
+      "ffd043"
+    ],
+    "art": 754,
+    "team": 792,
+    "logo": "/images/logos/fsu.png"
+  },
+  {
+    "league": 18,
+    "city": "Lake Superior",
+    "code": "LSS",
+    "name": "Lake Superior Lakers",
+    "colors": [
+      "002d72",
+      "ffcd00"
+    ],
+    "art": 755,
+    "team": 793,
+    "logo": "/images/logos/lss.png"
+  },
+  {
+    "league": 18,
+    "city": "Michigan Tech",
+    "code": "MTU",
+    "name": "Michigan Tech Huskies",
+    "colors": [
+      "181818",
+      "ffcd00"
+    ],
+    "art": 756,
+    "team": 794,
+    "logo": "/images/logos/mtu.png"
+  },
+  {
+    "league": 18,
+    "city": "Minnesota State",
+    "code": "MNS",
+    "name": "Minnesota State Mavericks",
+    "colors": [
+      "4f2683",
+      "ffc425"
+    ],
+    "art": 757,
+    "team": 795,
+    "logo": "/images/logos/mns.png"
+  },
+  {
+    "league": 18,
+    "city": "Northern Mich.",
+    "code": "NMU",
+    "name": "Northern Mich. Wildcats",
+    "colors": [
+      "004c40",
+      "f5be24"
+    ],
+    "art": 758,
+    "team": 796,
+    "logo": "/images/logos/nmu.png"
+  },
+  {
+    "league": 18,
+    "city": "Brown",
+    "code": "BRN",
+    "name": "Brown Bears",
+    "colors": [
+      "482616",
+      "c00404"
+    ],
+    "art": 759,
+    "team": 797,
+    "logo": "/images/logos/brn.png"
+  },
+  {
+    "league": 18,
+    "city": "Clarkson",
+    "code": "CLK",
+    "name": "Clarkson Golden Knights",
+    "colors": [
+      "00553b",
+      "ffca28"
+    ],
+    "art": 760,
+    "team": 798,
+    "logo": "/images/logos/clk.png"
+  },
+  {
+    "league": 18,
+    "city": "Colgate",
+    "code": "CLG",
+    "name": "Colgate Raiders",
+    "colors": [
+      "821019",
+      "c9c9c9"
+    ],
+    "art": 761,
+    "team": 799,
+    "logo": "/images/logos/clg.png"
+  },
+  {
+    "league": 18,
+    "city": "Cornell",
+    "code": "COR",
+    "name": "Cornell Big Red",
+    "colors": [
+      "b31b1b",
+      "f4ecea"
+    ],
+    "art": 762,
+    "team": 800,
+    "logo": "/images/logos/cor.png"
+  },
+  {
+    "league": 18,
+    "city": "Dartmouth",
+    "code": "DAR",
+    "name": "Dartmouth Big Green",
+    "colors": [
+      "00693e",
+      "f5f6f2"
+    ],
+    "art": 763,
+    "team": 801,
+    "logo": "/images/logos/dar.png"
+  },
+  {
+    "league": 18,
+    "city": "Harvard",
+    "code": "HAR",
+    "name": "Harvard Crimson",
+    "colors": [
+      "a51c30",
+      "151515"
+    ],
+    "art": 764,
+    "team": 802,
+    "logo": "/images/logos/har.png"
+  },
+  {
+    "league": 18,
+    "city": "Princeton",
+    "code": "PRN",
+    "name": "Princeton Tigers",
+    "colors": [
+      "191919",
+      "ff671f"
+    ],
+    "art": 765,
+    "team": 803,
+    "logo": "/images/logos/prn.png"
+  },
+  {
+    "league": 18,
+    "city": "Quinnipiac",
+    "code": "QUI",
+    "name": "Quinnipiac Bobcats",
+    "colors": [
+      "00205b",
+      "ffc72c"
+    ],
+    "art": 766,
+    "team": 804,
+    "logo": "/images/logos/qui.png"
+  },
+  {
+    "league": 18,
+    "city": "RPI",
+    "code": "REN",
+    "name": "RPI Engineers",
+    "colors": [
+      "d10e2f",
+      "161616"
+    ],
+    "art": 767,
+    "team": 805,
+    "logo": "/images/logos/ren.png"
+  },
+  {
+    "league": 18,
+    "city": "St. Lawrence",
+    "code": "STL",
+    "name": "St. Lawrence Saints",
+    "colors": [
+      "af1230",
+      "562b2f"
+    ],
+    "art": 768,
+    "team": 806,
+    "logo": "/images/logos/stl.png"
+  },
+  {
+    "league": 18,
+    "city": "Union",
+    "code": "UNI",
+    "name": "Union Garnet Chargers",
+    "colors": [
+      "811d42",
+      "97999b"
+    ],
+    "art": 769,
+    "team": 807,
+    "logo": "/images/logos/uni.png"
+  },
+  {
+    "league": 18,
+    "city": "Yale",
+    "code": "YAL",
+    "name": "Yale Bulldogs",
+    "colors": [
+      "00356b",
+      "f5f6f2"
+    ],
+    "art": 770,
+    "team": 808,
+    "logo": "/images/logos/yal.png"
+  },
+  {
+    "league": 18,
+    "city": "Boston College",
+    "code": "BC",
+    "name": "Boston College Eagles",
+    "colors": [
+      "861f41",
+      "c9a669"
+    ],
+    "art": 771,
+    "team": 809,
+    "logo": "/images/logos/bc_.png"
+  },
+  {
+    "league": 18,
+    "city": "Boston Univ.",
+    "code": "BU",
+    "name": "Boston Univ. Terriers",
+    "colors": [
+      "c8102e",
+      "f5f6f2"
+    ],
+    "art": 772,
+    "team": 810,
+    "logo": "/images/logos/bu_.png"
+  },
+  {
+    "league": 18,
+    "city": "UConn",
+    "code": "CON",
+    "name": "UConn Huskies",
+    "colors": [
+      "000e2f",
+      "e4002b"
+    ],
+    "art": 773,
+    "team": 811,
+    "logo": "/images/logos/con.png"
+  },
+  {
+    "league": 18,
+    "city": "Maine",
+    "code": "MNE",
+    "name": "Maine Black Bears",
+    "colors": [
+      "00264c",
+      "82b1d7"
+    ],
+    "art": 774,
+    "team": 812,
+    "logo": "/images/logos/mne.png"
+  },
+  {
+    "league": 18,
+    "city": "Mass.-Lowell",
+    "code": "UML",
+    "name": "Mass.-Lowell River Hawks",
+    "colors": [
+      "003da5",
+      "c8102e"
+    ],
+    "art": 775,
+    "team": 813,
+    "logo": "/images/logos/uml.png"
+  },
+  {
+    "league": 18,
+    "city": "Massachusetts",
+    "code": "UMA",
+    "name": "Massachusetts Minutemen",
+    "colors": [
+      "881c1c",
+      "212121"
+    ],
+    "art": 776,
+    "team": 814,
+    "logo": "/images/logos/uma.png"
+  },
+  {
+    "league": 18,
+    "city": "Merrimack",
+    "code": "MER",
+    "name": "Merrimack Warriors",
+    "colors": [
+      "002855",
+      "ffda3e"
+    ],
+    "art": 777,
+    "team": 815,
+    "logo": "/images/logos/mer.png"
+  },
+  {
+    "league": 18,
+    "city": "New Hampshire",
+    "code": "UNH",
+    "name": "New Hampshire Wildcats",
+    "colors": [
+      "002b5c",
+      "99b7cb"
+    ],
+    "art": 778,
+    "team": 816,
+    "logo": "/images/logos/unh.png"
+  },
+  {
+    "league": 18,
+    "city": "Northeastern",
+    "code": "NOE",
+    "name": "Northeastern Huskies",
+    "colors": [
+      "141414",
+      "cc172b"
+    ],
+    "art": 779,
+    "team": 817,
+    "logo": "/images/logos/noe.png"
+  },
+  {
+    "league": 18,
+    "city": "Providence",
+    "code": "PRV",
+    "name": "Providence Friars",
+    "colors": [
+      "161616",
+      "9d9d9d"
+    ],
+    "art": 780,
+    "team": 818,
+    "logo": "/images/logos/prv.png"
+  },
+  {
+    "league": 18,
+    "city": "Vermont",
+    "code": "VER",
+    "name": "Vermont Catamounts",
+    "colors": [
+      "004c39",
+      "ffb81c"
+    ],
+    "art": 781,
+    "team": 819,
+    "logo": "/images/logos/ver.png"
+  },
+  {
+    "league": 18,
+    "city": "Arizona State",
+    "code": "ASU",
+    "name": "Arizona State Sun Devils",
+    "colors": [
+      "8c1d40",
+      "ffc627"
+    ],
+    "art": 782,
+    "team": 820,
+    "logo": "/images/logos/asu.png"
+  },
+  {
+    "league": 18,
+    "city": "Colorado Col.",
+    "code": "CC",
+    "name": "Colorado Col. Tigers",
+    "colors": [
+      "151515",
+      "ffcc00"
+    ],
+    "art": 783,
+    "team": 821,
+    "logo": "/images/logos/cc_.png"
+  },
+  {
+    "league": 18,
+    "city": "Denver",
+    "code": "DEN",
+    "name": "Denver Pioneers",
+    "colors": [
+      "8b142a",
+      "b69354"
+    ],
+    "art": 784,
+    "team": 822,
+    "logo": "/images/logos/den.png"
+  },
+  {
+    "league": 18,
+    "city": "Miami",
+    "code": "MIA",
+    "name": "Miami RedHawks",
+    "colors": [
+      "c41230",
+      "171717"
+    ],
+    "art": 785,
+    "team": 823,
+    "logo": "/images/logos/mia.png"
+  },
+  {
+    "league": 18,
+    "city": "Minn. Duluth",
+    "code": "MND",
+    "name": "Minn. Duluth Bulldogs",
+    "colors": [
+      "7a0019",
+      "ffbf19"
+    ],
+    "art": 786,
+    "team": 824,
+    "logo": "/images/logos/mnd.png"
+  },
+  {
+    "league": 18,
+    "city": "Omaha",
+    "code": "UNO",
+    "name": "Omaha Mavericks",
+    "colors": [
+      "171717",
+      "d71920"
+    ],
+    "art": 787,
+    "team": 825,
+    "logo": "/images/logos/uno.png"
+  },
+  {
+    "league": 18,
+    "city": "North Dakota",
+    "code": "NDK",
+    "name": "North Dakota Fighting Hawks",
+    "colors": [
+      "00843d",
+      "171717"
+    ],
+    "art": 788,
+    "team": 826,
+    "logo": "/images/logos/ndk.png"
+  },
+  {
+    "league": 18,
+    "city": "St. Cloud State",
+    "code": "STC",
+    "name": "St. Cloud State Huskies",
+    "colors": [
+      "c8102e",
+      "171717"
+    ],
+    "art": 789,
+    "team": 827,
+    "logo": "/images/logos/stc.png"
+  },
+  {
+    "league": 18,
+    "city": "St. Thomas",
+    "code": "STT",
+    "name": "St. Thomas Tommies",
+    "colors": [
+      "512888",
+      "a7a9ac"
+    ],
+    "art": 790,
+    "team": 828,
+    "logo": "/images/logos/stt.png"
+  },
+  {
+    "league": 18,
+    "city": "Western Mich.",
+    "code": "WMU",
+    "name": "Western Mich. Broncos",
+    "colors": [
+      "442416",
+      "f1c500"
+    ],
+    "art": 791,
+    "team": 829,
+    "logo": "/images/logos/wmu.png"
+  },
+  {
+    "league": 19,
+    "city": "Clarkson",
+    "code": "CLK",
+    "name": "Clarkson Golden Knights",
+    "colors": [
+      "00553b",
+      "ffca28"
+    ],
+    "art": 792,
+    "team": 830,
+    "logo": "/images/logos/clk.png"
+  },
+  {
+    "league": 19,
+    "city": "Quinnipiac",
+    "code": "QUI",
+    "name": "Quinnipiac Bobcats",
+    "colors": [
+      "00205b",
+      "ffc72c"
+    ],
+    "art": 793,
+    "team": 831,
+    "logo": "/images/logos/qui.png"
+  },
+  {
+    "league": 19,
+    "city": "Yale",
+    "code": "YAL",
+    "name": "Yale Bulldogs",
+    "colors": [
+      "00356b",
+      "f5f6f2"
+    ],
+    "art": 794,
+    "team": 832,
+    "logo": "/images/logos/yal.png"
+  },
+  {
+    "league": 19,
+    "city": "Princeton",
+    "code": "PRN",
+    "name": "Princeton Tigers",
+    "colors": [
+      "191919",
+      "ff671f"
+    ],
+    "art": 795,
+    "team": 833,
+    "logo": "/images/logos/prn.png"
+  },
+  {
+    "league": 19,
+    "city": "St. Lawrence",
+    "code": "STL",
+    "name": "St. Lawrence Saints",
+    "colors": [
+      "af1230",
+      "562b2f"
+    ],
+    "art": 796,
+    "team": 834,
+    "logo": "/images/logos/stl.png"
+  },
+  {
+    "league": 19,
+    "city": "Cornell",
+    "code": "COR",
+    "name": "Cornell Big Red",
+    "colors": [
+      "b31b1b",
+      "f4ecea"
+    ],
+    "art": 797,
+    "team": 835,
+    "logo": "/images/logos/cor.png"
+  },
+  {
+    "league": 19,
+    "city": "Brown",
+    "code": "BRN",
+    "name": "Brown Bears",
+    "colors": [
+      "482616",
+      "c00404"
+    ],
+    "art": 798,
+    "team": 836,
+    "logo": "/images/logos/brn.png"
+  },
+  {
+    "league": 19,
+    "city": "Union",
+    "code": "UNI",
+    "name": "Union Garnet Chargers",
+    "colors": [
+      "811d42",
+      "97999b"
+    ],
+    "art": 799,
+    "team": 837,
+    "logo": "/images/logos/uni.png"
+  },
+  {
+    "league": 19,
+    "city": "Harvard",
+    "code": "HAR",
+    "name": "Harvard Crimson",
+    "colors": [
+      "a51c30",
+      "151515"
+    ],
+    "art": 800,
+    "team": 838,
+    "logo": "/images/logos/har.png"
+  },
+  {
+    "league": 19,
+    "city": "Colgate",
+    "code": "CLG",
+    "name": "Colgate Raiders",
+    "colors": [
+      "821019",
+      "c9c9c9"
+    ],
+    "art": 801,
+    "team": 839,
+    "logo": "/images/logos/clg.png"
+  },
+  {
+    "league": 19,
+    "city": "Dartmouth",
+    "code": "DAR",
+    "name": "Dartmouth Big Green",
+    "colors": [
+      "00693e",
+      "f5f6f2"
+    ],
+    "art": 802,
+    "team": 840,
+    "logo": "/images/logos/dar.png"
+  },
+  {
+    "league": 19,
+    "city": "RPI",
+    "code": "REN",
+    "name": "RPI Engineers",
+    "colors": [
+      "d10e2f",
+      "161616"
+    ],
+    "art": 803,
+    "team": 841,
+    "logo": "/images/logos/ren.png"
+  },
+  {
+    "league": 19,
+    "city": "Northeastern",
+    "code": "NOE",
+    "name": "Northeastern Huskies",
+    "colors": [
+      "141414",
+      "cc172b"
+    ],
+    "art": 804,
+    "team": 842,
+    "logo": "/images/logos/noe.png"
+  },
+  {
+    "league": 19,
+    "city": "UConn",
+    "code": "CON",
+    "name": "UConn Huskies",
+    "colors": [
+      "000e2f",
+      "e4002b"
+    ],
+    "art": 805,
+    "team": 843,
+    "logo": "/images/logos/con.png"
+  },
+  {
+    "league": 19,
+    "city": "New Hampshire",
+    "code": "UNH",
+    "name": "New Hampshire Wildcats",
+    "colors": [
+      "002b5c",
+      "99b7cb"
+    ],
+    "art": 806,
+    "team": 844,
+    "logo": "/images/logos/unh.png"
+  },
+  {
+    "league": 19,
+    "city": "Boston College",
+    "code": "BC",
+    "name": "Boston College Eagles",
+    "colors": [
+      "861f41",
+      "c9a669"
+    ],
+    "art": 807,
+    "team": 845,
+    "logo": "/images/logos/bc_.png"
+  },
+  {
+    "league": 19,
+    "city": "Boston Univ.",
+    "code": "BU",
+    "name": "Boston Univ. Terriers",
+    "colors": [
+      "c8102e",
+      "f5f6f2"
+    ],
+    "art": 808,
+    "team": 846,
+    "logo": "/images/logos/bu_.png"
+  },
+  {
+    "league": 19,
+    "city": "Providence",
+    "code": "PRV",
+    "name": "Providence Friars",
+    "colors": [
+      "161616",
+      "9d9d9d"
+    ],
+    "art": 809,
+    "team": 847,
+    "logo": "/images/logos/prv.png"
+  },
+  {
+    "league": 19,
+    "city": "Maine",
+    "code": "MNE",
+    "name": "Maine Black Bears",
+    "colors": [
+      "00264c",
+      "82b1d7"
+    ],
+    "art": 810,
+    "team": 848,
+    "logo": "/images/logos/mne.png"
+  },
+  {
+    "league": 19,
+    "city": "Vermont",
+    "code": "VER",
+    "name": "Vermont Catamounts",
+    "colors": [
+      "004c39",
+      "ffb81c"
+    ],
+    "art": 811,
+    "team": 849,
+    "logo": "/images/logos/ver.png"
+  },
+  {
+    "league": 19,
+    "city": "Merrimack",
+    "code": "MER",
+    "name": "Merrimack Warriors",
+    "colors": [
+      "002855",
+      "ffda3e"
+    ],
+    "art": 812,
+    "team": 850,
+    "logo": "/images/logos/mer.png"
+  },
+  {
+    "league": 19,
+    "city": "Holy Cross",
+    "code": "HCR",
+    "name": "Holy Cross Crusaders",
+    "colors": [
+      "542b82",
+      "a3a7af"
+    ],
+    "art": 813,
+    "team": 851,
+    "logo": "/images/logos/hcr.png"
+  },
+  {
+    "league": 19,
+    "city": "Ohio State",
+    "code": "OSU",
+    "name": "Ohio State Buckeyes",
+    "colors": [
+      "ba0c2f",
+      "a7b1b7"
+    ],
+    "art": 814,
+    "team": 852,
+    "logo": "/images/logos/osu.png"
+  },
+  {
+    "league": 19,
+    "city": "Wisconsin",
+    "code": "WIS",
+    "name": "Wisconsin Badgers",
+    "colors": [
+      "c5050c",
+      "f1eeea"
+    ],
+    "art": 815,
+    "team": 853,
+    "logo": "/images/logos/wis.png"
+  },
+  {
+    "league": 19,
+    "city": "Minnesota",
+    "code": "MIN",
+    "name": "Minnesota Golden Gophers",
+    "colors": [
+      "7a0019",
+      "ffbf19"
+    ],
+    "art": 816,
+    "team": 854,
+    "logo": "/images/logos/min.png"
+  },
+  {
+    "league": 19,
+    "city": "Minn. Duluth",
+    "code": "MND",
+    "name": "Minn. Duluth Bulldogs",
+    "colors": [
+      "7a0019",
+      "ffbf19"
+    ],
+    "art": 817,
+    "team": 855,
+    "logo": "/images/logos/mnd.png"
+  },
+  {
+    "league": 19,
+    "city": "St. Cloud State",
+    "code": "STC",
+    "name": "St. Cloud State Huskies",
+    "colors": [
+      "c8102e",
+      "171717"
+    ],
+    "art": 818,
+    "team": 856,
+    "logo": "/images/logos/stc.png"
+  },
+  {
+    "league": 19,
+    "city": "St. Thomas",
+    "code": "STT",
+    "name": "St. Thomas Tommies",
+    "colors": [
+      "512888",
+      "a7a9ac"
+    ],
+    "art": 819,
+    "team": 857,
+    "logo": "/images/logos/stt.png"
+  },
+  {
+    "league": 19,
+    "city": "Minnesota State",
+    "code": "MNS",
+    "name": "Minnesota State Mavericks",
+    "colors": [
+      "4f2683",
+      "ffc425"
+    ],
+    "art": 820,
+    "team": 858,
+    "logo": "/images/logos/mns.png"
+  },
+  {
+    "league": 19,
+    "city": "Bemidji State",
+    "code": "BMJ",
+    "name": "Bemidji State Beavers",
+    "colors": [
+      "00543c",
+      "d1c6ad"
+    ],
+    "art": 821,
+    "team": 859,
+    "logo": "/images/logos/bmj.png"
+  },
+  {
+    "league": 19,
+    "city": "Penn State",
+    "code": "PSU",
+    "name": "Penn State Nittany Lions",
+    "colors": [
+      "041e42",
+      "9ab2cd"
+    ],
+    "art": 822,
+    "team": 860,
+    "logo": "/images/logos/psu.png"
+  },
+  {
+    "league": 19,
+    "city": "Mercyhurst",
+    "code": "MRC",
+    "name": "Mercyhurst Lakers",
+    "colors": [
+      "005740",
+      "08294b"
+    ],
+    "art": 823,
+    "team": 861,
+    "logo": "/images/logos/mrc.png"
+  },
+  {
+    "league": 19,
+    "city": "RIT",
+    "code": "RIT",
+    "name": "RIT Tigers",
+    "colors": [
+      "202024",
+      "f76902"
+    ],
+    "art": 824,
+    "team": 862,
+    "logo": "/images/logos/rit.png"
+  },
+  {
+    "league": 19,
+    "city": "Syracuse",
+    "code": "SYR",
+    "name": "Syracuse Orange",
+    "colors": [
+      "000e54",
+      "ff6b00"
+    ],
+    "art": 825,
+    "team": 863,
+    "logo": "/images/logos/syr.png"
+  },
+  {
+    "league": 19,
+    "city": "Robert Morris",
+    "code": "RMU",
+    "name": "Robert Morris Colonials",
+    "colors": [
+      "13294b",
+      "e21b36"
+    ],
+    "art": 826,
+    "team": 864,
+    "logo": "/images/logos/rmu.png"
+  },
+  {
+    "league": 19,
+    "city": "Lindenwood",
+    "code": "LIN",
+    "name": "Lindenwood Lions",
+    "colors": [
+      "181818",
+      "b59d58"
+    ],
+    "art": 827,
+    "team": 865,
+    "logo": "/images/logos/lin.png"
+  },
+  {
+    "league": 19,
+    "city": "Delaware",
+    "code": "DEL",
+    "name": "Delaware Blue Hens",
+    "colors": [
+      "00539f",
+      "ffd200"
+    ],
+    "art": 828,
+    "team": 866,
+    "logo": "/images/logos/del.png"
+  },
+  {
+    "league": 19,
+    "city": "Franklin Pierce",
+    "code": "FPU",
+    "name": "Franklin Pierce Ravens",
+    "colors": [
+      "891b36",
+      "242424"
+    ],
+    "art": 829,
+    "team": 867,
+    "logo": "/images/logos/fpu.png"
+  },
+  {
+    "league": 19,
+    "city": "Assumption",
+    "code": "AMP",
+    "name": "Assumption Greyhounds",
+    "colors": [
+      "003c71",
+      "9ea2a2"
+    ],
+    "art": 830,
+    "team": 868,
+    "logo": "/images/logos/amp.png"
+  },
+  {
+    "league": 19,
+    "city": "Long Island",
+    "code": "LIU",
+    "name": "Long Island Sharks",
+    "colors": [
+      "0073ac",
+      "ffc72c"
+    ],
+    "art": 831,
+    "team": 869,
+    "logo": "/images/logos/liu.png"
+  },
+  {
+    "league": 19,
+    "city": "Sacred Heart",
+    "code": "SAC",
+    "name": "Sacred Heart Pioneers",
+    "colors": [
+      "af182e",
+      "202022"
+    ],
+    "art": 832,
+    "team": 870,
+    "logo": "/images/logos/sac.png"
+  },
+  {
+    "league": 19,
+    "city": "Post",
+    "code": "PST",
+    "name": "Post Eagles",
+    "colors": [
+      "502d7f",
+      "ef7f1a"
+    ],
+    "art": 833,
+    "team": 871,
+    "logo": "/images/logos/pst.png"
+  },
+  {
+    "league": 19,
+    "city": "Stonehill",
+    "code": "STN",
+    "name": "Stonehill Skyhawks",
+    "colors": [
+      "4f2683",
+      "b5b9bc"
+    ],
+    "art": 834,
+    "team": 872,
+    "logo": "/images/logos/stn.png"
+  },
+  {
+    "league": 19,
+    "city": "Saint Anselm",
+    "code": "STA",
+    "name": "Saint Anselm Hawks",
+    "colors": [
+      "002f6c",
+      "959da9"
+    ],
+    "art": 835,
+    "team": 873,
+    "logo": "/images/logos/sta.png"
+  },
+  {
+    "league": 19,
+    "city": "Saint Michael's",
+    "code": "STM",
+    "name": "Saint Michael's Purple Knights",
+    "colors": [
+      "4d1979",
+      "f5c745"
+    ],
+    "art": 836,
+    "team": 874,
+    "logo": "/images/logos/stm.png"
+  }
+]

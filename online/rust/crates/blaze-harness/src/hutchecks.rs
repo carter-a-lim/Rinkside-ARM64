@@ -150,7 +150,7 @@ pub fn list_card(c: &mut Client, card: i64, reserve: i32, buy_out: i32, period: 
 /// The auction search with no filter ("-1" is any), other players' listings or (`mine`) the player's own.
 pub fn search(c: &mut Client, mine: bool) -> Result<Vec<Struct>, String> {
     let r = must(c, "ISSearch", Struct::new().with("CTYP", -1).with("CAT", 0).with("LEAG", -1).with("POS", -1).with("TEAM", -1)
-        .with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", mine as i32).with("STRT", 0))?;
+        .with("NAT", -1).with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", mine as i32).with("STRT", 0))?;
     Ok(r.body.list("SRES").unwrap_or(&[]).iter().filter_map(|t| t.as_struct()).cloned().collect())
 }
 
@@ -301,6 +301,7 @@ pub fn market_only(exe: &Path, out: &Path) -> serde_json::Value {
         report.section("HUT: trades", || trades(&report, &srv, &pg));
         report.section("HUT: refused purchases", || purchases(&report, &srv, &pg));
         report.section("HUT: offers", || offers(&report, &srv, &pg));
+        report.section("HUT: search filters", || search_filters(&report, &srv, &pg));
         report.section("HUT: trades keep stats", || trades_keep_stats(&report, &srv, &pg));
         Ok(())
     });
@@ -336,6 +337,7 @@ pub fn run(report: &Report, exe: &Path, dir: &Path, pg: &Pg, fake: &FakeMatch) {
         report.section("HUT: trades", || trades(report, &srv, pg));
         report.section("HUT: refused purchases", || purchases(report, &srv, pg));
         report.section("HUT: offers", || offers(report, &srv, pg));
+        report.section("HUT: search filters", || search_filters(report, &srv, pg));
         report.section("HUT: trades keep stats", || trades_keep_stats(report, &srv, pg));
         report.section("HUT: watching", || watching(report, &srv, pg));
         report.section("HUT: tournaments", || tournaments(report, &srv, pg));
@@ -602,8 +604,8 @@ fn squads(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), Str
     let (list, _) = squad_list(&mut a)?;
     let rows = n(pg, &format!("SELECT count(*) FROM hut_squad_info WHERE user_id = {}", a.id));
     let l = must(&mut a, "squadLoad", Struct::new().with("SQID", sq))?;
-    report.check("HUT: squads: squadSave over an existing squad keeps its id and replaces its content",
-        r.error == 0 && r.body.int("SQID") == Some(sq as i128) && list == [(sq, "Overwritten".to_string())] && rows == 1
+    report.check("HUT: squads: squadSave over an existing squad keeps its id and name and replaces its content",
+        r.error == 0 && r.body.int("SQID") == Some(sq as i128) && list == [(sq, "Renamed".to_string())] && rows == 1
             && cids(&l.body, "PLRS") == team[..3] && l.body.int("FORM") == Some(2),
         format!("{} {list:?} rows {rows} form {:?}", err(r.error), l.body.int("FORM")));
     // B tries A's squad: nothing of A's changes, B gains nothing.
@@ -1370,6 +1372,11 @@ fn equip_best(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(),
     report.check("HUT: equip best: nobody twice, no second card of a player, nobody up for trade; who cannot play is no better than a reserve",
         set(&full).len() == full.len() && !full.contains(&twin) && !full.contains(&out[2]) && out[..2].iter().all(|o| !places[..20].contains(o)),
         format!("twin {twin} out {out:?} places {places:?}"));
+    // The game makes its own lines of them, but not while one has an empty slot (the squad above had one player in the lines).
+    let lines: Vec<i64> = pg.sql(&format!("SELECT array_to_string(lines, ' ') FROM hut_squad_info WHERE user_id = {id} AND active"))?
+        .split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    report.check("HUT: equip best: every slot of the lines has a player of its own",
+        lines.len() >= 52 && lines.iter().take(52).all(|l| (0..20).contains(l)) && set(&lines[..18]).len() == 18, format!("lines {lines:?}"));
     report.check("HUT: equip best: only the club's own cards, never another club's better ones",
         theirs.len() == 7 && !full.is_empty() && full.iter().chain([&manager]).all(|p| !theirs.contains(p))
             && n(pg, &format!("SELECT count(*) FROM hut_squad_info s, unnest(s.players || s.manager) p JOIN hut_cards h ON h.card_id = p \
@@ -1526,10 +1533,184 @@ fn strings_of(s: &Struct, tag: &str) -> Vec<String> {
     s.list(tag).unwrap_or(&[]).iter().filter_map(Value::as_str).map(String::from).collect()
 }
 
+/// The auction search as the game's Search screen sends it (searchcard.big, then sub_82F912B0 for players and
+/// sub_82F91420..sub_82F91820 for the other kinds): -1 is Any, a quality 1 bronze, 2 silver, 3 gold. Team
+/// information (3), training (4), contracts (5) and healing (8) send the quality in CAT and the type in LEV.
+struct Wanted {
+    kind: i32,
+    quality: i32,
+    category: i32,
+    position: i32,
+    nation: i32,
+    league: i32,
+    team: i32,
+    min: i32,
+    max: i32,
+    min_buy: i32,
+    max_buy: i32,
+}
+
+const ANY: Wanted = Wanted { kind: 1, quality: -1, category: -1, position: -1, nation: -1, league: -1, team: -1, min: 0, max: 0,
+    min_buy: 0, max_buy: 0 };
+
+fn game_search(c: &mut Client, w: &Wanted, start: i32, page: i32) -> Result<Reply, String> {
+    let (cat, lev) = if matches!(w.kind, 3 | 4 | 5 | 8) { (w.quality, w.category) } else { (w.category, w.quality) };
+    ch(c, "ISSearch", Struct::new().with("CTYP", w.kind).with("CAT", cat).with("LEV", lev).with("LEAG", w.league).with("POS", w.position)
+        .with("TEAM", w.team).with("NAT", w.nation).with("FORM", -1).with("ZONE", -1).with("RTNG", 0u8).with("STYL", -1i8)
+        .with("PLRT", if w.kind == 1 { 0 } else { -1 }).with("IRET", 1u8).with("MICR", w.min).with("MACR", w.max)
+        .with("MINB", w.min_buy).with("MAXB", w.max_buy).with("NUMR", page).with("NOAC", 0).with("MYTR", 0).with("STRT", start))
+}
+
+// 6b. The Search screen's filters: every listing found has what was asked for, and every listing that has it is found.
+// Ways this fails, written before the fix:
+// - the quality (Item Level) is ignored, or cut at another rating than the one the card is drawn with (69/70, 79/80);
+// - a Legacy card or a legend passes whatever its quality, or a gold one is left out;
+// - the total (TOTC) or a later page counts listings the filter leaves out, or two pages overlap;
+// - quality and type read from the wrong field for the kinds that send them swapped: gold refused, the type ignored;
+// - the nationality is ignored, Any (-1) or Canada (0) taken for one another, or Rest of the World wrong;
+// - a healing type finds another's cards; Golden Tickets (there are none) are an error, not an empty list;
+// - two filters at once, or a filter and the player's own listings (which send quality 0), hide too much.
+fn search_filters(report: &Report, srv: &crate::blaze::Blaze, pg: &Pg) -> Result<(), String> {
+    let (seller, _) = sign(srv.core, ("hut_fs", 4390))?;
+    let (mut c, _) = sign(srv.core, ("hut_fb", 4391))?;
+    let u = seller.id;
+    // Players of the real card set: each design, nationality and side of a quality's edge that it has.
+    pg.sql(&format!("INSERT INTO hut_cards (user_id, attributes, state_id, db_id, formation_id, free, career_remaining, injury_games, \
+        injury_type, morale, owners, preferred_position_id, discard_price, rare_flag, rating, salary_cap, list_stats, sub_type, date_issued, \
+        team_id, list_training_cards, uses_remaining, deck_type) \
+        SELECT {u}, '{{80,80,80,80,80}}', 4, carddbid, 1, 0, 90, 0, 0, 0, 1, preferredposition, 0, rare, rating, 0, '{{0,0,0,0,0,0}}', \
+            fieldpos, 0, teamid, '{{}}', 99, 5 FROM ( \
+            SELECT f.*, row_number() OVER (PARTITION BY (carddbid >> 28) & 7, CASE WHEN nation IN (0, 14, 69, 74, 82) THEN nation ELSE -1 END, \
+                CASE WHEN rating IN (69, 70, 79, 80) THEN rating WHEN rating < 69 THEN 1 WHEN rating < 80 THEN 2 ELSE 3 END ORDER BY carddbid) AS n \
+            FROM fcc_playercards f) x WHERE n = 1 ORDER BY carddbid LIMIT 80"))?;
+    // Items: (sub type, rare).
+    for (sub, rare) in [(57, 0), (51, 0), (71, 0), (81, 1), (211, 0), (212, 0), (213, 0), (214, 0), (11, 0), (13, 0), (7, 0)] {
+        let id = bare_card(pg, u, 0, sub, "{1}", "{0,0,0,1,0,0}")?;
+        pg.sql(&format!("UPDATE hut_cards SET rare_flag = {rare}, state_id = 4, deck_type = 5 WHERE card_id = {id}"))?;
+    }
+    pg.sql(&format!("INSERT INTO hut_trade_info (user_id, card_id, starting_price, buy_out_price, seller_name, trade_state, duration_seconds, \
+        created_at_seconds) SELECT user_id, card_id, 100 + 50 * (card_id % 5), 1000 * (card_id % 4), 'hut_fs', 1, 86400, EXTRACT(EPOCH FROM NOW())::bigint \
+        FROM hut_cards WHERE user_id = {u} AND state_id = 4"))?;
+
+    // What is for sale: (trade, sub type, quality drawn, nationality, price, design).
+    type Row = (i64, i32, i32, i32, i32, i32);
+    let all: Vec<Row> = pg.sql(&format!("SELECT t.trade_id, c.sub_type, CASE WHEN c.rating >= 80 OR (c.rating = 0 AND c.rare_flag <> 0) THEN 3 \
+            WHEN c.rating >= 70 THEN 2 ELSE 1 END, COALESCE(f.nation, -1), t.starting_price, (c.db_id >> 28) & 7 \
+        FROM hut_trade_info t JOIN hut_cards c ON c.card_id = t.card_id LEFT JOIN fcc_playercards f ON f.carddbid = c.db_id AND c.sub_type <= 5 \
+        WHERE t.user_id = {u}"))?.lines().filter_map(|l| {
+            let v: Vec<i64> = l.split('|').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 6).then(|| (v[0], v[1] as i32, v[2] as i32, v[3] as i32, v[4] as i32, v[5] as i32))
+        }).collect();
+    let players = |f: &dyn Fn(&Row) -> bool| -> Vec<i64> { all.iter().filter(|r| r.1 <= 5 && f(r)).map(|r| r.0).collect() };
+    let items = |subs: &[i32], quality: i32| -> Vec<i64> {
+        all.iter().filter(|r| subs.contains(&r.1) && (quality < 0 || r.2 == quality)).map(|r| r.0).collect()
+    };
+    const NAMED: [i32; 11] = [0, 14, 67, 68, 69, 76, 78, 82, 85, 95, 97];
+    report.check("HUT: search filters: the listings cover three qualities of players, Legacy cards, legends and five nationalities",
+        (1..=3).all(|q| !players(&|r| r.2 == q).is_empty()) && (0..=2).all(|d| !players(&|r| r.5 == d).is_empty())
+            && [0, 14, 69, 74, 82].iter().all(|n| !players(&|r| r.3 == *n).is_empty()), format!("{} listings", all.len()));
+
+    let one = |c: &mut Client, name: &str, w: Wanted, mut want: Vec<i64>| -> Result<(), String> {
+        let r = game_search(c, &w, 0, 100)?;
+        let list = r.body.list("SRES").unwrap_or(&[]).to_vec();
+        let mine: Vec<&Struct> = list.iter().filter_map(|t| t.as_struct()).filter(|t| t.str("SELN") == Some("hut_fs")).collect();
+        let mut got: Vec<i64> = mine.iter().filter_map(|t| t.int("TID")).map(|t| t as i64).collect();
+        let mut drawn = [0; 4];
+        for t in &mine {
+            drawn[t.strukt("CDAT").and_then(|x| x.int("GRAD")).unwrap_or(0).clamp(0, 3) as usize] += 1;
+        }
+        got.sort_unstable();
+        want.sort_unstable();
+        let wrong = got.iter().filter(|t| !want.contains(t)).count();
+        report.check(&format!("HUT: search filters: {name}"), r.error == 0 && got == want, format!(
+            "{}: {} found (bronze {}, silver {}, gold {}), {} wanted, {wrong} of the found not asked for", err(r.error), got.len(), drawn[1], drawn[2], drawn[3], want.len()));
+        Ok(())
+    };
+    one(&mut c, "players, any quality", ANY, players(&|_| true))?;
+    for (q, name) in [(3, "gold"), (2, "silver"), (1, "bronze")] {
+        one(&mut c, &format!("players, {name}"), Wanted { quality: q, ..ANY }, players(&|r| r.2 == q))?;
+    }
+    for (n, name) in [(0, "Canada"), (14, "USA"), (69, "Sweden"), (82, "Czech Republic")] {
+        one(&mut c, &format!("players from {name}"), Wanted { nation: n, ..ANY }, players(&|r| r.3 == n))?;
+    }
+    one(&mut c, "players from the rest of the world", Wanted { nation: 999, ..ANY }, players(&|r| !NAMED.contains(&r.3)))?;
+    for p in 0..=5 {
+        one(&mut c, &format!("players at position {p}"), Wanted { position: p, ..ANY }, players(&|r| r.1 == p))?;
+    }
+    one(&mut c, "players up to 200 coins", Wanted { max: 200, ..ANY }, players(&|r| r.4 <= 200))?;
+    one(&mut c, "gold Canadian players up to 200 coins", Wanted { quality: 3, nation: 0, max: 200, ..ANY }, players(&|r| r.2 == 3 && r.3 == 0 && r.4 <= 200))?;
+
+    // The rest as they are in the database: league, team, starting price and Buy Now (0: the listing has none).
+    let of = |cond: &str| -> Result<Vec<i64>, String> {
+        Ok(pg.sql(&format!("SELECT t.trade_id FROM hut_trade_info t JOIN hut_cards c ON c.card_id = t.card_id LEFT JOIN fcc_leagues l ON l.teamid = c.team_id \
+            WHERE t.user_id = {u} AND c.sub_type <= 5 AND {cond}"))?.lines().filter_map(|l| l.trim().parse().ok()).collect())
+    };
+    one(&mut c, "players of the NHL (league 0)", Wanted { league: 0, ..ANY }, of("l.leagueid = 0")?)?;
+    one(&mut c, "players of league 1", Wanted { league: 1, ..ANY }, of("l.leagueid = 1")?)?;
+    let team: i32 = pg.sql(&format!("SELECT team_id FROM hut_cards WHERE user_id = {u} AND state_id = 4 AND sub_type <= 5 GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1"))?
+        .trim().parse().map_err(e)?;
+    one(&mut c, &format!("players of team {team}"), Wanted { team, ..ANY }, of(&format!("c.team_id = {team}"))?)?;
+    one(&mut c, "players from 200 coins", Wanted { min: 200, ..ANY }, of("t.starting_price >= 200")?)?;
+    one(&mut c, "players with a Buy Now from 2000", Wanted { min_buy: 2000, ..ANY }, of("t.buy_out_price >= 2000")?)?;
+    one(&mut c, "players with a Buy Now up to 2000", Wanted { max_buy: 2000, ..ANY }, of("t.buy_out_price BETWEEN 1 AND 2000")?)?;
+
+    // Training 4: player 15, goalie 16, position 17, Change Team 19. Healing 8: torso 26, arms 27, legs 28, any injury 29.
+    let training = [57, 51, 71, 81];
+    let healing = [211, 212, 213, 214];
+    for q in [-1, 3, 2, 1] {
+        one(&mut c, &format!("training, quality {q}"), Wanted { kind: 4, quality: q, ..ANY }, items(&training, q))?;
+        one(&mut c, &format!("healing, quality {q}"), Wanted { kind: 8, quality: q, ..ANY }, items(&healing, q))?;
+    }
+    for (cat, sub) in [(15, 57), (16, 51), (17, 71), (19, 81)] {
+        one(&mut c, &format!("training of type {cat}"), Wanted { kind: 4, category: cat, ..ANY }, items(&[sub], -1))?;
+    }
+    one(&mut c, "gold Change Team cards", Wanted { kind: 4, quality: 3, category: 19, ..ANY }, items(&[81], 3))?;
+    one(&mut c, "gold player training", Wanted { kind: 4, quality: 3, category: 15, ..ANY }, items(&[57], 3))?;
+    for (cat, sub) in [(26, 211), (27, 212), (28, 213), (29, 214)] {
+        one(&mut c, &format!("healing of type {cat}"), Wanted { kind: 8, category: cat, ..ANY }, items(&[sub], -1))?;
+    }
+    for (cat, sub) in [(12, 13), (13, 11)] {
+        one(&mut c, &format!("team information of type {cat}"), Wanted { kind: 3, category: cat, ..ANY }, items(&[sub], -1))?;
+    }
+    one(&mut c, "team information", Wanted { kind: 3, ..ANY }, items(&[11, 13], -1))?;
+    one(&mut c, "head coaches", Wanted { kind: 2, category: 8, ..ANY }, items(&[7], -1))?;
+    one(&mut c, "gold contracts (there are none)", Wanted { kind: 5, quality: 3, ..ANY }, vec![])?;
+    one(&mut c, "Golden Tickets (there are none)", Wanted { kind: 7, ..ANY }, vec![])?;
+
+    // Pages of 10, as the results screen asks: each gold listing once, and the same total on every page.
+    let (mut seen, mut totals, mut start) = (vec![], vec![], 0);
+    loop {
+        let r = game_search(&mut c, &Wanted { quality: 3, ..ANY }, start, 10)?;
+        let page: Vec<(i64, i128)> = r.body.list("SRES").unwrap_or(&[]).iter().filter_map(|t| t.as_struct())
+            .map(|t| (t.int("TID").unwrap_or(0) as i64, t.strukt("CDAT").and_then(|x| x.int("GRAD")).unwrap_or(0))).collect();
+        if page.is_empty() || start > 200 {
+            break;
+        }
+        totals.push(r.body.int("TOTC").unwrap_or(-1));
+        seen.extend(page);
+        start += 10;
+    }
+    let mut ids: Vec<i64> = seen.iter().map(|s| s.0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    report.check("HUT: search filters: gold players page by page: all gold, each once, the total the same",
+        seen.iter().all(|s| s.1 == 3) && ids.len() == seen.len() && totals.iter().all(|t| *t == seen.len() as i128)
+            && players(&|r| r.2 == 3).iter().all(|t| ids.contains(t)),
+        format!("{} found, {} not gold, totals {totals:?}", seen.len(), seen.iter().filter(|s| s.1 != 3).count()));
+
+    // My Collection's Golden Tickets (15): an empty list. The trade pile's own listings are searched with quality 0.
+    let r = ch(&mut c, "stickerBookSearch", Struct::new().with("CTYP", 15).with("LEV", 10).with("LEAG", -1).with("TEAM", -1).with("NUMR", 0).with("STRT", 0))?;
+    report.check("HUT: search filters: My Collection's Golden Tickets are an empty list", r.error == 0 && cids(&r.body, "SRES").is_empty(), err(r.error));
+    let mut seller = seller;
+    let own = search(&mut seller, true)?.len();
+    report.check("HUT: search filters: the trade pile still lists all of the club's own", own == all.len().min(100), format!("{own} of {}", all.len()));
+    Ok(())
+}
+
 /// An auction search by category, as the game's search screens send it.
 fn search_by(c: &mut Client, kind: i32, category: i32, team: i32) -> Result<Reply, String> {
     ch(c, "ISSearch", Struct::new().with("CTYP", kind).with("CAT", category).with("LEAG", -1).with("POS", -1).with("TEAM", team)
-        .with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", 0).with("STRT", 0))
+        .with("NAT", -1).with("PLRT", -1).with("IRET", 1u8).with("NUMR", 100).with("NOAC", 0).with("MYTR", 0).with("STRT", 0))
 }
 
 fn found(r: &Reply, tid: i64) -> Option<Struct> {

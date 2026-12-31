@@ -66,6 +66,7 @@ constexpr uint32_t kFacade = 0x83C175CC;       // u32: the 'OnlineGame' facade (
 constexpr uint32_t kInputSystem = 0x83D18BE8;  // u32: NHLInputSystem (+0x14: 12 x {u32 flags, u8 valid})
 constexpr uint32_t kNhlLocal = 0x83D18BEC;     // u32: NhlLocal (+0x1C4 + 8 x slot: own-flag valid byte)
 constexpr uint32_t kLocalSlot = 0x83D18BF1;    // u8
+constexpr uint32_t kSession = 0x83B6DCFC, kLocalSide = 108;  // u32: the online session (+108 this copy's side)
 constexpr uint32_t kQmCount = 0x44, kQmQueues = 8, kQmSlots = 0x4C;
 constexpr uint32_t kCommRows = 0xC60, kCommStarted = 3264;
 constexpr uint32_t kCommSaved = 304, kCommSavedSize = 260;  // the comm: a relay slot's last input's length
@@ -142,6 +143,7 @@ std::atomic<int64_t> g_go_ms{0};     // the match told this copy to come in (Set
 std::atomic<int64_t> g_checks_ms{0};  // its side select screen's checks: 0 not begun, -1 under way, else their end
 std::atomic<int64_t> g_menu_change_ms{0};  // MenusReady: the last change's end, -1 while one is under way
 std::atomic<bool> g_menus_up{false};       // the menus came up once since the game started
+std::atomic<uint32_t> g_menus_shown{0};   // MenusShown
 std::atomic<bool> g_playing{false};  // the joiner's copy: in (read by the render and input threads too)
 std::atomic<int> g_own_team{-1};     // the joiner's copy, once in: its team (the arrows, render thread)
 int32_t g_frozen = -1;    // the joiner's copy: its own slot until its own input comes (the merge does without it)
@@ -418,6 +420,12 @@ void Give(PPCContext& ctx, uint8_t* base) {
     if (const uint32_t local = REX_LOAD_U32(kNhlLocal)) {
       REXLOG_INFO("[midjoin] own pad input was {}: on", REX_LOAD_U8(local + 432));
       REX_STORE_U8(local + 432, 1);
+    }
+    // The side this copy's player is on: the setup pins a spectator's to 0 (observer.cpp), and the grades on the screen
+    // look for him in that side's lineup only. An away joiner was not found: his position score stayed at F.
+    if (const uint32_t session = REX_LOAD_U32(kSession)) {
+      REXLOG_INFO("[midjoin] own side was {}: {}", int32_t(REX_LOAD_U32(session + kLocalSide)), g_join.team);
+      REX_STORE_U32(session + kLocalSide, g_join.team);
     }
   }
   c = Frame(ctx, base, 0x400);
@@ -786,7 +794,10 @@ bool CloseLeftoverScreen() {
   return g_screen_up.load(std::memory_order_relaxed) && t >= 400 && t < 15000 && t % 400 < 120;
 }
 void OnAptTrace(std::string_view text) {
-  if (!g_menus_up.load(std::memory_order_relaxed) && text.find("[ion.state.MenuState] ::Activate") != std::string_view::npos) g_menus_up = true;
+  if (text.find("[ion.state.MenuState] ::Activate") != std::string_view::npos) {
+    g_menus_up = true;
+    ++g_menus_shown;
+  }
   if (g_menus_up.load(std::memory_order_relaxed)) nhl::midjoin::TestControls(REX_KERNEL_MEMORY()->virtual_membase());
   if (text.find("[ion.manager.StateManager]") != std::string_view::npos) {
     if (text.find("Adding state to queue") != std::string_view::npos) g_menu_change_ms = -1;
@@ -816,6 +827,7 @@ bool MenusReady() {
   return at >= 0 && NowMs() - at > 2000;
 }
 bool MenusUp() { return g_menus_up.load(std::memory_order_relaxed); }
+uint32_t MenusShown() { return g_menus_shown.load(std::memory_order_relaxed); }
 uint32_t Comm() { return g_comm; }
 
 void BeforeReceive(uint8_t* base, uint32_t comm) {

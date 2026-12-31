@@ -10,6 +10,7 @@
 mod app;
 mod gmc_leagues;
 mod gmc_roster;
+mod hut_page;
 mod installer;
 #[cfg(rinkside_sparkle)]
 mod mac_updates;
@@ -170,6 +171,13 @@ fn main() {
         let app = tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
             .manage(shared)
+            .register_asynchronous_uri_scheme_protocol("hut", |ctx, req, out| {
+                let shared = tauri::Manager::state::<app::Shared>(ctx.app_handle()).inner().clone();
+                std::thread::spawn(move || {
+                    let who = shared.lock().unwrap().hut_visitor();
+                    out.respond(hut_page::answer(&who, &req));
+                });
+            })
             .invoke_handler(tauri::generate_handler![app::snapshot, app::call])
             .setup(move |t| {
                 #[cfg(windows)]

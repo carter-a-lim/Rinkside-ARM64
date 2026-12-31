@@ -64,6 +64,7 @@
 #include "online/client/netplay/netplay.h"
 #include "online/client/diagnostics/probe.h"
 #include "online/client/match/waiting_players.h"
+#include "shared/diagnostics/test_events.h"
 
 REX_EXTERN(__imp__sub_834D52F8);
 REX_EXTERN(__imp__sub_8330D000);
@@ -298,6 +299,7 @@ extern "C" REX_FUNC(sub_8360DAD8) {
 
 extern "C" REX_FUNC(sub_82E268C0) {
   const uint32_t game = ctx.r3.u32;
+  nhl::test_events::AtLatch(base, game);
   const uint32_t cur = REX_LOAD_U32(game + 0x2C);
   const uint32_t req = REX_LOAD_U32(game + 0x30);
   const uint32_t state = REX_LOAD_U32(kSitcom);

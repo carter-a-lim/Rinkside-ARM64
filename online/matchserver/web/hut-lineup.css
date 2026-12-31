@@ -1,0 +1,146 @@
+/* My Team (hut-lineup.js): the game's lineup screen, dark in both themes as it is in the game. */
+.my-team { --mt-ink: #eef1f4; --mt-2: #a9b2bb; --mt-gold: #f0dc52; --mt-line: rgba(255, 255, 255, .22);
+  position: relative; padding: clamp(12px, 2vw, 22px); border-radius: 18px; color: var(--mt-ink); background: radial-gradient(120% 70% at 50% 0, #39414a, #14171a 62%, #0b0c0e); -webkit-user-select: none; user-select: none; }
+.my-team h4 { margin: 0; font-size: 17px; font-weight: 600; }
+.my-team .hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--mt-2); }
+.my-team .pill { background: var(--mt-ink); color: #14171a; border-color: var(--mt-ink); }
+.my-team .pill.line { background: transparent; color: var(--mt-ink); box-shadow: inset 0 0 0 1px var(--mt-line); }
+.my-team .pill.line:not(:disabled):hover { background: rgba(255, 255, 255, .12); box-shadow: inset 0 0 0 1px var(--mt-ink); }
+.my-team .pill.sure { background: var(--mt-gold); border-color: var(--mt-gold); color: #14171a; }
+.my-team :focus-visible { outline-color: #fff; }
+
+/* Line 1 to the coach */
+.mt-bar { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 14px; }
+.mt-bar select { min-width: 170px; height: 40px; padding: 0 12px; border: 1px solid var(--mt-line); border-radius: 10px; background: #1b2025; color: var(--mt-ink); font-size: 16px; font-weight: 600; }
+.mt-bar .turn { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--mt-line); font-size: 22px; line-height: 1; }
+.mt-bar .turn:hover { background: rgba(255, 255, 255, .12); }
+.ticks { display: flex; gap: 3px; margin-left: 8px; }
+.ticks i { width: 14px; height: 5px; background: rgba(255, 255, 255, .26); transform: skewX(-24deg); }
+.ticks i.on { background: #fff; }
+
+.mt-main { display: grid; grid-template-columns: 200px minmax(0, 1fr) 210px; gap: 16px; align-items: start; }
+.mt-team, .mt-info { padding: 16px; background: linear-gradient(160deg, rgba(150, 166, 184, .34), rgba(30, 36, 43, .82) 34%, rgba(18, 21, 25, .9)); border-radius: 4px; }
+.mt-team { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.mt-team h4 { font-size: 21px; overflow-wrap: anywhere; }
+.mt-team > .mark-pic { width: 84px; height: 84px; }
+.mt-team .pill { margin-top: 6px; }
+.mt-team .k, .mt-team .v { font-size: 17px; line-height: 1.2; }
+.mt-team dl { display: flex; justify-content: space-between; width: 100%; padding-top: 10px; border-top: 1px solid var(--mt-line); }
+.mt-team dt { font-size: 11px; color: var(--mt-2); }
+.mt-team dd { font-size: 18px; font-weight: 600; }
+.stars { display: flex; gap: 5px; }
+.stars svg { width: 20px; height: 20px; overflow: visible; }
+.stars .off { fill: rgba(255, 255, 255, .22); }
+.stars .on { fill: #fff; }
+.chem { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; width: 100%; padding-top: 10px; border-top: 1px solid var(--mt-line); }
+.chem p { grid-column: 1 / -1; font-size: 15px; font-weight: 600; }
+.chem .bar { height: 10px; border-radius: 9px; background: #2a3046; overflow: hidden; }
+.chem .bar i { display: block; height: 100%; background: linear-gradient(#fff, #cfd3d8); transition: width .4s var(--ease); }
+.chem b { font-weight: 500; font-size: 17px; min-width: 22px; text-align: right; }
+
+/* The ice, seen from behind the net */
+.ice-box { container-type: inline-size; min-width: 0; }
+/* No taller than leaves the reserves in view: a card is dragged between them. */
+.ice-sheet { position: relative; max-width: max(440px, calc((100vh - 330px) * 1.16)); margin-inline: auto; aspect-ratio: 100 / 86; border-radius: 26px 26px 44% 44% / 16px 16px 24% 24%; background: linear-gradient(#fdfefe, #dfe5ea 60%, #c3cbd2); box-shadow: inset 0 0 0 5px #30353b, inset 0 0 0 7px #aeb6bd, 0 26px 40px -20px #000; }
+.ice-sheet > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ice-lines { border-radius: inherit; }
+.ice-lines path, .ice-lines ellipse { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ice-lines .r { stroke: rgba(176, 24, 48, .55); }
+.ice-lines .b { stroke: rgba(40, 74, 160, .6); stroke-width: 5; }
+.ice-lines .crease { fill: rgba(120, 190, 225, .55); stroke: rgba(176, 24, 48, .6); }
+.links-svg path { fill: none; stroke-width: 11; vector-effect: non-scaling-stroke; }
+.links-svg .edge { stroke: rgba(40, 40, 30, .5); stroke-width: 14; }
+.links-svg .green { stroke: #5fd136; }
+.links-svg .yellow { stroke: #f2d62f; }
+.links-svg .red { stroke: #e0402f; }
+
+/* A place, and the card in it */
+.spot { position: relative; display: block; width: 100%; border-radius: 3px; text-align: left; color: var(--mt-ink); -webkit-touch-callout: none; }
+.ice-sheet .spot { position: absolute; width: 27%; transform: translate(-50%, -50%); }
+.spot[data-from] { cursor: grab; }
+.wc { display: grid; grid-template-columns: 27% 1fr; aspect-ratio: 1.42; overflow: hidden; container-type: inline-size; border: 2px solid #050505; background: #101112; box-shadow: 0 6px 14px -4px rgba(0, 0, 0, .75); --tone: #d49a6e; }
+.wc.g3 { --tone: var(--mt-gold); }
+.wc.g2 { --tone: #dfe5ea; }
+.wc-side { display: grid; grid-template-rows: auto auto auto 1fr; justify-items: center; background: linear-gradient(#34373a, #16181a); color: var(--tone); font-size: 10.5cqw; line-height: 1.12; }
+.wc-side i { width: 100%; padding: 2% 0; margin-bottom: 6%; overflow: hidden; background: #e9ecee; color: #15181b; font-size: 8.5cqw; font-weight: 800; text-align: center; white-space: nowrap; }
+.wc-side i:empty { visibility: hidden; }
+.my-team .crest { color: #14171a; }
+.wc-side b { align-self: end; font-size: 17cqw; font-weight: 500; line-height: 1.05; }
+.wc-pic { position: relative; overflow: hidden; background: radial-gradient(circle at 60% 40%, #3c4046, #0f1113 78%); }
+.wc-pic .mark-pic { position: absolute; inset: -4% 18% auto -6%; width: auto; height: 104%; opacity: .55; }
+.wc-pic .mark-pic img, .wc-pic .mark-pic .crest { width: 100%; height: 100%; object-fit: contain; }
+.wc-pic > .photo, .wc-pic > .shape { position: absolute; right: -2%; bottom: 0; height: 96%; width: 82%; object-fit: contain; object-position: bottom; color: #6b7178; }
+.hole { display: grid; place-content: center; justify-items: center; aspect-ratio: 1.42; border: 2px dashed rgba(20, 23, 26, .5); background: rgba(20, 23, 26, .16); color: #2c3238; font-size: 13px; font-weight: 600; }
+.hole b { font-size: 22px; line-height: 1; }
+.dock .hole { border-color: var(--mt-line); background: rgba(255, 255, 255, .05); color: var(--mt-2); font-size: 11px; }
+.spot:hover .wc, .spot:hover .hole { filter: brightness(1.12); }
+.spot.picked::after, .spot.target::after, .spot.over::after { content: ""; position: absolute; inset: -6px; border: 3px solid #14171a; border-radius: 4px; box-shadow: 0 0 0 2px #fff; pointer-events: none; }
+.dock .spot.picked::after, .tray .spot.picked::after, .dock .spot.target::after { border-color: #fff; box-shadow: none; }
+.flag { position: absolute; left: 27%; right: 0; bottom: 0; padding: 1px 4px; font-size: 11px; font-weight: 700; text-align: center; background: #c8102e; color: #fff; }
+.mt-info .flag { position: static; display: block; margin-top: 8px; padding: 4px; font-size: 13px; }
+
+/* Dragging */
+.dragging .cannot { opacity: .38; }
+.dragging .can .wc, .dragging .can .hole { outline: 2px solid #63c13f; outline-offset: 1px; }
+.dragging, .dragging .spot { cursor: grabbing; }
+.lifted { opacity: .35; }
+.spot.ghost { position: fixed; z-index: 90; left: 0; top: 0; pointer-events: none; opacity: .93; }
+.dragging [data-out].over { box-shadow: 0 0 0 2px #fff; border-radius: 8px; }
+.my-team.asking .ice-sheet, .my-team.asking .dock { opacity: .75; }
+
+/* Player info */
+.mt-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.mt-info .pill { padding-inline: 8px; font-size: 14px; }
+#lineup { scroll-margin-top: 76px; }
+.mt-info h4 { text-align: center; }
+.who-name { font-size: 18px; font-weight: 700; line-height: 1.2; text-align: center; }
+.attrs { padding: 0; list-style: none; display: grid; gap: 1px; justify-content: center; }
+.attrs li { display: grid; grid-template-columns: 30px 42px 28px; gap: 6px; font-size: 17px; line-height: 1.3; color: var(--mt-gold); align-items: baseline; }
+.attrs b { font-weight: 500; color: var(--mt-ink); text-align: right; }
+.attrs small.up { color: #7ed957; }
+.attrs small.down { color: #ff8b80; }
+.acts { display: grid; gap: 7px; }
+
+/* Under the ice */
+.mt-note, .mt-said { margin-top: 12px; font-size: 14px; color: var(--mt-2); }
+.mt-note.bad { color: #ffd2cc; font-weight: 600; }
+.mt-said { min-height: 22px; color: #ffb3a9; }
+.mt-said.good { color: #a6e88a; }
+.mt-part { margin-top: 12px; }
+.dock { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.tray-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.tray-pos { display: flex; flex-wrap: wrap; gap: 4px; }
+.tray-pos button { height: 32px; padding: 0 10px; border-radius: 99px; font-size: 13px; font-weight: 600; color: var(--mt-2); }
+.tray-pos button:hover { background: rgba(255, 255, 255, .1); }
+.tray-pos button[aria-pressed="true"] { background: var(--mt-ink); color: #14171a; }
+.tray-head input { flex: 1 1 180px; min-width: 0; height: 36px; padding: 0 12px; border: 1px solid var(--mt-line); border-radius: 10px; background: #1b2025; color: var(--mt-ink); }
+.tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); align-content: start; gap: 10px; max-height: 330px; margin-top: 10px; padding: 7px; overflow-y: auto; }
+.tray .hint, .tray .pill { grid-column: 1 / -1; }
+.spot-name { display: block; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.tray .flag { bottom: 19px; }
+
+@media (max-width: 1080px) {
+  .mt-main { grid-template-columns: 190px minmax(0, 1fr); }
+  .mt-info { grid-column: 1 / -1; grid-template-columns: 170px 1fr 1fr; align-items: center; }
+  .mt-info h4 { display: none; }
+  .mt-info .acts { grid-column: 3; grid-row: 1 / 5; }
+  .mt-info > .hint:only-of-type { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  .my-team { margin-inline: calc(var(--gut) * -.6); padding: 12px 8px; border-radius: 12px; }
+  .ticks { display: none; }
+  .mt-main { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .ice-box { order: -1; }
+  .ice-sheet { aspect-ratio: 100 / 98; }
+  .ice-sheet .spot { width: 30%; }
+  .links-svg path { stroke-width: 7; }
+  .links-svg .edge { stroke-width: 9; }
+  .ice-sheet { max-width: none; }
+  .mt-info { order: 0; grid-template-columns: 120px 1fr; }
+  .mt-info .acts { grid-column: 1 / -1; grid-row: auto; }
+  .mt-team > .mark-pic { width: 60px; height: 60px; }
+  .dock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .tray { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+  .hole { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) { .chem .bar i { transition: none; } }

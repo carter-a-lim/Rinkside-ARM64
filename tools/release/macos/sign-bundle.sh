@@ -12,11 +12,15 @@ if [[ "$identity" == - ]]; then
 fi
 sign() { codesign --force "${options[@]}" --sign "$identity" "$1"; }
 shopt -s nullglob
-game="$app/Contents/Helpers/RinkSide.app"
-for binary in "$game/Contents/MacOS/"*.dylib; do sign "$binary"; done
-codesign --force "${options[@]}" --entitlements "$(dirname "$0")/audio-input.plist" \
-    --sign "$identity" "$game/Contents/MacOS/nhllegacy"
-sign "$game"
+games=("$app/Contents/Helpers/RinkSide.app")
+metal4="$app/Contents/Helpers/RinkSide Metal 4.app"
+if [[ -d "$metal4" ]]; then games+=("$metal4"); fi
+for game in "${games[@]}"; do
+    for binary in "$game/Contents/MacOS/"*.dylib; do sign "$binary"; done
+    codesign --force "${options[@]}" --entitlements "$(dirname "$0")/audio-input.plist" \
+        --sign "$identity" "$game/Contents/MacOS/nhllegacy"
+    sign "$game"
+done
 sign "$app/Contents/MacOS/nhl-legacy-builder"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 for helper in "$framework/Versions/Current/"{XPCServices/*.xpc,Autoupdate,Updater.app}; do sign "$helper"; done

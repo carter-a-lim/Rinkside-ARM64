@@ -386,12 +386,26 @@ Bytes WithCaptionGate(const Bytes &original, const char *clip) {
   Script a(file, at);
   RunOnce(a, true, 5, [&] {
     a.Int(16004).S("rsWipeGate").Int(2).Reg(3).Call("createEmptyMovieClip").Set(4);
+    if (std::string_view(clip) == "rsReplay") {
+      a.Reg(4).S("threes");
+      a.S("RS3:hud mode").Op({0x26});
+      CoopAllowed(a);
+      a.S("yes").Op({K::kEquals, K::kSetMember});
+    }
     a.Reg(4).S("onEnterFrame");
     auto tick = a.Begin({}, 5);
     auto done = a.Label();
     a.Reg(1).Mem("_parent").Mem("cOverlay").Mem(clip).Set(3);
     a.Reg(3).Op({K::kNot});
     a.Branch(K::kIf, done);
+    if (std::string_view(clip) == "rsReplay") {
+      const auto normal = a.Label();
+      a.Reg(1).Mem("threes").Op({K::kNot});
+      a.Branch(K::kIf, normal);
+      a.Reg(3).S("_visible").Op({K::kFalse, K::kSetMember});
+      a.Branch(K::kJump, done);
+      a.Bind(normal);
+    }
     if (std::string_view(clip) == "rsRecap") {
       // ShowOverlay populates both lines before fading in. The clip retains
       // their text after HideOverlay, so only report it while animated in.

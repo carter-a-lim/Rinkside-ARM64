@@ -1822,8 +1822,18 @@ fn trade_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &J, me: i64) -
     if re!(r"^waiver/add$").captures(rest).is_some() {
         let base = if b.as_obj().is_some() { b.clone() } else { J::empty() };
         if !is_commish(db, league, me)? {
-            let mine = mailbox::team_of(&members(db, league)?, me);
+            let all = members(db, league)?;
+            let mine = mailbox::team_of(&all, me);
             if mine < 0 || mailbox::giving(&base, "teamid") != Some(HashSet::from([mine])) {
+                // Pregame cleanup (sub_82A281C8) can send a waiver for the CPU opponent. A 403
+                // aborts game setup. Acknowledge it without putting anyone up for claims.
+                if let Some((team, player)) = mailbox::cpu_waiver(&all, &base).filter(|_| mine >= 0) {
+                    let p = db.doc(league, "players", &player.to_string())?;
+                    if p.is_some_and(|p| eq_i(p.g("bio").g("proTeamID"), team)) {
+                        info!("gmc: league {league} ignored pregame waiver from {me} for CPU team {team}, player {player}");
+                        return empty();
+                    }
+                }
                 info!("gmc: league {league} waiver from {me} refused: not his team's player");
                 return err(403, "not your player");
             }
@@ -1980,6 +1990,7 @@ fn stats_route(db: &mut Inner, league: i64, rest: &str, q: &Q, b: &mut J) -> A {
                     }
                     record.set("gameId", value.gd("gameid", &game).clone());
                     record.set("competitionid", J::Int(league));
+                    super::results::note(db, league, &str_of(record.g("gameId")), &record)?;
                     db.put(league, "gamestats", vec![record])?;
                 } else if (&**key == "gamestats" || &**key == "gamestat") && matches!(value, J::Obj(_) | J::Arr(_)) {
                     let gs = if let J::Arr(a) = value { (**a).clone() } else { vec![value.clone()] };

@@ -32,7 +32,16 @@ the next launch through RinkSide Launcher. Choose windowed, borderless or
 native fullscreen display, set V-Sync and pick a frame cap for offline and RinkSide online play.
 Direct Play keeps its own timing.
 
-**Render resolution** selects 720p or 1440p. **Upscaling** controls how
+**Graphics engine** appears on macOS 26 or later when the launcher includes
+[Native Metal 4 Direct (New)](../../documentation/macos.md#native-metal-4-direct).
+Native Metal stays the default and runs on supported Macs from macOS 15.
+Both use the same installation. Restart the game to switch. Allow extra time
+for shader compilation on first launch. Both renderers support **F1 → Four officials**
+for two referees and two linesmen, including in online play.
+Metal 4 Direct can still show lighting changes and pauses during the intro and replays.
+
+**Render resolution** selects 720p or 1440p. Metal 4 Direct also offers 1080p.
+**Upscaling** controls how
 the picture fits a larger display. For native 1440p select **1440p** and
 **1:1 (borders)** on a screen large enough to fit it. A smaller window
 shrinks the image. For smoother play start with 720p and System fit.

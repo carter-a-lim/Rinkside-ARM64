@@ -84,6 +84,12 @@ const NAMES: [&str; 8] = ["exhibitionplayers", "exhibitionplayerbiotable", "exhi
 type Row = Vec<(&'static str, PV)>;
 type Rows = HashMap<&'static str, Vec<Row>>;
 
+// Distinguish extra players from minimum-rated teammates in the 23-man cut.
+fn extra_skater(w: i64, ovr: i64) -> Row {
+    vec![("game_id", i(w)), ("c_overall", i(ovr)), ("c_defawareness", i(63)), ("c_stickchecking", i(63)),
+         ("c_shotblocking", i(63)), ("c_offawareness", i(63)), ("c_passing", i(63)), ("c_speed", i(63))]
+}
+
 fn roster_rows(changes: &[(i64, i64)], extra: &[(i64, i64, i64, i64)], free: &[i64]) -> Rows {
     let mut rows: Rows = NAMES.iter().map(|n| (*n, Vec::new())).collect();
     let mut entries: Vec<(i64, i64, i64, i64)> =
@@ -97,7 +103,8 @@ fn roster_rows(changes: &[(i64, i64)], extra: &[(i64, i64, i64, i64)], free: &[i
             ("firstname", PV::Str("P".into())), ("lastname", PV::Str(format!("R{w}"))), ("team", i(slot)),
             ("proteam", i(if slot < 32 { slot } else { -1 })), ("draftteam", i(-1)), ("jersey", i(w % 99))]);
         rows.get_mut(if pos == GOALIE { "exhibitiongoalieai" } else { "exhibitionskaterai" }).unwrap()
-            .push(vec![("game_id", i(w)), ("c_overall", i(ovr))]);
+            .push(if pos != GOALIE && extra.iter().any(|e| e.0 == w) { extra_skater(w, ovr) }
+                  else { vec![("game_id", i(w)), ("c_overall", i(ovr))] });
         if free.contains(&w) {
             rows.get_mut("exhibitionfreeagents").unwrap().push(vec![("playerindex", i(w))]);
         } else {
@@ -178,7 +185,7 @@ fn made_players_join_with_new_ids() {
     assert_eq!(n(p.g("bio").g("teamID")), 2);
     let official: HashSet<i64> = players(&league()).iter().map(|q| n(q.g("bio").g("playerId"))).collect();
     assert!(!official.contains(&n(p.g("bio").g("playerId"))));
-    assert_eq!(n(p.g("attributesSkater").g("p_overall")), 75);
+    assert_eq!(n(p.g("attributesSkater").g("p_overall")), 11, "47 overall from the roster attributes");
 }
 
 #[test]
@@ -207,12 +214,16 @@ fn the_rosters_free_agents_have_its_ratings() {
     all.push(p);
     tpl.set("players", J::arr(all));
     let mut rows = roster_rows(&[], &[(unsigned, 0, DEFENCE, 47)], &[gone, unsigned]);
-    set(row_of(&mut rows, "exhibitionskaterai", "game_id", gone), "c_overall", i(45));
+    for (w, value) in [(gone, 45), (unsigned, 47)] {
+        let row = row_of(&mut rows, "exhibitionskaterai", "game_id", w);
+        set(row, "c_speed", i(value));
+    }
     let (out, summary) = ok(&tpl, &tables(&rows));
     assert_eq!((summary.released, summary.added), (1, 0));
     let p = by_world(&out);
-    for (w, overall) in [(gone, 45), (unsigned, 47)] {
-        assert_eq!(n(p[&w].g("attributesSkater").g("p_overall")), overall);
+    for (w, speed) in [(gone, 45), (unsigned, 47)] {
+        assert_eq!(n(p[&w].g("attributesSkater").g("p_speed")), speed);
+        assert_eq!(n(p[&w].g("attributesSkater").g("p_overall")), if w == gone { 0 } else { 27 });
         let b = p[&w].g("bio");
         assert_eq!((n(b.g("teamID")), n(b.g("contStatus")), n(b.g("playerId"))), (-1, -1, w));
     }
@@ -287,7 +298,7 @@ fn renumbered(tpl: &mut J, w: i64, new: i64) -> Rows {
     }
     rows.get_mut("exhibitionplayers").unwrap().push(vec![("index", i(new)), ("playerid", i(new)), ("table", i(0))]);
     rows.get_mut("exhibitionplayerbiotable").unwrap().push(copy);
-    rows.get_mut("exhibitionskaterai").unwrap().push(vec![("game_id", i(new)), ("c_overall", i(82))]);
+    rows.get_mut("exhibitionskaterai").unwrap().push(vec![("game_id", i(new)), ("c_overall", i(82)), ("c_speed", i(57))]);
     rows
 }
 
@@ -310,7 +321,7 @@ fn a_player_under_another_id_is_not_doubled() {
     assert_eq!(same.len(), 1, "one player, not his roster copy and his league record");
     let b = same[0].g("bio");
     assert_eq!((n(b.g("playerId")), n(b.g("teamID"))), (w, 0), "his league record, on his team");
-    assert_eq!(n(same[0].g("attributesSkater").g("p_overall")), 82, "with the roster's ratings");
+    assert_eq!(n(same[0].g("attributesSkater").g("p_speed")), 57, "with the roster's ratings");
     assert_eq!((n(b.g("juniorLeague")), n(b.g("juniorTeam"))), (-1, -1), "not the roster's junior club");
     assert_eq!(s.added, 0);
     let team0 = out.g("teams").as_arr().unwrap().iter().find(|t| n(t.g("teamId")) == 0).unwrap();
@@ -359,7 +370,7 @@ fn an_id_the_roster_gives_another_man_keeps_its_league_record() {
     }
     rows.get_mut("exhibitionplayers").unwrap().push(vec![("index", i(a_there)), ("playerid", i(a_there)), ("table", i(0))]);
     rows.get_mut("exhibitionplayerbiotable").unwrap().push(there);
-    rows.get_mut("exhibitionskaterai").unwrap().push(vec![("game_id", i(a_there)), ("c_overall", i(70))]);
+    rows.get_mut("exhibitionskaterai").unwrap().push(extra_skater(a_there, 70));
     add_row(&mut rows, 4, a_there);
     let (out, _) = ok(&tpl, &tables(&rows));
     let q: HashMap<i64, &J> = players(&out).iter().map(|p| (n(p.g("bio").g("playerId")), p.g("bio"))).collect();
@@ -423,5 +434,27 @@ fn other_files_are_refused() {
             Err(Refused::Roster(m)) => assert_eq!(m, why),
             _ => panic!("{why}: not refused"),
         }
+    }
+}
+
+// The companion Python run writes the expected player map from the same template and save.
+#[test]
+#[ignore = "set SKATER_CHECK to the verification directory"]
+fn roster_overall_parity() {
+    let dir = PathBuf::from(std::env::var_os("SKATER_CHECK").unwrap());
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let mut tpl = json::loads(&read("template.json")).ok().unwrap();
+    super::super::prepare(&mut tpl).unwrap();
+    let tables = read_roster(&read("RosterFile"), &meta_path()).ok().unwrap();
+    let (out, _) = ok(&tpl, &tables);
+    let values = |t: &J| -> BTreeMap<i64, i64> {
+        players(t).iter().filter_map(|p| Some((p.g("bio").g("playerId").as_id()?,
+            p.g("attributesSkater").g("p_overall").as_id()?))).collect()
+    };
+    for (name, t) in [("official", &tpl), ("custom", &out)] {
+        let expected: BTreeMap<i64, i64> = serde_json::from_slice(&read(&format!("{name}.json"))).unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(values(t), expected);
+        println!("{name}: {} skaters matched", expected.len());
     }
 }

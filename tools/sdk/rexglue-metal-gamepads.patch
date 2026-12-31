@@ -1,0 +1,85 @@
+--- a/src/hid/sdl3/sdl3_input_driver.cpp
++++ b/src/hid/sdl3/sdl3_input_driver.cpp
+@@ -185,7 +185,7 @@
+   std::unique_lock<std::mutex> DrainAndLock();
+   void ProcessEventLocked(const SDL_Event& event);
+   void OnJoystickAddedLocked(const SDL_Event& event);
+-  void OnGamepadAddedLocked(const SDL_Event& event);
++  void OpenGamepadLocked(SDL_JoystickID instance);
+   void OnGamepadRemovedLocked(const SDL_Event& event);
+   void OnAxisLocked(const SDL_Event& event);
+   void OnButtonLocked(const SDL_Event& event);
+@@ -212,11 +212,12 @@
+     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
+     unflushed = 0;
+   }
++  std::lock_guard<std::mutex> guard(event_mutex);
++  pending.push_back(event);
++  // Publish the new revision only once enumeration can drain the event.
+   if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+     ++revision;
+   }
+-  std::lock_guard<std::mutex> guard(event_mutex);
+-  pending.push_back(event);
+ }
+
+ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
+@@ -238,7 +239,7 @@
+       OnJoystickAddedLocked(event);
+       break;
+     case SDL_EVENT_GAMEPAD_ADDED:
+-      OnGamepadAddedLocked(event);
++      OpenGamepadLocked(event.gdevice.which);
+       break;
+     case SDL_EVENT_GAMEPAD_REMOVED:
+       OnGamepadRemovedLocked(event);
+@@ -270,8 +271,11 @@
+   }
+ }
+
+-void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
+-  SDL_Gamepad* gamepad = SDL_OpenGamepad(event.gdevice.which);
++void SDL3InputDriver::State::OpenGamepadLocked(SDL_JoystickID instance) {
++  if (FindByInstance(instance)) {
++    return;
++  }
++  SDL_Gamepad* gamepad = SDL_OpenGamepad(instance);
+   if (!gamepad) {
+     REXHID_WARN("SDL: cannot open gamepad: {}", SDL_GetError());
+     return;
+@@ -280,9 +284,6 @@
+   controller.sdl = gamepad;
+   controller.id = PadDeviceID{next_id++};
+   controller.xinput_slot = GetXInputSlot(gamepad);
+-  REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
+-               SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
+-               SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
+   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
+     i32 free_index = 0;
+     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
+@@ -292,6 +293,10 @@
+     }
+     SDL_SetGamepadPlayerIndex(gamepad, free_index);
+   }
++  const char* name = SDL_GetGamepadName(gamepad);
++  REXHID_INFO("SDL gamepad opened: {} ({:04x}:{:04x}), player index {}", name ? name : "?",
++              SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
++              SDL_GetGamepadPlayerIndex(gamepad));
+   controllers.push_back(controller);
+ }
+
+@@ -509,6 +514,14 @@
+   }
+   state_->QueuePump(state_);
+   auto guard = state_->DrainAndLock();
++  // SDL can already be initialized before the event watch is installed.
++  // Reconcile only on enumeration (startup or a device change), never per frame.
++  int count = 0;
++  SDL_JoystickID* ids = SDL_GetGamepads(&count);
++  for (int i = 0; ids && i < count; ++i) {
++    state_->OpenGamepadLocked(ids[i]);
++  }
++  SDL_free(ids);
+   for (const State::Controller& controller : state_->controllers) {
+     SDL_Gamepad* sdl = controller.sdl;
+     PadDevice device;

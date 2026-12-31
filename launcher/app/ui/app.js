@@ -1221,6 +1221,7 @@
     goalCards: gfxSwitch("#goalCardsSwitch", "goal_cards"),
   };
   const autoSwitch = Switch($("#autoSwitch"), (on) => call("set_auto_update", { on }));
+  const gfxModSwitch = Switch($("#gfxModSwitch"), (on) => call("set_graphics_mod", { on }));
   const voiceSwitch = Switch($("#voiceSwitch"), (on) => call("set_voice_enabled", { on }));
 
   // --- Advanced controller settings (the game's pad_* keys, shared/input/pad_tuning.h) ---
@@ -1770,7 +1771,8 @@
     if (!S.apple_silicon) return;
     const hint = (id, text) => setText($(id).closest(".row").querySelector("small"), text);
     setText($("#gfxSec .muted"), "Changes apply the next time you start the game from the launcher.");
-    hint("#selFps", "Limits rendering in offline and RinkSide online games. Try 60 fps for smoother frame pacing. Direct Play uses its own timing.");
+    hint("#selEngine", "Native Metal is the default. Metal 4 Direct may take longer to start while it prepares shaders.");
+    hint("#selFps", "For smoother motion, try matching your display refresh rate, such as 60 fps on a 60 Hz display. Direct Play uses its own timing.");
     hint("#vsyncSwitch", "Sync the picture to your display to reduce tearing. Turning this off may reduce input delay.");
     hint("#selDisplay", "Borderless fills the current desktop. Fullscreen opens the game in its own macOS Space.");
     setText($("#selSize").closest(".row").querySelector("b"), "Window size (points)");
@@ -1788,17 +1790,19 @@
       graphicsReady = true;
     }
     show($("#gfxSec"), S.installed);
+    show($("#gfxModRow"), !S.apple_silicon);
+    gfxModSwitch.set(S.graphics_mod, !S.graphics_mod_busy && !S.game_running && !S.launch_busy);
     if (S.installed) {
       sel.fps.set(S.apple_silicon
         ? ["Mac default", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped"]
         : ["Game default (30 / 60)", "60 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped"], S.fps_index);
       show($("#engineRow"), S.engine_available);
-      sel.engine.set(["Standard", "New (Beta)"], S.engine_index);
+      sel.engine.set(S.apple_silicon ? S.mac_engines : ["Standard", "New (Beta)"], S.engine_index);
       show($("#engineFailed"), S.engine_failed);
       sel.display.set(["Windowed", "Borderless", "Fullscreen"], S.display_index);
       sel.size.set(S.window_sizes, S.window_size_index, S.display_index === 0);
       sel.render.set(S.apple_silicon
-        ? ["720p (1280 × 720)", "1440p (2560 × 1440)"]
+        ? S.mac_resolutions
         : ["720p (console)", "1080p (sharper)", "1440p (sharpest)"], S.render_index);
       sel.upscale.set(S.upscale_names, S.upscale_index);
       sel.aniso.set(["Off", "1x", "2x", "4x", "8x", "16x (sharpest)"], S.aniso_index);
@@ -2038,14 +2042,20 @@
   const initialOf = (n) => (n || "?").charAt(0).toUpperCase();
   // Numbers from the server as plain whole numbers (never markup).
   const int = (v) => Number.isFinite(+v) ? String(Math.trunc(+v)) : "0";
-  const lbPeople = (list, note, tag) => `<ul class="lb-people">${(list || []).map((p) =>
-    `<li>${tag ? tag(p) : ""}<span class="avatar">${face(p.avatar, initialOf(p.username))}</span><span>${esc(p.username)}</span>${note ? note(p) : ""}</li>`).join("")}</ul>`;
+  const lbPeople = (list, note, tag) => `<ul class="lb-people">${(list || []).map((p) => p.free
+    ? `<li class="free">${tag ? tag(p) : ""}<span class="avatar"></span><span>Open</span></li>`
+    : `<li>${tag ? tag(p) : ""}<span class="avatar">${face(p.avatar, initialOf(p.username))}</span><span title="${esc(p.username)}">${esc(p.username)}</span>${note ? note(p) : ""}</li>`).join("")}</ul>`;
   // Each player under their own team, in line order, with the position they play (a game that is
   // too old to say its side leaves its player in "rest").
   const LINE = ["LW", "C", "RW", "LD", "RD", "G"];
+  const rank = (p) => { const i = LINE.indexOf(p.position); return i < 0 ? LINE.length : i; };
+  // A team's players with its open positions among them ("A" away, "H" home).
+  const withOpen = (g, list, key) => [...list, ...((g.join && g.join.open) || []).filter((s) => s.startsWith(`${key}:`))
+    .map((s) => ({ free: true, position: s.slice(2) }))].sort((a, b) => rank(a) - rank(b));
+  // One player against another; every other game has teams of players, and a wider card.
+  const isDuel = (g) => +int(g.capacity) <= 2 && (g.players || []).length <= 2;
   function teamsOf(g) {
     if (!g.sides) return null;
-    const rank = (p) => { const i = LINE.indexOf(p.position); return i < 0 ? LINE.length : i; };
     const [away, home] = ["away", "home"].map((s) => (g.sides[s] || []).slice().sort((a, b) => rank(a) - rank(b)));
     const placed = new Set([...away, ...home].map((p) => p.username));
     // One against one: the other player has the other team.
@@ -2069,19 +2079,23 @@
     const state = g.playing ? `<span class="lb-live"><span class="pulse" aria-hidden="true"></span>${when || "Playing"}</span>`
       : open && (g.mode || "").startsWith("EASHL Drop") ? `<span class="lb-live">${open} ${open === 1 ? "spot" : "spots"} open</span>`
       : `<span class="lb-state">Setting up</span>`;
-    // The scoreboard: away on top, home below, the side that leads in full ink, each with its players.
+    // The scoreboard: away left, home right, the side that leads in full ink, each above its players.
     const teams = sc ? teamsOf(g) : null;
-    const board = sc ? `<div class="lb-board${teams ? " teams" : ""}">${[["Away", sc.away, sc.away_score, sc.home_score, "away"], ["Home", sc.home, sc.home_score, sc.away_score, "home"]]
-      .map(([side, abbr, goals, other, key]) => `<div class="lb-row${+int(goals) < +int(other) ? " trail" : ""}"><b>${esc(abbr)}</b>
-        <span>${esc(teams && teams[key + "Club"] || NHL_TEAMS[abbr] || side)}</span><strong>${int(goals)}</strong></div>${teams && teams[key].length ? lbPeople(teams[key], null, posTag) : ""}`).join("")}</div>` : "";
+    const trail = (goals, other) => +int(goals) < +int(other) ? " trail" : "";
+    const team = (side, key, abbr, trails) => `<div class="lb-team${trails}"><b>${esc(abbr)}</b><span>${esc(teams && teams[key + "Club"] || NHL_TEAMS[abbr] || side)}</span></div>`;
+    const awayTrails = sc ? trail(sc.away_score, sc.home_score) : "", homeTrails = sc ? trail(sc.home_score, sc.away_score) : "";
+    const board = sc ? `<div class="lb-board">${team("Away", "away", sc.away, awayTrails)}
+        <p class="lb-score"><strong class="${awayTrails}">${int(sc.away_score)}</strong><i>-</i><strong class="${homeTrails}">${int(sc.home_score)}</strong></p>${team("Home", "home", sc.home, homeTrails)}</div>`
+      : !g.playing && !isDuel(g) && cap ? `<p class="lb-count"><strong>${players.length}</strong> of ${cap} players</p>` : "";
     // Who's playing: an EASHL club game by club, two players one against the other, else everyone.
     const sides = g.clubs && g.clubs.length === 2 ? g.clubs.map((c) => [c.name || "No club", c.players])
       : players.length === 2 && (g.mode === "Versus" || g.mode === "Ranked") ? [[null, [players[0]]], [null, [players[1]]]] : null;
-    const who = teams ? (teams.rest.length ? `<p class="lb-rest">Team not known yet</p>${lbPeople(teams.rest)}` : "")
+    const who = teams ? `<div class="lb-rosters">${lbPeople(withOpen(g, teams.away, "A"), null, posTag)}${lbPeople(withOpen(g, teams.home, "H"), null, posTag)}</div>${
+        teams.rest.length ? `<p class="lb-rest">Team not known yet</p>${lbPeople(teams.rest)}` : ""}`
       : sides
       ? `<div class="lb-versus">${sides.map(([name, list], i) => `<div class="lb-side${i ? " right" : ""}">${name ? `<h4>${esc(name)}</h4>` : ""}${lbPeople(list)}</div>`)
           .join('<span class="lb-vs">VS</span>')}</div>`
-      : lbPeople(players);
+      : lbPeople([...players, ...Array(open).fill({ free: true })]);
     return `<article class="lb-card"><div class="lb-head"><span class="lb-kind" style="--kind-c:${GAME_MODES[(g.mode || "").split(" (")[0]] || "var(--ink-2)"}">${esc(g.mode)}</span>${state}</div>${board}${who}${lbJoin(g)}</article>`;
   }
   // Join (documentation/online/mid-match-join.md): a lobby being set up, or a free position in a
@@ -2128,6 +2142,11 @@
     const watch = j.watch ? `<button type="button" class="btn small line" data-watch="${esc(g.id)}"${j.ok ? ' title="Watch first: you can take an open position while you do"' : ""}>Spectate</button>` : "";
     return `<div class="lb-join"><p class="lb-access"><span>${access}</span>${n ? `<span>${n} watching</span>` : ""}${no ? `<span>${no}</span>` : ""}</p>${
       seats || pass ? `<div class="lb-pick">${seats}${pass}</div>` : ""}<div class="lb-go">${join}${watch}</div></div>`;
+  }
+  // Team games and one-on-ones each in their own grid, where every card has the same size.
+  function lbGames(games) {
+    const groups = [["Team games", "team", games.filter((g) => !isDuel(g))], ["One on one", "duel", games.filter(isDuel)]].filter(([, , list]) => list.length);
+    return groups.map(([name, kind, list]) => `${groups.length > 1 ? `<h3 class="lb-group">${name}</h3>` : ""}<div class="lb-grid ${kind}">${list.map(lbGame).join("")}</div>`).join("");
   }
   const lobbyGame = (id) => ((S.lobbies && S.lobbies.games) || []).find((g) => String(g.id) === String(id));
   const joinSelect = (kind, id) => [...document.querySelectorAll(`#lbGames [data-join-${kind}]`)].find((x) => x.getAttribute(`data-join-${kind}`) === String(id));
@@ -2180,7 +2199,7 @@
     });
     else rebuild($("#lbGames"), JSON.stringify([d && d.games, S.lobbies_failed, S.username]), () => loading ? none("Loading.")
       : !d ? none("Couldn't reach the server. It tries again in a few seconds.")
-      : d.games.length ? d.games.map(lbGame).join("") : none("No games right now."));
+      : d.games.length ? lbGames(d.games) : none("No games right now."));
     rebuild($("#lbRooms"), JSON.stringify([d && d.rooms, S.lobbies_failed]), () => loading ? none("Loading.")
       : !d ? "" : d.rooms.length ? d.rooms.map(lbRoom).join("") : none("The lobby rooms show here when the game server is up."));
   }
@@ -2200,8 +2219,33 @@
     renderNameColors();
     renderBanners();
     renderSettings();
+    renderHut();
     renderRail();
   }
+
+  // --- HUT (the website's page, in a frame; the Rust side fetches it and signs it in) ---
+
+  const HUT = /Windows/.test(navigator.userAgent) ? "http://hut.localhost" : "hut://localhost";
+  let hutFor = null;
+  const tellHut = () => $(".page.hut iframe")?.contentWindow.postMessage({ theme: S.theme, shown: page === "HUT" }, "*");
+  function renderHut() {
+    const who = `${S.signed_in}|${S.username}|${S.server}`;
+    if (page === "HUT" && hutFor !== who) {
+      hutFor = who;
+      const frame = document.createElement("iframe");
+      frame.title = "HUT";
+      frame.sandbox = "allow-scripts allow-same-origin allow-forms"; // no way to the window or to new ones
+      frame.src = `${HUT}/hut`;
+      frame.onload = tellHut;
+      $(".page.hut").replaceChildren(frame);
+    }
+    tellHut();
+  }
+  addEventListener("message", (e) => {
+    if (e.origin !== HUT || e.source !== $(".page.hut iframe")?.contentWindow) return;
+    if (e.data?.signIn) navigate("Account");
+    else if (typeof e.data?.link === "string") call("open_link", { link: e.data.link });
+  });
 
   fillIcons();
   if (!bridge) {

@@ -69,9 +69,15 @@ public class ZamboniConfig
     // online/client/network/direct_path.cpp); the direct path must be no longer than the way through
     // the server. Two players near the server play on it: there a late input repeats, peer hosted it
     // freezes both games. Their traffic goes direct and back through the tunnel by itself if that stops.
-    // The Rust server also makes createGame's two-player lobbies this way, by the host's own distance.
+    // The Rust server also makes createGame's two-player lobbies this way, by the host's own distance
+    // (only with PeerOnlyOutsideNorthAmerica off: nobody knows yet who joins).
     public bool PeerWhenFaster { get; set; } = true;
     public int PeerFarMs { get; set; } = 60;
+    // Peer hosted only when both players are known to be outside North America (Regions.cs, by the
+    // address they signed in from); with a player in it, or of unknown region, the game server, whatever the pings.
+    public bool PeerOnlyOutsideNorthAmerica { get; set; } = true;
+    // A table in place of the built-in one (tools/content/ip_regions.py); empty: the built-in one.
+    public string IpRegionsFile { get; set; } = "";
 
     // Relay and game telemetry to the match server (TelemetryForwarder; needs the URL and key below).
     public bool Telemetry { get; set; } = true;

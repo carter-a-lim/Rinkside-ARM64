@@ -895,6 +895,9 @@ STAGES["pro"] = STAGE_PRO
 # group, the CHL's leagues last (nhl_bagm32_prospects_now at its two loops' ends, offline/franchise/bagm32.cpp): keys 124 / 125 after the CHL's 64-123, so the CHL clubs keep the
 # keys that saves made before already have, and both keys stay below 126 (126 the game's own, 127 "no team").
 STAGE_Z = [
+    before(0x82B4AD5C, "mr r3,r28",
+           "if (nhl_gmc32 && nhl_gmc32_offline) nhl_bagm32_after_europe(ctx, base);",
+           "career set-up: complete missing rights after Europe and before the player list"),
     replace(0x82B43FF4, "bl 0x82af8e80",
             "if (!(nhl_gmc32 && nhl_gmc32_offline)) {\n"
             "\tctx.lr = 0x82B43FF8;\n\tsub_82AF8E80(ctx, base);\n} else {\n\tnhl_bagm32_prospects_due();\n}",
@@ -1050,6 +1053,16 @@ STAGES["MODS"] = STAGE_MODS
 # --- GM Connected advance performance ---------------------------------------------------------------
 # The blocking request and reply reader have wrappers in gmc_fixes.cpp and gmc_trace.cpp.
 STAGES["performance"] = [
+    # Expanded offline roster database, including the front end before a league is open.
+    before(0x827A9C24, "lwz r10,8(r31)",
+           "nhl::rosters::FilterResults(ctx, base);",
+           "offline: filter nonmatching rows before collecting unindexed results"),
+    before(0x827AABE0, "rlwinm r11,r11,2,0,29",
+           "nhl::rosters::FilterFirst(ctx, base);",
+           "offline: filter nonmatching rows before starting an unindexed cursor"),
+    before(0x827AAE94, "addi r11,r10,1",
+           "nhl::rosters::FilterCursor(ctx, base);",
+           "offline: filter nonmatching rows before advancing an unindexed cursor"),
     before(0x83139BE0, "addi r1,r1,208", "nhl::gmc::LoadDraftProspects(ctx, base);",
            "draft priorities: load missing prospects in pages before resolving the board"),
     # The JSON writer repeatedly appends to one zeroed buffer. Reuse the

@@ -22,9 +22,10 @@ Related: [deploy-and-operations.md](deploy-and-operations.md), [../servers/match
 | Team Play input delay on the relay, no game needed (~50 s): stock 66 ms and 32 ms sends against timed ones | `python tools/tests/team_phase/team_phase.py <rinkside-relay.exe> <out dir>` (`result.txt`, `RESULT PASS`) |
 | A content release (roster pack + picture packs) before it goes live: the launcher's own sync (`launcher/core/examples/pack_sync.rs`) from a local server onto a fresh install and a copy of an installed game; every file as built, a second sync fetches nothing | `tools/e2e/content_release_check.ps1 -Packs <dir> -Expected <game> -Option <dir> -Installed <game> -Out <dir>` (`<Out>\report.txt`, `PASS`; the fresh install then boots for `pwhl_check.ps1`) |
 | Launcher update and Setup download through a flaky connection (cut, 70 s stall, range ignored, cut again; no game, ~2.5 min) | `tools/e2e/update_resume_test.ps1` (`<Out>\report.json`, `PASS`) |
-| Match cards on the website's and launcher's Lobbies pages: time left, players under their team with positions, an older game's player, a game without a scoreboard; a real match server and headless Chrome (no game needed) | `node tools/e2e/lobby_cards_test.mjs <empty run dir> [<rinkside-match exe>]` (Python server without the exe) |
+| Match cards on the website's and launcher's Lobbies pages: time left, players under their team with positions, an older game's player, a game without a scoreboard, every card of a grid the same size with all modes on at once; a real match server and headless Chrome (no game needed) | `node tools/e2e/lobby_cards_test.mjs <empty run dir> [<rinkside-match exe>]` (Python server without the exe) |
 | Launcher Profile page's name colors (locked ones, picking one, a role's) and banners: a random one every 5 EASHL games, triple click, the reel's result, putting one on, a restart, Blaze down; real launcher and match server, no game, Windows or Linux, ~40 s | `node tools/e2e/launcher_banners_test.mjs <launcher exe> <run dir> [<rinkside-match exe>]` (`result.txt`, `shot-*.png`) |
 | Card backgrounds without the game: pictures, vertices, movement, look-alikes, server lists, launcher pictures; any machine, ~20 s | `python3 tools/content/card_previews/card_previews.py check` (`out/card-previews/result.txt`, `sheet.png`) |
+| Launcher Enhanced graphics switch: every file changed, none larger, backups, an update putting files back, the same files at an online start (local stand-in server) and an offline one with nothing in `_mods`, an older launcher's files, a file of another version, Off byte for byte; real launcher on copies of real game files (read-only), Windows or Linux, ~3 min | `node tools/e2e/graphics_mod_test.mjs <launcher exe> <run dir> <installed game root>` (`result.txt` `RESULT PASS`, `files.txt`, `shot-*.png`) |
 | Launcher Mods page, custom rosters (roster folder + roster save) and Music page: add/order/switch mods, lay-down at Play, pack file put back, `modfiles.txt`, roster save in the profile, WAV trim and replay, SPS import and restore (no game, ~1 min; the installed game lends its music by hard link, read-only) | `node tools/e2e/launcher_mods_test.mjs <rinkside.exe> <run dir> [<game root>]` (`<run dir>\result.txt`, `PASS`, `shot-*.png`) |
 | Ranked Versus with a player away from the controller (game copies; stand-in players) | `tools/e2e/versus_afk_queue.ps1`; `tools/tests/test_versus_afk.ps1` |
 | Co-op Play a Friend: two friends on one side vs the CPU (and `-OneVsOne`: Play a Friend as before; `-LocalGuest`: Player1 and a second controller on his PC against Player2; `-GameServer`: with a provider, the game must play on the game server, without it the creator hosts after Blaze finds no instance; both checked by an NTOP verdict) | `tools/e2e/coop_friend_versus.ps1` (`<Out>\summary.txt` verdicts, `RESULT PASS`) |
@@ -55,6 +56,7 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Same-PC lockstep netplay (the old two-process rig) | `tools/e2e/netplay_local.ps1` |
 | Scripted controller commands (`A`, `LX`, `wait`, `shot`, `mark`, `tick`, `say`, `accept`) | `shared/diagnostics/dev_pad.cpp` (header comment is the command reference) |
 | Game-run lock (one game window session at a time) | `$Lock` param of `otp_match.ps1`, `three_humans.ps1`, `three_on_three_penalties.ps1`, `four_on_a_side.ps1`, `period_for_skaters.ps1`, `language_test.ps1`; default `%TEMP%\RinkSide-game-run.lock` |
+| `penalty_camera_test.ps1` (`-GameRoot` required, `-Exe`, `-Fps 60,240,-1`, `-Standard`, `-Off`; exits 1) | The penalty shot camera follows the shooter alike at every frame rate: one offline match per rate side by side, hidden, about 90 s | `out/e2e/penalty-camera/summary.txt` |
 | Poll a growing log fast | `tools/e2e/logscan.ps1` `LogMatch`; its test `tools/e2e/test_logscan.ps1` |
 | Shared rig base: lock with stale-lock detection, `Say`/`Verdict`/`Until`/`Send-Pad`, crash / hang / desync watchdogs on every wait, `result.json` | `tools/e2e/rig/Rig.psm1` (`Start-Rig`, `Add-RigCopy`, `Add-RigLog`, `Complete-Rig`; offline copies: `Start-RigGame`, `Wait-RigMainMenu`, `Get-RigScreen`, `Save-RigShot`, `Stop-RigGame`); self-test `tools/e2e/rig/test_rig.ps1` (stand-in copies, no game). Used by `menu_monkey.ps1`, `determinism_check.ps1`; older rigs not moved yet (plan item 1.5) |
 | Menu monkey: seeded random walk of the front end, crash / hang / frozen-picture watchdogs, replayable presses | `tools/e2e/menu_monkey.ps1`, blocklist `tools/e2e/rig/monkey_blocklist.txt` (section "Menu monkey" below) |
@@ -77,6 +79,12 @@ esult.txt` `RESULT PASS`, `game.log`, `NN_<step>.png`) |
 | Match server unit/E2E tests | `online/matchserver/test_*.py`, run with `python -m unittest discover -s online/matchserver -v` |
 | Leaderboards by period and the leaders' glowing names in the game: both leaderboard screens through their period dropdowns, one copy on local Rust servers | `tools/e2e/leaderboards.ps1 -Out <dir> -GameRoot <game> -PgBin <dir>`: `summary.txt`, `result.json`, a screenshot per step |
 | The same on the website, in headless Chrome | `rinkside-blaze-harness leaders --match <rinkside-match> --out <dir> --hold 600`, then `node tools/e2e/leaderboards_page_test.mjs <run dir> <site>`: `result.json`, screenshots in both themes and at a phone's width |
+| HUT on the website against the game: one club used from both (coins, bids, buy-outs, packs, listings, at the same moment too), coins and cards counted before and after | `rinkside-blaze-harness hutsite --match <rinkside-match> --out <dir>` (`RINKSIDE_PG_BIN` as the others): `hutsite.json` |
+| The HUT page and the home page's tabs, in headless Chrome | the same with `--hold 600`, then `node tools/e2e/hut_page_test.mjs <run dir> <site>`: `result.json`, screenshots in both themes and at a phone's width |
+| The HUT lineup changed on the website and in the game at once: each kind of move, refusals, a game that saves an old lineup, both at the same moment | `rinkside-blaze-harness hutlineup --match <rinkside-match> --blaze <rinkside-blaze> --out <dir>`: `hutlineup.json` |
+| The lineup editor on the HUT page, in headless Chrome: mouse, touch, keyboard, changes made elsewhere, Equip Best Team, a phone's width | the same with `--hold 600`, then `node tools/e2e/hut_lineup_test.mjs <run dir> <site>` |
+| The launcher's HUT tab: signed in, a drag, and that the page can't reach the launcher's own commands | the same site, alone, then `node tools/e2e/launcher_hut_test.mjs <rinkside.exe> <run dir> <site>` |
+| A lineup changed on the website or in the F1 menu reaches the running game, and the game's old one never overwrites it | `tools/e2e/hut_lineup_sync.ps1 -Out <empty dir> -GameRoot <game> -PgBin <dir>` (about 5 minutes; no other game may be open): `summary.txt`, a picture of every step |
 | Admin dashboard page (/admin) in real headless Chrome | `node tools/e2e/admin_page_test.mjs <run dir> [chrome exe]`: throwaway match server with one admin; checks no script error, dashboard and every tab for the admin, the gate for a non-admin and signed out; writes `shot-*.png`, `result.txt` |
 | Controller plugged in after start is player 1 | `powershell -File tools\e2e\late_controller.ps1 -GameRoot <game> -Dir <run dir>`: plugs a ViGEmBus virtual Xbox 360 pad once the language picker is up and drives the boot menus with it alone; checks it is player 1, reaches the main menu, a second pad pressed later does not take player 1, and the game never asks about user 1; writes `late.log`, `result.txt`. Needs ViGEmBus and a `Nefarius.ViGEm.Client.dll` (`-ViGEmClient`; default DualSenseX's copy) and a build with `tools/sdk/rexglue-sdl-player-one-slot.patch` |
 | Blaze / relay isolated C# tests | `tools/test_*.ps1` + `tools/test_*.cs` (compiled with `csc.exe`, no test framework) |
@@ -330,6 +338,19 @@ and stops at the first thing wrong (a copy out of step, a join that never comes 
 the top of `tools/e2e/rig/churn.ps1`; `watch`, `cameras`, `dropin`, `unwatch` and `room` cover spectating. A whistle every 45 s of play (`NHL_TEST_WHISTLE`) brings joiners in quickly;
 `-Env "NHL_TEST_SLOTS=4,NHL_DEDICATED_TEST_SLOTS=4"` reaches the reuse of a leaver's slot in a few joins.
 
+A joiner's teams and lines: `-Copies 3 -BlazeApi -Churn "join 3 H:LW; wait 330" -Picks "LD,RW" -ChangeTeams 3 -Budget 900 -Env "NHL_TEST_WHISTLE_MINOR=1"`
+calls a minor at each whistle, so the joiner plays short-handed faceoffs. The Before runs are without the fix and must fail with `sync mismatch`:
+
+| Case | Before | After |
+|---|---|---|
+| Joined after the first faceoff | add `NHL_JOIN_LINES=0` to `-Env` | as above |
+| Joined before it | the same, and `$env:NHL_TEST_P3_ENV="NHL_TEST_JOIN_OPENING=1,NHL_JOIN_TEAMS=0"` | `$env:NHL_TEST_P3_ENV="NHL_TEST_JOIN_OPENING=1"` |
+
+`$env:NHL_TEST_P<N>_GAME=<dir>` gives copy N its own game files. With Enhanced graphics on for Player1 only (a game folder whose
+`_compiled` has the switch's 151 files), the run above must PASS: the look may not reach the match (2026-12-29: PASS, 240 s after the join).
+
+`-Churn` needs `-BlazeApi` with the Rust servers: without it Blaze has no observer key and refuses every join ("this match takes no joins").
+
 The copies show the game's own screens, as players have them: `otp_match.ps1` and `three_humans.ps1` set
 `NHL_FULLSCREEN_MENU=0`, and Player2 joins from Player1's actions in the room's list (**Join Game Session**). Only the
 switches that drive the RinkSide full-screen lobby turn it on: `-PointerMenu`, `-CustomLobby`, `-SessionGrid` and
@@ -417,7 +438,7 @@ Needs Python 3 (`py`), the dev build, and the Blaze server built with the .NET 8
 | `-StartSlot b` | only start slot b (`out\online-test\blaze-b`, core 16768, api 8083, callback 3941, provider 3738, relays 17650-17700) beside a running `-Slots` rig |
 | `$env:RINKSIDE_OBSERVER_ALIAS=1` | Blaze `ObserverAliasSlot: true` (observers get index 12 so a full 12-player lobby can be watched) |
 | `$env:RINKSIDE_VERSUS_PEER=1` | Blaze `VersusOnGameServer: false` (set by `otp_match.ps1 -PeerTunnel`) |
-| `$env:RINKSIDE_PEER_FAR_MS=<n>` | Blaze `PeerFarMs: <n>` (`otp_match.ps1 -Direct` sets 0: peer hosted whenever the direct probe answers) |
+| `$env:RINKSIDE_PEER_FAR_MS=<n>` | Blaze `PeerFarMs: <n>` (`otp_match.ps1 -Direct` sets 0: peer hosted whenever the direct probe answers); this or `RINKSIDE_TEST_PING_MS` also writes `PeerOnlyOutsideNorthAmerica: false`, as every copy's address is loopback, of no region |
 | `$env:RINKSIDE_TEST_PING_MS=<n>` | Blaze `TestPingMs: <n>` (Rust): the ping `createGame` takes the host to have, 60 or more makes a two-player lobby peer hosted |
 
 The slot port table in the script mirrors `online/blazeserver/Slots.cs`. After start it prints each player's rank,
@@ -483,6 +504,7 @@ All run a build with a scripted pad and print summaries; none take the game-run 
 | `launch_time.ps1` | Boot, tap a button every 0.3 s until the main menu (A at the language picker, START from the legal screen), report game start -> title -> usable main menu from the log via `tools/analysis/launch_time.py`. Params `-GameRoot`, `-Dir` (holds `cache\`, `user\`), `-Exe`, `-Env`, `-Tag`, `-Fresh`, `-TimeoutSec 180`. Screens are found from `NHL_LOG_ASSET_OPENS` lines; menus draw ~60 per frame, main menu 85+ (`[nhl-vk-fps] draws/frame`) |
 | `menu_bench.ps1` | Menu probe run (`NHL_MENU_PROBE=<file>`, `shared/diagnostics/menu_probe.cpp`): walks a fixed route, summarized by `tools/analysis/menu_bench.py`. Params `-GameRoot`, `-Dir`, `-Exe`, `-FpsCap` (144), `-Display 0|1|2` (written into the build's `nhl_enhancements.ini`), `-Runs 3`, `-Tag`, `-Profile`, `-Commands <file>`, `-Env`. Run folder `<Dir>\<tag>-<n>\`; shared cache `<Dir>\cache` |
 | `menu_online_bench.ps1` | One copy signed in to fresh local servers walks Leaderboards (back) and Online Versus Play (back), twice per launch; each press is marked `mark open|back <name>`; summarized by `tools/analysis/menu_press_times.py` (press -> screen usable, needs `NHL_APT_TRACE=1` + `NHL_LOG_ASSET_OPENS=1`) and `tools/analysis/menu_times.py` (load bursts). Params `-GameRoot`, `-Dir`, `-Exe`, `-Blaze`, `-Runs 3`, `-Tag online`, `-FpsCap 144`, `-Commands`, `-Env`, `-AtWelcome` (send `-Commands` while the sign-in welcome screen is still up, no Continue press first: shots and input checks of that screen). The Blaze exe needs `DOTNET_ROOT` when .NET is only in `%USERPROFILE%\.dotnet`, and `python` must be the real interpreter (a `py` shim leaks the match server) |
+| `shader_start_test.ps1` (`-Build`, `-GameRoot`, `-Out` required; exits 1) | The New engine makes its shaders ready at start: first launch, second launch, damaged files, three unfinished launches, a day later; hidden, under a minute; writes `<Out>/result.txt` |
 | `present_probe.ps1` | Frames reaching the screen vs the game's swap counter: runs `bench_playnow.ps1` in its own process, records with PresentMon (`-PresentMon`, default `%USERPROFILE%\tools\presentmon\PresentMon-2.6.0-x64.exe`), samples GPU load, prints `tools/analysis/present_probe_summary.py`'s line (`[nhl-present]`, PresentMon, `[nhl-vk-fps]`, GPU %). Params `-GameRoot`, `-Tag` (both required), `-FpsCap -1`, `-Seconds 15`, `-Env`, `-ExtraArgs` |
 | `logscan.ps1` / `test_logscan.ps1` | `LogMatch` helper (dot-sourced by `otp_match.ps1`, `three_humans.ps1`, `bench_playnow.ps1` ...) and its self-test: compares `LogMatch` with `Select-String` on a log grown in random chunks, handles half-written lines, locked logs, new shorter logs. Prints `ok`/`FAIL` per case and `all passed` |
 
@@ -744,6 +766,11 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
 `--blaze target/release/rinkside-blaze.exe` after `cargo build --release -p rinkside-blaze` (results so far:
 [../servers/blaze-rust-port.md](../servers/blaze-rust-port.md) sections 6 to 9).
 
+- `peer --match <rinkside-match> [--blaze EXE] [--out DIR]` (about a minute, no game copies): which matches are peer
+  hosted, with a real match server and tunnel and scripted games that have accounts, tickets, tunnel sockets and pings of their own; each
+  signs in from a loopback address that `IpRegionsFile` maps to a region. NA+NA, NA+EU both ways, EU+EU, EU+South America, unknown,
+  direct slower, gone or not needed, HUT, a lobby, a lobby one player left, no game server, the rule off, the built-in and a missing table.
+  `peer.json`, each server's log and config, `regions.txt`. Needs `rinkside-relay` beside the Blaze exe.
 - `conformance [--blaze EXE] [--out DIR]` (about 200 s, 227 checks): server A (redirector, observer key, slot `a`, drain file,
   redirect target file) is checked for the redirect (no file, port, ip:port, bad file), routing errors
   (`ERR_COMPONENT_NOT_FOUND`, `ERR_COMMAND_NOT_FOUND`, an SDK stub), the game's sign-in (preAuth, xboxLogin with its
@@ -816,7 +843,7 @@ Build only this crate: `cargo build --release -p rinkside-blaze-harness` in `onl
 - `hutcards` (15 s, needs PostgreSQL; part of `conformance --db`): head coach cards (name, picture, boosts, rarity, a squad's own coach,
   the auction search), Change Team cards (applied, refused, sold, a new card set), Equip Best Team, the Jerseys and Logos searches and that every card is sent with all its stats and strings.
 - `hutmarket` (20 s, needs PostgreSQL; part of `conformance --db`): the auction house (bids, Buy Now, card offers, each
-  refusal's error, a card re-rated while listed), that a traded card is the same to both clubs before and after, and that every Single Player opponent has 18 skaters and 2 goalies,
+  refusal's error, a card re-rated while listed), that a traded card is the same to both clubs before and after, every filter of the Search screen as the game sends it (quality, nationality, position, league, team, prices, item types, pages), and that every Single Player opponent has 18 skaters and 2 goalies,
   with clubs whose lineup is broken in six ways.
 - `hutreset` (under a minute, needs PostgreSQL; part of `conformance --db`): a server start on an older `ClubsGeneration` deletes
   every club, and a new one gets its coins, starter pack, squad and market.

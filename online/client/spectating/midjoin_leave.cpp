@@ -52,6 +52,10 @@ bool OpponentsLeft() {
 // The user record of (r4 team, r5 lineup slot), 0 when there is none.
 extern "C" REX_FUNC(sub_8313DFB8) {
   const uint32_t team = ctx.r4.u32, slot = ctx.r5.u32, gd = REX_LOAD_U32(kGameData);
+  if (nhl::midjoin::Scouting()) {
+    ctx.r3.u64 = nhl::midjoin::ScoutedUser(base, slot);
+    return;
+  }
   __imp__sub_8313DFB8(ctx, base);
   if (!g_dropping || !gd || team > 1 || slot > 5) return;
   const uint32_t lineup = REX_LOAD_U32(gd + 0x68 + 4 * team);

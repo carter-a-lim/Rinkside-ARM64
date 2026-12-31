@@ -960,9 +960,15 @@ bool DrawSideBoard(FrontArt& art, const FrontFields& fields, const std::string& 
   c.header("SIDE SELECT", user);
   const bool three = nhl::online::ThreeOnThree();
   if (nhl::online::OnlineTeamPlay()) {
-    c.crimson(241, 30, 89, 42);
-    c.headline(285, 51, 29, c.white, three ? "3v3" : "5v5", 74);
-    c.label(351, 51, 19, c.muted, std::to_string(players) + (players == 1 ? " player" : " players"), 148);
+    const bool arcade = nhl::online::ArcadeThrees();
+    if (arcade) {
+      c.gradient(241,30,190,42,IM_COL32(7,62,147,255),IM_COL32(0,120,184,255));
+      c.headline(336,51,27,c.white,"THREES ARCADE",172);
+    } else {
+      c.crimson(241, 30, 89, 42);
+      c.headline(285, 51, 29, c.white, three ? "3v3" : "5v5", 74);
+    }
+    c.label(arcade ? 451 : 351, 51, 19, c.muted, std::to_string(players) + (players == 1 ? " player" : " players"), 148);
     if (nhl::online::FormatHost()) {
       c.card(529, 22, 222, 58, c.paper, 8);
       c.command(560, 51, "select", "Lobby setup", 184);
@@ -1199,38 +1205,37 @@ bool SessionRoom(const std::string& screen) {
 void DrawSessions(FrontCanvas& c, const std::string& screen, const std::string& user) {
   const auto grid = online::RoomSessions();
   const int count = int(grid.games.size());
-  constexpr int columns = online::kRoomColumns, pageSize = columns * 2;
-  const int first = grid.selected/pageSize*pageSize;
+  constexpr int columns = online::kRoomColumns;
+  const bool split = grid.split();
   c.header(screen,user);
-  c.label(60,136,21,c.muted,"OPEN SESSIONS",325,false,g_menu_bold);
-  if (count) {
-    const std::string pages = count > pageSize ? "Page " + std::to_string(1+first/pageSize) + "   /   " +
-          std::to_string((count+pageSize-1)/pageSize) : std::to_string(count) + (count == 1 ? " session" : " sessions");
-    c.label(1220,136,19,c.muted,pages,330,false,g_menu_bold,true);
-  } else {
+  if (!count) {
+    c.label(60,136,21,c.muted,"OPEN SESSIONS",325,false,g_menu_bold);
     c.card(60,168,1160,410,c.paper,12);
     c.d->PushClipRect(c.at(60,168),c.at(1220,578),true);
     c.d->AddCircle(c.at(640,365),285*c.s,IM_COL32(150,24,48,12),128,8*c.s);
     c.box(60,364,1160,4,IM_COL32(150,24,48,10));
     c.headline(640,324,57,c.ink,grid.loaded ? "No open sessions" : "Finding sessions",960);
     if (grid.loaded) {
-      c.label(640,394,23,c.muted,"Create a 3v3 or 5v5 game. Invite friends from Side Select.",955,true);
+      c.label(640,394,23,c.muted,"Create a 3v3, 5v5 or Threes Arcade session. Invite friends from Side Select.",955,true);
     }
     c.d->PopClipRect();
   }
-  for (int i=first; i<std::min(count,first+pageSize); ++i) {
+  const ImU32 blue = IM_COL32(7,76,155,255), orange = IM_COL32(255,125,34,255);
+  auto session = [&](int i, int slot, float top) {
     const auto& game = grid.games[i];
     const bool selected = grid.selected == i;
-    const float w = 376, h = 201;
-    const float x = 60 + (i-first)%columns*(w+16);
-    const float y = 168 + (i-first)/columns*218;
+    const float w = 376, h = split ? 186 : 201;
+    const float x = 60 + slot%columns*(w+16);
+    const float y = top + slot/columns*218;
     const ImU32 fg = selected ? c.white : c.ink, sub = selected ? c.ice : c.muted;
-    if (selected) {
-      c.raised(x,y,w,h);
-      c.crimson(x,y,w,h);
-    } else {
-      c.gradient(x,y,w,h,c.paper,c.paper2);
-    }
+    const ImU32 accent = game.arcade ? blue : c.red;
+    if (selected) c.raised(x,y,w,h);
+    if (game.arcade) {
+      if (selected) c.gradient(x,y,w,h,blue,IM_COL32(0,116,175,255));
+      else c.gradient(x,y,w,h,c.paper,IM_COL32(209,238,255,255));
+      c.box(x,y,6,h,orange);
+    } else if (selected) c.crimson(x,y,w,h);
+    else c.gradient(x,y,w,h,c.paper,c.paper2);
     c.d->PushClipRect(c.at(x,y),c.at(x+w,y+h),true);
     const ImU32 rink = selected ? IM_COL32(255,255,255,45) : IM_COL32(86,64,73,27);
     const float mid = y+h*.43f, r = h*.35f, cx = x+w-r*.53f;
@@ -1240,18 +1245,32 @@ void DrawSessions(FrontCanvas& c, const std::string& screen, const std::string& 
     const float pad = 24;
     c.label(x+pad,y+pad+7,18,sub,game.live ? "IN PROGRESS  "+game.state : "SESSION  "+std::to_string(game.id),
             w-2*pad,false,g_menu_bold);
-    c.label(x+pad,mid,79,selected ? fg : c.red,game.three ? "3v3" : "5v5",w*.6f,false,g_front_display);
+    c.label(x+pad,mid,game.arcade ? 48 : 72,selected ? fg : accent,
+            game.arcade ? "THREES ARCADE" : game.three ? "3v3" : "5v5",w-2*pad,false,g_front_display);
     const float textY = y+h-pad-29;
     c.label(x+pad,textY,20,fg,std::to_string(game.players)+" / "+std::to_string(game.capacity)+" players",
             w*.48f,false,g_menu_bold);
     c.label(x+w-pad,textY,18,sub,std::to_string(game.open)+" open",w*.4f,false,nullptr,true);
     const float step = (w-2*pad)/game.capacity;
     for (int j=0;j<game.capacity;++j)
-      c.box(x+pad+step*j,y+h-pad-5,step-4,6,j<game.players ? (selected ? fg : c.red) :
+      c.box(x+pad+step*j,y+h-pad-5,step-4,6,j<game.players ? (selected ? fg : accent) :
             selected ? IM_COL32(255,255,255,82) : c.divider);
     c.d->PopClipRect();
     if (c.hover(x,y,w,h)) pointer = {kPadA,nullptr,-1,game.id};
-  }
+  };
+  auto section = [&](int begin, int end, float y, bool arcade) {
+    if (begin == end) return;
+    const int size = end-begin, pageSize = columns*(split ? 1 : 2);
+    const int page = grid.selected >= begin && grid.selected < end ? (grid.selected-begin)/pageSize : 0;
+    const int first = begin + page*pageSize;
+    const std::string pages = size > pageSize ? "Page " + std::to_string(page+1) + "   /   " +
+          std::to_string((size+pageSize-1)/pageSize) : std::to_string(size) + (size == 1 ? " session" : " sessions");
+    c.label(60,y,21,arcade ? blue : c.muted,arcade ? "THREES ARCADE" : split ? "EASHL DROP-IN" : "OPEN SESSIONS",325,false,g_menu_bold);
+    c.label(1220,y,19,c.muted,pages,330,false,g_menu_bold,true);
+    for (int i=first; i<std::min(end,first+pageSize); ++i) session(i,i-first,y+(split ? 22 : 32));
+  };
+  section(0,grid.regular,136,false);
+  section(grid.regular,count,split ? 380 : 136,true);
   if (count) c.command(60,663,"a","Join session",194);
   c.command(count ? 267 : 60,663,"x","Create session",208);
   c.command(490,663,"b","Back",120);
@@ -1329,7 +1348,7 @@ bool DrawOnlineMenu(FrontCanvas& c, const FrontFields& fields, const std::string
     card(60,661,!second);
     card(738,482,second);
     c.headline(390,289,76,second ? c.red : c.white,selected,574);
-    c.label(390,365,22,second ? c.ink : c.white,"Browse open 3v3 and 5v5 sessions",570,true);
+    c.label(390,365,22,second ? c.ink : c.white,"Browse 3v3, 5v5 and Threes Arcade sessions",570,true);
     c.box(346,413,88,4,second ? c.red : c.white);
     c.headline(979,289,58,second ? c.white : c.red,"Custom lobby",430);
     c.label(979,365,22,second ? c.white : c.ink,"Create a separate room for your group",432,true);

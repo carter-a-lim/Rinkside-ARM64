@@ -17,13 +17,28 @@
 #include "generated/default/nhllegacy_init.h"
 #include "shared/runtime/guard_helpers.h"
 
+// A successful region query can race a free, even on a cache miss.
+static bool ReadListWord(uint8_t* base, uint32_t guest, uint32_t& word) {
+#if defined(_WIN32)
+  __try {
+#endif
+    word = REX_LOAD_U32(guest);
+    return true;
+#if defined(_WIN32)
+  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                               : EXCEPTION_CONTINUE_SEARCH) {
+    return false;
+  }
+#endif
+}
+
 // --- A list's last element (offline 32-team league menus, 0.30.0: koi) ---
 // sub_827992A8(list), a list container's vtable +56: the first node at list +4, each node's next at
 // node +4; answers the last node's +12, or 0 when the list is empty. A container iterator calls it
 // (sub_8279ECD8's bctrl 0x8279F0B4) and already handles 0 (its status 21). One report read a node's
 // next of 01000000, unmapped memory, so the list had been overwritten or freed: an access violation
 // reading guest 01000004. A link into unmapped memory now ends the walk with 0 and logs the list and
-// the link (to find who corrupts it); readable links cost one VirtualQuery per memory region.
+// the link (to find who corrupts it). Cache a few readable regions for a short burst of walks.
 // NHL_LIST_GUARD=0 turns it off; NHL_TEST_BAD_LIST_LINK=<n> (rig): the n-th walk from that iterator
 // (return 0x8279F0B8) of a list with a node sees a link of 01000000.
 REX_EXTERN(__imp__sub_827992A8);
@@ -34,13 +49,22 @@ extern "C" REX_FUNC(sub_827992A8) {
     __imp__sub_827992A8(ctx, base);
     return;
   }
-  // The last committed, readable host region this thread saw, kept across walks: this runs for every
-  // list the game walks (menus walk many a frame), and a VirtualQuery per walk delayed the menus'
-  // input. A region freed after it was seen would fault as before the guard, no worse.
-  thread_local uintptr_t lo = 0, hi = 0;
+  // The list header and nodes can alternate between different regions. Keeping
+  // only the last one makes almost every link a system call on large rosters.
+  // Keep ranges only (never nodes or results) and periodically recheck them.
+  struct Region { uintptr_t lo, hi; };
+  struct Regions {
+    Region entries[8]{};
+    unsigned cursor = 0;
+    uint8_t walks = 0;
+  };
+  static thread_local Regions recent;
+  if (++recent.walks == 0) recent = {};
   auto readable = [&](uint32_t guest) {
     const uintptr_t host = uintptr_t(base + guest + REX_PHYS_HOST_OFFSET(guest));
-    if (host >= lo && host + 4 <= hi) return true;
+    for (const auto& range : recent.entries)
+      if (host >= range.lo && host + 4 <= range.hi) return true;
+    uintptr_t lo, hi;
 #if defined(__APPLE__)
     // On Darwin the SDK reports the bytes remaining from the queried address.
     size_t remaining = 0;
@@ -58,22 +82,31 @@ extern "C" REX_FUNC(sub_827992A8) {
     lo = uintptr_t(mbi.BaseAddress);
     hi = lo + mbi.RegionSize;
 #endif
-    return host + 4 <= hi;
+    if (host + 4 > hi) return false;
+    recent.entries[recent.cursor++ % 8] = {lo, hi};
+    return true;
   };
   const uint32_t list = ctx.r3.u32;
   {
     static std::atomic<bool> first{false};
-    if (!first.exchange(true)) REXLOG_INFO("[null-guard] list last-element guard first walked a list (from {:08X})", uint32_t(ctx.lr));
+    if (!first.load(std::memory_order_relaxed) && !first.exchange(true))
+      REXLOG_INFO("[null-guard] list last-element guard first walked a list (from {:08X})", uint32_t(ctx.lr));
   }
   if (!readable(list + 4)) {
     __imp__sub_827992A8(ctx, base);  // not a list we can vouch for: as before
     return;
   }
-  uint32_t node = REX_LOAD_U32(list + 4);
+  uint32_t node;
+  if (!ReadListWord(base, list + 4, node)) {
+    recent = {};
+    ctx.r3.u64 = 0;
+    return;
+  }
   bool injected = false;
   if (uint32_t(ctx.lr) == 0x8279F0B8) {
     static std::atomic<bool> seen{false};
-    if (!seen.exchange(true)) REXLOG_INFO("[null-guard] list last-element first asked by the container iterator (list {:08X})", list);
+    if (!seen.load(std::memory_order_relaxed) && !seen.exchange(true))
+      REXLOG_INFO("[null-guard] list last-element first asked by the container iterator (list {:08X})", list);
   }
   if (node && test > 0 && uint32_t(ctx.lr) == 0x8279F0B8) {  // the reports' caller, which handles 0
     static std::atomic<int> walks{0};
@@ -82,15 +115,18 @@ extern "C" REX_FUNC(sub_827992A8) {
   int steps = 0;
   while (node) {
     uint32_t next = 0;
-    const bool ok = !injected && (node & 3) == 0 && readable(node + 4);
-    if (ok) next = REX_LOAD_U32(node + 4);
+    const bool ok = !injected && (node & 3) == 0 && readable(node + 4) &&
+                    ReadListWord(base, node + 4, next);
     const bool bad_next = injected || (ok && next && ((next & 3) || !readable(next + 4)));
     if (!ok || bad_next) {
+      recent = {};
+      uint32_t vtable = 0;
+      if (readable(list)) ReadListWord(base, list, vtable);
       static std::atomic<int> logged{0};
       if (logged.fetch_add(1) < 8)
         REXLOG_WARN("[null-guard] list {:08X} (vtable {:08X}, from {:08X}): node {} {:08X} links to {:08X}, unmapped{}; "
                     "answered no last element",
-                    list, REX_LOAD_U32(list), uint32_t(ctx.lr), steps, node, injected ? 0x01000000u : next,
+                    list, vtable, uint32_t(ctx.lr), steps, node, injected ? 0x01000000u : next,
                     injected ? " (test)" : "");
       ctx.r3.u64 = 0;
       return;

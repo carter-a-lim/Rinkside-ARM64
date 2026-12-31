@@ -33,6 +33,10 @@ struct ConvertOptions {
   // Build a compute shader that runs the same program on given registers and stores its results, for checking.
   // Textures read as 0.
   bool test = false;
+  // Metal Direct binds each sampled texture and sampler at its use index.
+  bool per_draw_textures = false;
+  // The encoder may select this variant only when the guest alpha test always passes.
+  bool omit_alpha_test = false;
 };
 
 // Per texture values the shader needs next to the image.

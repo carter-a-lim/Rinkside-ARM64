@@ -331,6 +331,7 @@ pub fn run(exe: &Path, out: &Path, db: bool) -> Json {
         let _ = c.call("UtilComponent.ping", &Struct::new());
     }
     std::thread::scope(|s| {
+        s.spawn(|| report.section("Arcade Drop-In", || crate::lobby::arcade_drop_in(&report, core, &fake)));
         s.spawn(|| report.section("club searches, 3v3 and 5v5", || crate::lobby::club_formats(&report, core, &fake)));
         s.spawn(|| report.section("practice searches", || crate::lobby::practices(&report, core)));
         s.spawn(|| report.section("away guest", || {

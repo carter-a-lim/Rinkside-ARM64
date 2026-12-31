@@ -35,7 +35,7 @@
  // The CAMetalLayer drawable format.
  constexpr MTLPixelFormat kDrawablePixelFormat = MTLPixelFormatBGRA8Unorm;
  // The MetalFX scaler's output format, 10bpc like the Vulkan presenter's
-@@ -203,13 +220,34 @@
+@@ -203,13 +220,36 @@
    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
    // We only render into the drawable and present it (no readback/sampling).
    layer.framebufferOnly = YES;
@@ -58,7 +58,9 @@
 +    // Keep the drawable at the game resolution plus any letterboxing.
 +    // Core Animation fits it to the view. Never enlarge smaller drawables.
 +    const char* scale = std::getenv("REX_GPU_RESOLUTION_SCALE_X");
-+    const CGFloat factor = scale && std::string_view(scale) == "2" ? 2 : 1;
++    const char* intermediate = std::getenv("RINKSIDE_METAL4_1080P");
++    const CGFloat factor = intermediate && std::string_view(intermediate) == "1"
++                               ? 1.5 : (scale && std::string_view(scale) == "2" ? 2 : 1);
 +    const CGFloat ratio = std::max(1280 * factor / drawable.width,
 +                                   720 * factor / drawable.height);
 +    if (ratio < 1) {
@@ -72,7 +74,7 @@
 
    {
      std::lock_guard<std::mutex> lock(surface_mutex_);
-@@ -219,8 +257,8 @@
+@@ -219,8 +259,8 @@
      surface_connected_at_ = std::chrono::steady_clock::now();
    }
 
@@ -83,7 +85,7 @@
    is_vsync_implicit_out = true;
    return SurfacePaintConnectResult::kSuccess;
  }
-@@ -644,13 +682,24 @@
+@@ -644,13 +684,24 @@
      GuestOutputPaintFlow flow = GetGuestOutputPaintFlow(
          guest_output_properties, drawable_width, drawable_height,
          kMaxRenderTargetSize, kMaxRenderTargetSize, guest_output_paint_config);

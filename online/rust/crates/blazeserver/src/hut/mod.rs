@@ -10,12 +10,19 @@
 pub mod best;
 pub mod coach;
 pub mod daily;
+pub mod lineup;
+pub mod lineup_math;
 pub mod offline;
 pub mod outside;
 pub mod config;
 pub mod packs;
 pub mod schema;
 pub mod seasons;
+pub mod site;
+pub mod web;
+pub mod web_lineup;
+pub mod web_sell;
+pub mod web_team;
 pub mod statics;
 pub mod store;
 pub mod trade;
@@ -129,6 +136,8 @@ pub struct Club {
     /// The jerseys and logos were put back in the collection (once a club in this process).
     pub kits_checked: bool,
     pub started: Option<u32>,
+    /// The website's last change (site_rev) of the squad the game has read; None: not read from this server yet.
+    pub squad_rev: Option<i64>,
     /// The game being played is online (matchRegisterStart): it pays its awards x Values[1] %.
     pub online: bool,
     /// The last tournament eligibility check (trnmnt 908): its tournament and time.
@@ -153,6 +162,8 @@ pub struct Hut {
     /// those counts for leagues 0-15 only: one of the PWHL's league (16) zeroes every league's count.
     pub league_ids: Vec<i32>,
     pub clubs: Mutex<HashMap<i64, Club>>,
+    /// This server's start, as a site_rev.
+    pub began: i64,
     /// Each club's head coach boosts as last read (coach.rs); a card read adds its owner's.
     pub coaches: Mutex<HashMap<i64, [i32; coach::VALUES]>>,
     /// The static card tables in memory (statics.rs).
@@ -266,6 +277,7 @@ async fn try_start(db: &Arc<Db>, cfg: &Config) -> Result<Hut, String> {
         coach_cards,
         league_ids,
         clubs: Mutex::default(),
+        began: crate::db::now() * 1_000_000,
         coaches: Mutex::default(),
         statics: tokio::sync::Mutex::new(Arc::new(statics)),
     })

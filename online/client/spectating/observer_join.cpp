@@ -87,6 +87,8 @@ uint32_t g_hold_logged = 0;
 std::optional<nhl::c1::Checkpoint> g_c1;
 std::atomic<bool> g_entry_pending{false}, g_force_pending{false}, g_restore_pending{false};
 uint32_t g_x_index = 0;  // this copy's record index at X's first frame
+uint32_t g_paused = 0;   // the feeder's thread: records still to leave out after X (PausedRecords)
+bool g_at_r = false;     // the feeder's thread: after them, on the players' R until this copy has restored
 // Until when a spectator's intermission screens get A taps (steady ms; sim thread writes).
 std::atomic<int64_t> g_confirm_until{0};
 constexpr uint32_t kXWindow = 48;  // records either side of X's index searched for X
@@ -240,15 +242,62 @@ void JoinReset() {
   g_match_runs = false;
   if (!g_on) return;
   g_step = Step::kPreGame;
-  g_n_first = g_hold_logged = 0;
+  g_n_first = g_hold_logged = g_paused = 0;
+  g_at_r = false;
   g_at = g_at_n = 0;
   g_trail = {};
   g_c1.reset();
   g_entry_pending = g_force_pending = g_restore_pending = false;
 }
 
+// X is the next record the sim takes.
+static JoinAct StartAtX() {
+  g_paused = PausedRecords(g_c1->x, g_c1->r);
+  g_at_r = g_paused != 0;
+  if (g_paused)
+    REXLOG_INFO("[join] the players paused between X {} and R {}: leaving out {} records", g_c1->x, g_c1->r, g_paused);
+  g_step = Step::kAtX;
+  g_entry_pending = true;
+  return JoinAct::kPush;
+}
+
+// A spectator out of step comes back at the players' next faceoff by itself only while its own match waits for one
+// (SYNCHING). In open play it went past theirs (game 13654, 2026-12-30: 40 s lost), so there it joins again at X. It
+// runs half a second behind meanwhile, for the checkpoint comes about 100 ms after its X.
+static JoinAct ResyncGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
+  constexpr uint32_t kBehind = 15;
+  if (n != g_at_n) {
+    g_at_n = n;
+    std::copy(g_trail.begin() + 1, g_trail.end(), g_trail.begin());
+    g_trail.back() = nhl::probe::RecordHash(REX_RAW_ADDR(merged));
+  }
+  if (!OutOfStep() || nhl::midjoin::Playing()) return JoinAct::kPush;
+  if (LiveTick() < n + kBehind) return JoinAct::kHold;
+  if (!AllValidHave(base, merged + 0xC, 0x10)) return JoinAct::kPush;
+  auto c = nhl::c1::Parse(NewestSnap());
+  if (!c || c->trail != g_trail) return JoinAct::kPush;
+  if (queued) return JoinAct::kHold;
+  const uint32_t game = REX_LOAD_U32(kCurrentGame), state = REX_LOAD_U32(kSitcom);
+  if (state == kSynching || !game || REX_LOAD_U32(game + 0x2C) > 2) return JoinAct::kPush;
+  REXLOG_INFO("[join] out of step: starting again from the players' faceoff X {} (SITCOM {} here)", c->x, state);
+  g_c1 = std::move(c);
+  return StartAtX();
+}
+
 JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
-  if (!g_on || g_step == Step::kAtX || g_step == Step::kLive) return JoinAct::kPush;
+  if (g_paused) {
+    --g_paused;
+    return JoinAct::kSkip;
+  }
+  if (g_at_r) {
+    // One record or two to the restore, by the flags in them (run pf3: one, with a counter that says two at a plain
+    // faceoff). So R goes in until this copy has restored, and the next record is the players' next.
+    if (g_step == Step::kAtX) return queued ? JoinAct::kHold : JoinAct::kPushAgain;
+    g_at_r = false;
+    return JoinAct::kSkip;
+  }
+  if (!g_on || g_step == Step::kAtX) return JoinAct::kPush;
+  if (g_step == Step::kLive) return ResyncGate(base, n, merged, queued);
   // Asked again for a record it held: counted once.
   if (n != g_at_n) {
     if (!g_n_first) g_n_first = n;
@@ -307,9 +356,7 @@ JoinAct JoinGate(uint8_t* base, uint32_t n, uint32_t merged, uint32_t queued) {
 #else
   REXLOG_INFO("[join] X {}, records up to it: {:08x}", g_c1->x, fmt::join(g_trail, " "));
 #endif
-  g_step = Step::kAtX;
-  g_entry_pending = true;
-  return JoinAct::kPush;
+  return StartAtX();
 }
 
 // Period ends (f5 finding 6; runs relay-3diag, full-2). STORYTELLER hands the FE the callback
@@ -383,6 +430,7 @@ extern "C" REX_FUNC(sub_83426430) {
     nhl::c1::TakeRatings(ctx, base, *g_c1);
     Load(base, ctx.r3.u32);
     g_step = Step::kLive;
+    nhl::observer::InStep();
     loaded = true;
   }
   g_join_restore = loaded;

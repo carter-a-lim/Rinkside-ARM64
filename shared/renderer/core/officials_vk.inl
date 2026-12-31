@@ -3,12 +3,17 @@
 
 // Shared by the Vulkan and Metal command processors. Only the SDK types,
 // memory reads and direct draw entry points differ between the two ports.
-#ifdef NHL_METAL_OFFICIALS
+#if defined(NHL_METAL4_OFFICIALS)
+namespace rex::gpu::metal {
+namespace crew_gpu = rex::xenos;
+using CrewProcessor = Metal4Officials;
+#elif defined(NHL_METAL_OFFICIALS)
 namespace rex::graphics::metal {
 namespace crew_gpu = rex::xenos;
 using CrewProcessor = MetalCommandProcessor;
 #else
 #include "online/client/match/scorer_banner.h"
+#include "offline/presentation/referee.h"
 namespace nhl::graphics {
 namespace crew_gpu = rex::graphics::xenos;
 using CrewProcessor = NhlVkCommandProcessor;
@@ -19,7 +24,12 @@ struct CrewProcessor::Officials {
   using Scene = nhl::officials::Scene;
 #ifdef NHL_METAL_OFFICIALS
   using IndexBufferInfo = IndexBuffer;
+#ifdef NHL_METAL4_OFFICIALS
+  using Shader = Metal4Officials::Shader;
+#else
   using Shader = rex::gpu::Shader;
+#endif
+  using Registers = crew_gpu::RegisterFile;
   using Texture = crew_gpu::TextureFetch;
   using Memory = rex::kernel::GuestAddressSpace;
   static constexpr auto physical = rex::kernel::kSystemHeapPhysical;
@@ -39,6 +49,7 @@ struct CrewProcessor::Officials {
     cp.IssueDrawDirect(type, count, indices, major);
   }
 #else
+  using Registers = rex::graphics::RegisterFile;
   using Texture = crew_gpu::xe_gpu_texture_fetch_t;
   using Memory = rex::memory::Memory;
   using Shader = rex::graphics::Shader;
@@ -1039,7 +1050,7 @@ struct CrewProcessor::Officials {
     active = true;
   }
 
-  unsigned in_view(const rex::graphics::RegisterFile& regs) const {
+  unsigned in_view(const Registers& regs) const {
     if (playback || regs[0x2104] != 15) return visible;
 #ifndef NHL_METAL_OFFICIALS
     if (!nhl::frame_pacing::InGameplay()) return visible;
@@ -1059,7 +1070,7 @@ struct CrewProcessor::Officials {
 
   // The SDK primitive processor reads the three DMA registers directly,
   // including the vertex count and index address, even on indexed draws.
-  static void snapshot(const rex::graphics::RegisterFile& regs, Part& part) {
+  static void snapshot(const Registers& regs, Part& part) {
     std::memcpy(part.flags, &regs[0x4900], sizeof(part.flags));
     std::memcpy(part.vsdata, &regs[0x4040], sizeof(part.vsdata));
     std::memcpy(part.psdata, &regs[0x4400], sizeof(part.psdata));
@@ -1148,10 +1159,28 @@ struct CrewProcessor::Officials {
     previous = 0;
     rink_pass = false;
     prepare(bones);
+#ifdef NHL_METAL4_OFFICIALS
+    // These CPU writes occur inside a packet batch, before Direct next
+    // consumes write-watch notifications. Upload this frame's poses now.
+    if (active || first_angle) cp.live_.MemoryWritten(page << 12, kPaletteBytes);
+#endif
   }
 
+  // Keep the native referee and shadow for the entire announcement
+  // pass. Preserve the crew cache and replay history across this cut.
+  uint64_t checked_swap = ~uint64_t{0};
+  bool announcement = false;
   bool handle(CrewProcessor& cp, crew_gpu::PrimitiveType type, unsigned count,
               IndexBufferInfo* indices, bool major) {
+    if (checked_swap != swaps(cp)) {
+      checked_swap = swaps(cp);
+#ifdef NHL_METAL_OFFICIALS
+      announcement = officials_host.load(std::memory_order_acquire)->announcement();
+#else
+      announcement = nhl::referee::OnCamera();
+#endif
+    }
+    if (announcement) return false;
     auto& regs = *cp.register_file_;
     const auto bones = regs.GetTextureFetch(16);
     const auto shader = shader_hash(cp.active_vertex_shader_);
@@ -1294,7 +1323,16 @@ struct CrewProcessor::Officials {
       if (!playback) {
         // Keep the last known good uniform across incomplete bindings
         // during the transition into and out of broadcast replays.
-        if (k == 1 && !uniform(regs.GetTextureFetch(1))) return active && !original();
+        if (k == 1) {
+          const auto shirt = regs.GetTextureFetch(1);
+#ifdef NHL_METAL4_OFFICIALS
+          const bool changed = source != shirt.base_address;
+#endif
+          if (!uniform(shirt)) return active && !original();
+#ifdef NHL_METAL4_OFFICIALS
+          if (changed) cp.live_.MemoryWritten((page << 12) + kPaletteBytes, kJerseyBytes);
+#endif
+        }
         auto& part = parts[k];
         part.vs = cp.active_vertex_shader_;
         part.ps = cp.active_pixel_shader_;
@@ -1321,4 +1359,4 @@ struct CrewProcessor::Officials {
   }
 };
 
-}  // namespace nhl::graphics or rex::graphics::metal
+}  // namespace of the active graphics backend

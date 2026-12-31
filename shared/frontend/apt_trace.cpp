@@ -1,4 +1,5 @@
 // Dispatch guest menu events even when optional trace logging is off.
+#include "offline/threes/lineup.h"
 #include "online/client/network/online.h"
 #include "generated/default/nhllegacy_init.h"
 #include "offline/franchise/live_start.h"
@@ -27,6 +28,7 @@ REX_HOOK_RAW(sub_833FBEA0) {
 #if defined(__APPLE__) || defined(NHL_HAVE_VULKAN_BACKEND)
     nhl::live::Screen(ctx, base, std::string_view(t, strnlen(t, 400)));
 #endif
+    nhl::threes::Menu(std::string_view(t, strnlen(t, 400)));
     nhl::online::OnAptTrace(std::string_view(t, strnlen(t, 400)));
     nhl::midjoin::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the screen a joiner has up
     nhl::level_card::OnAptTrace(std::string_view(t, strnlen(t, 400)));  // the post-match level card

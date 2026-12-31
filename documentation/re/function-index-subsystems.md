@@ -12,7 +12,7 @@ No guest function address appears in file I/O code (for example `shared/filesyst
 - `online/client/hut/online_lineup.cpp` (7): 82F76A38, 82F7A7E8, 82F7B0E0, 82F82470, 82FC9240, 82FDCB58, 83502318
 - `online/client/hut/uniforms.cpp` (11): 82478EB8, 8247AE78, 826EB708, 826EBA18, 826EF3E0, 826F0128, 826F2770, 82F720E0, 82F999C8, 82F999D0, 82FE5670
 - `online/client/match/live_score.cpp` (1): 829B3D70
-- `online/client/match/period_length.cpp` (2): 831ECC80, 831ED210
+- `online/client/match/period_length.cpp` (5): 831ECC80, 831ED210, 83475D50, 83475E08, 83480C10
 - `online/client/match/roster_sync.cpp` (11): 827AE8F8, 828ADFD8, 82A08100, 82A08410, 82A14F40, 82A150B8, 82A15228, 82BB6F98, 82BB7F58, 8314E1A0, 831E74F8
 - `online/client/match/tuner_check.cpp` (3): 82BCB360, 82BCB3C0, 82BCB480
 - `online/client/network/datagrams.cpp` (2): 82595A78, 82595D48
@@ -69,6 +69,7 @@ No guest function address appears in file I/O code (for example `shared/filesyst
 - `lobby_pictures.h` (2): 825AF500, 825AF628
 - `online/otp_card.cpp` (7): 82465270, 82478EB8, 8247AE78, 826EF6F8, 8326ED88, 8326EDE8, 832D6D90
 - `menu_probe.cpp` (4): 826FBD68, 828A0360, 82996650, 8299B4A8
+- `shared/gameplay/skater_overall.cpp` (2): 82A5D530, 82A61210
 - `pro_unlocks.cpp` (9): 82958E68, 82966270, 82A392B0, 82A5E638, 82ABC138, 82BC1740, 82BC2238, 82BC2B48, 82BC2B98
 - `script_stack_guard.cpp` (6): 82483F48, 82485268, 82489A18, 8248CC38, 8249F0C0, 8249F160
 - `spectate_ui.cpp` (4): 824963E8, 824968A8, 82496950, 82497A98
@@ -81,6 +82,10 @@ No guest function address appears in file I/O code (for example `shared/filesyst
 - `sim_pass.h` (4): 828ADFD8, 83323B10, 83326280, 8340A670
 - `sim_rng.cpp` (2): 82775F58, 8313E798
 - `sim_sync_jobs.cpp` (8): 826FF030, 826FFA00, 826FFB50, 826FFBA8, 828ADFD8, 82E54AC0, 82E56D98, 8340A670
+
+## Roster database
+
+- `shared/performance/roster_query.h` (5): 8279AE00, 8279BE00, 827A9AF8, 827AAB80, 827AAE40
 
 ## Simulation (game rules)
 
@@ -108,7 +113,7 @@ No guest function address appears in file I/O code (for example `shared/filesyst
 - `online/desync_trace.cpp` (4): 8320EDB0, 83210970, 835443F8, 83557E38
 - `online/probe.cpp` (11): 82583288, 828A0360, 828ADFD8, 8313A8B8, 8313E540, 83371880, 83438728, 8360B3C0, 8360E098, 8360E5B0, 8360E7D8
 - `online/probe.h` (2): 828A0360, 828ADFD8
-- `online/probe_digest.cpp` (3): 8336B510, 834006B8, 83475E08
+- `online/probe_digest.cpp` (2): 8336B510, 834006B8
 
 ## Audio
 

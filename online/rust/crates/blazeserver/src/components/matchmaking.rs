@@ -15,7 +15,7 @@ use crate::log::{log_info, log_warn};
 use crate::net::dispatch::{Answer, Fail, ERR_SYSTEM};
 use crate::net::Conn;
 use crate::state::games::{self, *};
-use crate::state::{ranked, Player, Server};
+use crate::state::{ranked, regions, Player, Server};
 
 /// The rules two searches (or a search and an open game) must agree on.
 const MATCH_RULES: [&str; 4] = ["OSDK_gameMode", "OSDK_rosterVersion", "ClubRules", "ClubIDPractice"];
@@ -241,6 +241,9 @@ fn open_for(srv: &Server, gm: &Gm, g: &Game, q: &Queued) -> bool {
     if matches!(rule(&q.req, "OSDK_gameMode").as_str(), "5" | "6") || g.member_by_id(q.player.id()).is_some() {
         return false;
     }
+    if super::game_manager::region_refuses(srv, g, &q.player) {
+        return false;
+    }
     // A Versus lobby whose opponent left team select may have nobody at the controller.
     if g.members.iter().any(|m| gm.split.contains_key(&m.player.conn.id)) || d.game_attribs.is_none() {
         return false;
@@ -363,13 +366,18 @@ fn worth_another_probe((direct, a, b): (i32, i32, i32), far: i32) -> bool {
     direct < 0 && plays_direct((0, a, b), far)
 }
 
-/// `PeerIfFar`: peer hosted when a player is far from the server (PeerWhenFaster, PeerFarMs); else
-/// the game server. Takes up to a few seconds.
+/// `PeerIfFar`: peer hosted when both players are outside North America (PeerOnlyOutsideNorthAmerica)
+/// and one is far from the server (PeerWhenFaster, PeerFarMs); else the game server. Takes up to a few seconds.
 async fn peer_if_far(srv: &Server, a: &Queued, b: &Queued, topology: Topology) -> Topology {
     if !srv.cfg.peer_when_faster || srv.cfg.match_server_url.is_empty() {
         return topology;
     }
     let (na, nb) = (&a.player.name, &b.player.name);
+    let (ra, rb) = (srv.regions.of(a.player.conn.peer.ip()), srv.regions.of(b.player.conn.peer.ip()));
+    if srv.cfg.peer_only_outside_north_america && !(regions::outside_na(ra) && regions::outside_na(rb)) {
+        log_info!("GameManager", "match: {na} vs {nb}: regions {ra}/{rb}, peer hosted only outside North America -> game server");
+        return topology;
+    }
     let far = srv.cfg.peer_far_ms;
     let probe = || crate::links::matchserver::peer_probe(&srv.cfg, a.player.user.external_id, b.player.user.external_id);
     let mut result = probe().await;
@@ -380,7 +388,7 @@ async fn peer_if_far(srv: &Server, a: &Queued, b: &Queued, topology: Topology) -
     }
     match result {
         Err(why) => {
-            log_info!("GameManager", "match: {na} vs {nb}: no direct probe ({why}), game server");
+            log_info!("GameManager", "match: {na} vs {nb}: no direct probe ({why}), regions {ra}/{rb} -> game server");
             topology
         }
         Ok(r) => {
@@ -388,7 +396,7 @@ async fn peer_if_far(srv: &Server, a: &Queued, b: &Queued, topology: Topology) -
             let (direct, sa, sb) = r;
             log_info!(
                 "GameManager",
-                "match: {na} vs {nb}: direct {direct} ms, server {sa}/{sb} ms, far {far} -> {}",
+                "match: {na} vs {nb}: direct {direct} ms, server {sa}/{sb} ms, far {far}, regions {ra}/{rb} -> {}",
                 if peer { "peer hosted" } else { "game server" }
             );
             if peer { Topology::PeerHosted } else { topology }

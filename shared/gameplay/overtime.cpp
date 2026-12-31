@@ -41,8 +41,11 @@
 #include "online/client/diagnostics/probe.h"
 #include "online/client/network/online.h"
 #include "online/client/netplay/sim_pass.h"
+#include "online/client/match/match_rules.h"
 #include "online/client/match/team_play_lines.h"
+#include "shared/gameplay/arcade_threes.h"
 #include "shared/gameplay/skater_state.h"
+#include "offline/threes/lineup.h"
 #include "offline/pwhl/pwhl.h"
 
 using nhl::skaters::kPenaltyBox;
@@ -431,6 +434,11 @@ void LinesForNewHuman(PPCContext& ctx, uint8_t* base, int team) {
 extern "C" REX_FUNC(sub_833CCE18) {
   const int team = ctx.r3.s32, line = ctx.r4.s32, slot = ctx.r5.s32;
   if ((team != 0 && team != 1) || slot < 1 || slot > 5) return __imp__sub_833CCE18(ctx, base);
+  if (nhl::threes::Active()) {
+    const int player = nhl::threes::Skater(base, team, slot);
+    ctx.r3.u64 = uint64_t(int64_t(player < 0 ? -1 : player + team * 20));
+    return;
+  }
   if (!WholeGame() && (nhl::online::LobbySessionClubRules() != 1 || Skaters(ctx, base, team) >= 5))
     return __imp__sub_833CCE18(ctx, base);
   const PPCContext saved = ctx;
@@ -574,6 +582,10 @@ extern "C" REX_FUNC(sub_833FAE30) {
     PPCContext scratch = ctx;
     SetBoxStrength(scratch, base, "lineup line");
     PPCRegister* const reg[6] = {nullptr, &ctx.r8, &ctx.r9, &ctx.r5, &ctx.r6, &ctx.r7};  // by slot
+    if (nhl::threes::Active()) {
+      for (int s = 1; s <= 5; ++s) reg[s]->s64 = nhl::threes::Skater(base, team, s);
+      return __imp__sub_833FAE30(ctx, base);
+    }
     int asked[6] = {-1, -1, -1, -1, -1, -1}, players[6] = {-1, -1, -1, -1, -1, -1};
     for (int s = 1; s <= 5; ++s) {
       const int index = int8_t(reg[s]->u8);
@@ -676,7 +688,10 @@ extern "C" REX_FUNC(sub_8331E470) {
 #ifndef NHL_OFFLINE_ONLY
   nhl::pwhl::EndJailbreak();
 #endif
+  // The in-place rematch reset (8341CA80) skips the rink builder.
+  const bool rematch = ctx.lr == 0x8341CC50 && nhl::threes::Active();
   __imp__sub_8331E470(ctx, base);
+  if (rematch) nhl::arcade::BeginMatch(base);
 }
 
 // Lines are chosen (sub_833C25B8) at every faceoff and line change. In EASHL 3 on 3 the strength
@@ -695,7 +710,8 @@ extern "C" REX_FUNC(sub_833C25B8) {
     SetBoxStrength(ctx, base, "lines");
     ctx = saved;
     const int32_t asked = ctx.r4.s32;
-    const int32_t line = asked >= 0 && asked <= 3 ? asked : 0;
+    // Arcade plays its opening unit for the whole game, even after a whistle.
+    const int32_t line = !nhl::online::ArcadeThrees() && asked >= 0 && asked <= 3 ? asked : 0;
     REX_STORE_U32(ctx.r5.u32, uint32_t(line));
     REX_STORE_U32(ctx.r6.u32, uint32_t(line));
     ctx.r3.u64 = 1;
@@ -885,7 +901,7 @@ void TestEmptyNets(PPCContext& ctx, uint8_t* base) {
     sub_833DCFD8(ctx, base);
     ctx = saved;
   }
-  REXLOG_INFO("[test] empty nets: both goalies pulled");
+  REXLOG_INFO("[test] empty nets: requested both goalie pulls");
 }
 
 }  // namespace

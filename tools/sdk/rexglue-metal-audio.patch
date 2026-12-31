@@ -1,0 +1,149 @@
+--- a/src/apu/audio_system.cpp
++++ b/src/apu/audio_system.cpp
+@@ -5,6 +5,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <limits>
+ #include <mutex>
+ #include <thread>
+ #include <vector>
+@@ -45,7 +46,57 @@
+   MoveOnlyFunction<void()> on_frame_played;
+ };
+
++// A 32-period queue can run dry when a menu or window transition holds up
++// the producer. Stretch only the tail of a draining queue. Split a single
++// period of extra time across two overlapping windows, matching the shift
++// across channels. The next real period is left intact in the queue.
++using Samples = std::array<f32, kAudioFrameSamples>;
++static_assert(kAudioChannelSamples == 256);
++void BridgePeriod(Samples& current, const Samples& next, Samples& extra) {
++  // Choose the two delays together. Their sum must be one period so both
++  // the first and last samples meet the original stream without a jump.
++  float best = std::numeric_limits<float>::max();
++  int shift = 128;
++  for (int lag = 64; lag <= 192; ++lag) {
++    float cost = 0;
++    for (u32 channel = 0; channel < kAudioFrameChannels; ++channel) {
++      const auto* a = current.data() + 256 * channel;
++      const auto* b = next.data() + 256 * channel;
++      for (int i = 0; i < 64; i += 4) {
++        const auto x = a[192 + i] - a[192 + i - lag];
++        const int pos = 384 + i - lag;
++        const auto y = (pos < 256 ? a[pos] : b[pos - 256]) - a[128 + i];
++        cost += x * x + y * y;
++      }
++    }
++    if (cost < best) {
++      best = cost;
++      shift = lag;
++    }
++  }
++  for (u32 channel = 0; channel < kAudioFrameChannels; ++channel) {
++    auto* a = current.data() + 256 * channel;
++    const auto* b = next.data() + 256 * channel;
++    auto* out = extra.data() + 256 * channel;
++    for (int i = 0; i < 192; ++i) {
++      const int pos = 256 + i - shift;
++      out[i] = pos < 256 ? a[pos] : b[pos - 256];
++    }
++    std::copy_n(a + 192, 64, out + 192);
++    for (int i = 0; i < 64; ++i) {
++      const float t = float(i) / 63.f;
++      const float fade = t * t * (3.f - 2.f * t);
++      out[128 + i] += fade * (a[128 + i] - out[128 + i]);
++      a[192 + i] += fade * (a[192 + i - shift] - a[192 + i]);
++    }
++  }
++}
++
+ struct MixSlot {
++  Samples extra{};
++  bool pending = false;
++  u32 budget = 0;
++  u32 cooldown = 0;
+   u32 generation = 0;
+   StreamGuard guard;
+   bool playing = false;
+@@ -189,7 +240,7 @@
+
+   s.mix_period = [this](u32 out_channels) {
+     State& s = *state_;
+-    std::array<bool, kMaxStreams> have{};
++    std::array<bool, kMaxStreams> have{}, extend{};
+     std::array<QueuedFrame, kMaxStreams> taken;
+     std::array<u32, kMaxStreams> generations{};
+     {
+@@ -201,6 +252,18 @@
+           continue;
+         }
+         generations[i] = slot.generation;
++        auto& mix = s.mix_slots[i];
++        if (mix.generation != slot.generation) {
++          mix = MixSlot{};
++          mix.generation = slot.generation;
++        }
++        if (mix.pending) {
++          // Only real dequeues release producer credits.
++          taken[i].samples = mix.extra;
++          mix.pending = false;
++          have[i] = true;
++          continue;
++        }
+         if (!slot.queued) {
+           s.underruns.fetch_add(1);
+           slot.primed = false;
+@@ -211,10 +274,24 @@
+         if (!slot.primed && slot.queued < kPrimeFrames) {
+           continue;
+         }
++        // Arm only after a full RinkSide queue. A sustained stall gets at
++        // most seven extra periods (37.3 ms), then the normal fade to silence.
++        if (slot.frames.size() == 32 && slot.queued >= 28) {
++          mix.budget = 7;
++          mix.cooldown = 0;
++        }
++        if (mix.cooldown) {
++          --mix.cooldown;
++        } else if (slot.primed && mix.budget && slot.queued <= 20 && slot.queued >= 2) {
++          --mix.budget;
++          mix.cooldown = 2;
++          extend[i] = true;
++        }
+         slot.primed = true;
+         taken[i] = slot.frames[slot.head];
+         slot.head = (slot.head + 1) % slot.frames.size();
+         --slot.queued;
++        if (extend[i]) mix.extra = slot.frames[slot.head].samples;
+         have[i] = true;
+         s.latency_sum_us += static_cast<u64>(
+             std::chrono::duration_cast<std::chrono::microseconds>(now - taken[i].submitted)
+@@ -237,13 +314,9 @@
+     for (u32 i = 0; i < kMaxStreams; ++i) {
+       MixSlot& slot = s.mix_slots[i];
+       if (generations[i] == 0) {
+-        slot = MixSlot{};
++        if (slot.generation) slot = MixSlot{};
+         continue;
+       }
+-      if (slot.generation != generations[i]) {
+-        slot = MixSlot{};
+-        slot.generation = generations[i];
+-      }
+       if (!have[i]) {
+         if (slot.playing) {
+           for (u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+@@ -257,6 +330,12 @@
+         slot.playing = false;
+         continue;
+       }
++      if (extend[i]) {
++        // Do the bounded search after releasing the producer mutex.
++        const auto preview = slot.extra;
++        BridgePeriod(taken[i].samples, preview, slot.extra);
++        slot.pending = true;
++      }
+       slot.guard.Apply(taken[i].samples, limit);
+       for (u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+         f32* in = taken[i].samples.data() + channel * rex::apu::kAudioChannelSamples;

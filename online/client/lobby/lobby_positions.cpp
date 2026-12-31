@@ -343,7 +343,7 @@ void RoomTrace(std::string_view line) {
   if (line == "?format") {
     std::string label;
     if (OnlineTeamPlay() && LobbySessionClubRules() == 1 && NativeFormatPlayers()) {
-      label = ThreeOnThree() ? "3v3" : "5v5";
+      label = ArcadeThrees() ? "Arcade Threes" : ThreeOnThree() ? "3v3" : "5v5";
       if (FormatHost()) label += SonyPrompts()
           ? "     CREATE / SHARE / F6    LOBBY SETUP" : "     VIEW / F6    LOBBY SETUP";
     }
@@ -398,6 +398,8 @@ void RoomTrace(std::string_view line) {
     g_building.erase(std::unique(g_building.begin(),g_building.end(),
         [](const auto& a,const auto& b) { return a.id == b.id; }),g_building.end());
     const auto id = g_room.games.empty() ? 0 : g_room.games[g_room.selected].id;
+    const auto arcade = std::stable_partition(g_building.begin(), g_building.end(), [](const auto& game) { return !game.arcade; });
+    g_room.regular = int(arcade - g_building.begin());
     g_room.games.swap(g_building);
     g_room.selected = std::max(0,std::min(g_room.selected,int(g_room.games.size())-1));
     for (int i=0;i<int(g_room.games.size());++i)
@@ -405,18 +407,20 @@ void RoomTrace(std::string_view line) {
     g_room.loaded = true;
     return;
   }
-  if (line.starts_with("game ")) {
+  const bool arcade = line.starts_with("arcade ");
+  if (arcade || line.starts_with("game ")) {
     // "game <id> <band: format, then a lobby's count or a match's period and clock> <players>
     // <capacity> <RSLIVE> <RSNOPEN>"; Apt writes an attribute a game lacks as "undefined".
-    std::istringstream in{std::string(line.substr(5))};
+    std::istringstream in{std::string(line.substr(arcade ? 7 : 5))};
     std::vector<std::string> words;
     for (std::string w; in >> w;) words.push_back(w);
     const size_t n = words.size();
     RoomSession session{};
     if (n < 6 || !(std::istringstream(words[0]) >> session.id) || !session.id ||
         !(std::istringstream(words[n-4]) >> session.players) || session.players < 1 ||
-        !(std::istringstream(words[n-3]) >> session.capacity) || (words[1] != "3v3" && words[1] != "5v5")) return;
-    session.three = words[1] == "3v3";
+        !(std::istringstream(words[n-3]) >> session.capacity) || (words[1] != "3v3" && words[1] != "5v5" && words[1] != "Arcade")) return;
+    session.arcade = arcade || words[1] == "Arcade";
+    session.three = session.arcade || words[1] == "3v3";
     session.capacity = std::min(session.capacity,session.three ? 8 : 12);
     session.live = words[n-2] == "1";
     for (size_t i = 2; i + 4 < n; ++i) session.state += (session.state.empty() ? "" : " ") + words[i];
@@ -439,7 +443,13 @@ void RoomTrace(std::string_view line) {
     g_reply = count && line.substr(4) == std::to_string(g_room.games[index].id);
   } else if (line == "?LEFT" && index > 0) --index;
   else if (line == "?RIGHT" && index+1 < count) ++index;
-  else if (line == "?UP" && index >= kRoomColumns) index -= kRoomColumns;
+  else if (g_room.split()) {
+    // Each format owns one horizontally paged row. Up/down changes
+    // format in the same visible column, clamped to the shorter row.
+    const int start = g_room.regular;
+    if (line == "?UP" && index >= start) index = std::min((index-start)%kRoomColumns, start-1);
+    if (line == "?DOWN" && index < start) index = std::min(start+index%kRoomColumns, count-1);
+  } else if (line == "?UP" && index >= kRoomColumns) index -= kRoomColumns;
   else if (line == "?DOWN" && index/kRoomColumns < (count-1)/kRoomColumns)
     index = std::min(index+kRoomColumns,count-1);
 }

@@ -121,6 +121,8 @@ pub struct Game {
     /// Minted observer names not signed in yet (upper-cased), with when (they hold a place).
     pub pending_observers: HashMap<String, Instant>,
     pub topology: Topology,
+    /// Made peer hosted, not for want of a game server instance (create_linked).
+    pub asked_peer: bool,
     /// The game server instance (host, port) of a relayed or dedicated game.
     pub instance: Option<(String, u16)>,
     /// Made by matchmaking (only such Versus games are ranked).
@@ -373,9 +375,14 @@ pub fn sorted(m: Option<Vec<(String, String)>>) -> Option<Vec<(String, String)>>
     })
 }
 
-/// EASHL 3 on 3: a Team Play lobby session with Club Rules on, or a club game, with Skaters 3.
+/// Arcade is a fixed Drop-In format. Unlike standard 3v3 there is no expansion to 5v5.
+pub fn arcade_drop_in(a: &Option<Vec<(String, String)>>) -> bool {
+    attr(a, "OSDK_gameMode") == Some("3") && attr(a, "ClubRules") == Some("1") &&
+        attr(a, "Skaters") == Some("33") && matches!(attr(a, "ClubIDPractice"), None | Some("" | "0"))
+}
+
 pub fn is_three_on_three(a: &Option<Vec<(String, String)>>) -> bool {
-    is_three_on_three_session(a) || (attr(a, "OSDK_gameMode") == Some("5") && attr(a, "Skaters") == Some("3"))
+    arcade_drop_in(a) || is_three_on_three_session(a) || (attr(a, "OSDK_gameMode") == Some("5") && attr(a, "Skaters") == Some("3"))
 }
 
 /// The lobby session's kind only: its host can change the format; a club game's is its search's.
@@ -386,13 +393,18 @@ fn is_three_on_three_session(a: &Option<Vec<(String, String)>>) -> bool {
 /// Rules a search sent "abstain" for get the values a Versus search sends; NHL_TEST_PERIOD_LENGTH
 /// (rigs) sets every game's period length.
 fn with_rule_values(a: Option<Vec<(String, String)>>) -> Option<Vec<(String, String)>> {
-    let mut a = sorted(a)?;
+    let a = sorted(a);
+    let arcade = arcade_drop_in(&a);
+    let mut a = a?;
     // Only server-issued private roster state may reach a joining client.
     a.retain(|(k, _)| !matches!(k.as_str(), "RSHost" | "RSRoster" | "RSLoad") && !k.starts_with("RH"));
     for (rule, value) in [("PeriodLength", "5"), ("Rules", "1"), ("Injuries", "1"), ("Fighting", "1"), ("Penalties", "1")] {
         if a.iter().any(|(k, v)| k == rule && v == "abstain") {
             set_attr(&mut a, rule, value.to_string());
         }
+    }
+    if arcade {
+        set_attr(&mut a, "PeriodLength", "3".to_string());
     }
     let test = std::env::var("NHL_TEST_PERIOD_LENGTH").ok().and_then(|m| m.parse::<i32>().ok()).filter(|&m| m > 0);
     if let (Some(minutes), true) = (test, a.iter().any(|(k, _)| k == "PeriodLength")) {
@@ -607,6 +619,7 @@ pub fn create(gm: &mut Gm, host: &Arc<Player>, req: CreateGameRequest, asked: To
         observers: Vec::new(),
         pending_observers: HashMap::new(),
         topology: asked,
+        asked_peer: peer,
         instance: None,
         matchmade,
         expected: Vec::new(),

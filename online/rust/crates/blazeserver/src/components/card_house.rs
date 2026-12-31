@@ -102,7 +102,14 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
             let id = hut.insert_trade(&q, c.user, c.name).await.map_err(|e| fail(701, e))?;
             Ok(ISStartResponse { trade_id: id }.to_struct())
         }
-        702 => Ok(hut.search_trades(&ISSearchRequest::from_struct(req)?, c.user).await.map_err(|e| fail(702, e))?.to_struct()),
+        702 => {
+            let mut q = ISSearchRequest::from_struct(req)?;
+            // Not sent: any (the game's own default). 0 is Canada.
+            if req.int("NAT").is_none() {
+                q.nation = -1;
+            }
+            Ok(hut.search_trades(&q, c.user).await.map_err(|e| fail(702, e))?.to_struct())
+        }
         703 => Ok(hut.view_trade(&ISViewTradeRequest::from_struct(req)?, c.user).await.map_err(|e| fail(703, e))?.to_struct()),
         704 => {
             let id = hut.insert_offer(&ISOfferTradeRequest::from_struct(req)?, c.user).await.map_err(|e| fail(704, e))?;
@@ -134,7 +141,7 @@ pub async fn dispatch(srv: &Arc<Server>, conn: &Conn, command: u16, req: &Struct
         802 => {
             let q = StickerBookSearchRequest::from_struct(req)?;
             if q.collection_search_card_type.0 == hut::best::EQUIP_BEST {
-                hut.equip_best(c.user).await.map_err(|e| fail(802, e))?;
+                hut::web_lineup::equip_best(hut, c.user).await.map_err(|e| fail(802, e))?;
                 return Ok(StickerBookSearchResponse { search_results: Some(vec![]), auction_history: Some(vec![]) }.to_struct());
             }
             let cards = hut.sticker_search(c.user, &q).await.map_err(|e| fail(802, e))?;
@@ -255,10 +262,14 @@ impl Ctx<'_> {
     async fn set_gamer_info(&self, q: GamerSetInfoRequest) -> A {
         if self.hut.gamer_info(self.user).await?.is_none() {
             let Some(name) = q.gamer_info.team_name.clone() else { return other("gamerSetInfo without a team name") };
-            if !self.hut.team_name_available(name.trim(), self.user).await? {
+            let mut c = self.hut.db.checkout().await?;
+            let tx = c.transaction().await?;
+            self.hut.lock_names(&tx).await?;
+            if !self.hut.team_name_available(&tx, name.trim(), self.user).await? {
                 return code(hut::ERR_NAME_EXISTS);
             }
-            self.hut.insert_name_reservation(self.user, self.name, &name, q.gamer_info.team_abbreviation.as_deref().unwrap_or_default()).await?;
+            self.hut.insert_name_reservation(&tx, self.user, self.name, &name, q.gamer_info.team_abbreviation.as_deref().unwrap_or_default()).await?;
+            tx.commit().await?;
         }
         self.hut.set_gamer_info(&q.gamer_info, self.user).await?;
         Ok(NumericResponse::default().to_struct())
@@ -780,6 +791,7 @@ impl Ctx<'_> {
 
     async fn squad_load_active(&self, q: SquadLoadActiveRequest) -> A {
         let h = self.hut;
+        h.reading_squad(self.user).await?;
         h.refresh_coach(self.user, 0).await?;
         let squads = h.squad_list(self.user).await?;
         let Some(first) = squads.first() else { return code(hut::ERR_UNKNOWN) };
@@ -807,6 +819,9 @@ impl Ctx<'_> {
                 Some(first) if h.full_lineup(user, first.squad_id).await? => squad_id = first.squad_id,
                 _ => return code(hut::ERR_UNKNOWN),
             }
+        }
+        if make_active {
+            h.reading_squad(user).await?;
         }
         h.refresh_coach(user, if make_active { squad_id } else { 0 }).await?;
         // The game shows the club's name: the club's own, not its squad's.

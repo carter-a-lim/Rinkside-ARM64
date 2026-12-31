@@ -29,6 +29,11 @@
     
     
   <ItemGroup>
+    <!-- Which part of the world an address is in (Regions.cs), the Rust server's too. -->
+    <EmbeddedResource Include="..\rust\crates\blazeserver\data\ip-regions.txt" LogicalName="ip-regions.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Hockey Ultimate Team: its card tables and default packs / tournaments / settings. -->
     <None Include="..\zamboni\ZamboniUltimateTeam\Static\*.sql" Link="hut\Static\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\zamboni\ZamboniUltimateTeam\*.yml" Link="hut\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

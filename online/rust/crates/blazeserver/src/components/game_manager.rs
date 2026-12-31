@@ -21,7 +21,7 @@ use crate::state::midmatch::{Claim, SeatId};
 use crate::state::midmatch_flow;
 use crate::state::private_roster;
 use crate::state::observers::{self, Ticket};
-use crate::state::{Player, Server};
+use crate::state::{regions, Player, Server};
 
 pub fn signed_in(srv: &Server, conn: &Conn) -> Result<Arc<Player>, Fail> {
     srv.player_of(conn).ok_or(Fail::Code(ERR_AUTHENTICATION_REQUIRED))
@@ -109,6 +109,14 @@ pub(crate) fn on_game_server(srv: &Server, mode: &str) -> bool {
     srv.cfg.versus_on_game_server && !mode.is_empty()
 }
 
+/// PeerOnlyOutsideNorthAmerica keeps this player out of the game: a two-player game peer hosted
+/// because both its players were outside North America (peer_if_far), one of whom left. Another
+/// player's place there is only for one who is outside it too.
+pub(crate) fn region_refuses(srv: &Server, g: &Game, p: &Player) -> bool {
+    srv.cfg.peer_only_outside_north_america && g.asked_peer && g.data.max_player_capacity == 2
+        && on_game_server(srv, g.attr("OSDK_gameMode").unwrap_or("")) && !regions::outside_na(srv.regions.of(p.conn.peer.ip()))
+}
+
 /// A GM Connected league game (MudCompetitionId) plays Team Play as the game makes it: OTP Club
 /// Rules off, standard penalties.
 fn league_game_rules(a: &mut Option<Vec<(String, String)>>) {
@@ -181,8 +189,13 @@ pub async fn create_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer
         let ping = if srv.cfg.test_ping_ms >= 0 { srv.cfg.test_ping_ms } else { conn.ping() };
         let slots: u32 = r.slot_capacities.iter().flatten().map(|&c| u32::from(c)).sum();
         if srv.cfg.peer_when_faster && slots == 2 && ping >= srv.cfg.peer_far_ms {
-            log_info!("GameManager", "{}: {ping} ms from the server, far {} -> peer hosted", host.name, srv.cfg.peer_far_ms);
-            topology = Topology::PeerHosted;
+            // Whoever joins may be in North America: with that rule on, the game server.
+            let peer = !srv.cfg.peer_only_outside_north_america;
+            log_info!("GameManager", "{}: region {}, {ping} ms from the server, far {} -> {}", host.name, srv.regions.of(conn.peer.ip()),
+                srv.cfg.peer_far_ms, if peer { "peer hosted" } else { "game server (the opponent's region is not known yet)" });
+            if peer {
+                topology = Topology::PeerHosted;
+            }
         }
     }
     let id = make(srv, &host, r, topology, created_reason()).await?;
@@ -337,6 +350,11 @@ pub async fn join_game(srv: &Arc<Server>, conn: &Conn, req: &Struct) -> Answer {
             return Err(code(GM_ERR_GAME_IN_PROGRESS));
         }
         refuse_new_game(srv, &p.name, "joinGame")?;
+        if region_refuses(srv, game, &p) {
+            log_info!("GameManager", "{}: joinGame {id} refused (region {}, the game is peer hosted: only outside North America)",
+                p.name, srv.regions.of(p.conn.peer.ip()));
+            return Err(code(GM_ERR_GAME_ENTRY_CRITERIA_FAILED));
+        }
         let in_game = game.data.game_state == GameState::IN_GAME;
         if in_game && srv.cfg.refuse_in_game_joins {
             log_in_game_join(game, &r, "refused");

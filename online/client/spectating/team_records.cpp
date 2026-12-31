@@ -10,10 +10,18 @@
 // With them goes the match's settings record (kind 2: the arena at +96, the home side's share of the crowd at +88). The
 // match load builds it from the club's cards; a spectator's came out as another arena, and its puck left the players'.
 //
+// A lobby's teams go the same way by their ids alone ("RSTD", "TMS1", four words: SendMatchTeams), from every player's
+// copy once its match is set up. The checkpoint names them too, but there is none before the first faceoff: a copy that
+// joined during the opening kept the two teams it had last, so other ratings, lines and starting goalies than the
+// players' (prod games 13259, 13398 and 13415, 2026-12-28).
+//
 // The match's store holds them at gd + 0x7C + 4 x team; the sim copies them from there every tick (sub_8289FF38).
 #include "online/client/spectating/team_records.h"
 
+#include "offline/threes/lineup.h"
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -124,6 +132,43 @@ void SendTeamRecords(uint8_t* base) {
   if (!raw.empty()) nhl::c1::SendTeams(Pack(raw));
 }
 
+void SendMatchTeams(uint8_t* base) {
+  // The matches NoteMatchTeams runs for (observer.cpp), less those whose records go instead.
+  if (On() || !RelayPort() || g_own.load(std::memory_order_relaxed) || REX_LOAD_U8(kLocalSlot) >= 12) return;
+  if (!nhl::online::TeamPlayGame() && nhl::online::OnlineGameMode() != 1) return;
+  const nhl::midjoin::MatchTeams teams = nhl::midjoin::TeamsOfMatch();
+  if (!teams.set) return;
+  std::vector<uint8_t> out{'R', 'S', 'T', 'D', 'T', 'M', 'S', '1'};
+  for (const uint32_t id : {teams.team[0], teams.team[1], teams.uniform[0], teams.uniform[1]})
+    for (int i = 0; i < 4; ++i) out.push_back(uint8_t(id >> (8 * i)));
+  nhl::c1::SendTeams(std::move(out));
+}
+
+nhl::midjoin::MatchTeams StreamMatchTeams(int ms) {
+  // NHL_JOIN_TEAMS=0: no teams but the checkpoint's, as before (a rig shows the difference with it).
+  static const bool on = [] { const char* v = std::getenv("NHL_JOIN_TEAMS"); return !(v && *v == '0'); }();
+  nhl::midjoin::MatchTeams teams;
+  if (!on || g_own.load(std::memory_order_relaxed)) return teams;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  for (;;) {
+    {
+      std::lock_guard lock(g_mutex);
+      if (g_packed.size() == 24 && std::memcmp(g_packed.data(), "RSTDTMS1", 8) == 0) {
+        const auto word = [](size_t i) {
+          const uint8_t* p = g_packed.data() + 8 + 4 * i;
+          return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+        };
+        teams.team = {word(0), word(1)};
+        teams.uniform = {word(2), word(3)};
+        teams.set = true;
+        return teams;
+      }
+    }
+    if (std::chrono::steady_clock::now() >= until) return teams;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
 void KeepTeamRecords(std::vector<uint8_t> packed) {
   std::lock_guard lock(g_mutex);
   g_packed = std::move(packed);
@@ -181,6 +226,8 @@ extern "C" REX_FUNC(sub_833E53B8) {
 extern "C" REX_FUNC(sub_82C37508) {
   const uint32_t kind = ctx.r5.u32, team = ctx.r4.u32, lr = uint32_t(ctx.lr);
   if (kind == kSettingsKind && ctx.r7.u32 == kSettings) nhl::observer::TakeSettings(base, ctx.r6.u32);
+  if (kind == 6 && team < 2 && lr == kLoadWrites[team] && ctx.r7.u32 == kTeam)
+    nhl::threes::PrepareTeam(base, team, ctx.r6.u32);
   __imp__sub_82C37508(ctx, base);
   if (kind == 6 && lr == kLoadWrites[team & 1] && nhl::observer::On()) nhl::observer::TakeTeamRecords(base, "match load");
 }

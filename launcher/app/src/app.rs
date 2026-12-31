@@ -30,7 +30,7 @@ const PAD_REMAP_USER: &str = "user";
 /// holding it with no marker recorded yet is the launcher's own.
 const PAD_POWERA_REMAP: &str = "B,Y,A,X,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT";
 use rinkside_core::runner::{self, Runner};
-use rinkside_core::{launch, launcher_log, mods, mover, music, packs, paths, playtime, roster_saves, updater};
+use rinkside_core::{graphics_mod, launch, launcher_log, mods, mover, music, packs, paths, playtime, roster_saves, updater};
 
 use crate::gmc_leagues;
 use crate::gmc_roster;
@@ -63,7 +63,7 @@ const PAD_BUTTONS: [&str; 16] = [
 /// Historical automatic Switch face-button mapping.  Kept only to recognise and remove
 /// old launcher-generated settings; player-created Custom mappings use the same format.
 #[cfg(target_os = "macos")]
-use rinkside_core::macos::{Graphics, EFFECTS, FPS_CAPS, WINDOW_SIZES};
+use rinkside_core::macos::{Engine, Graphics, EFFECTS, FPS_CAPS, WINDOW_SIZES};
 #[cfg(target_os = "macos")]
 const EFFECT_NAMES: [&str; 4] = ["System fit (fast)", "Bilinear", "MetalFX Spatial", "1:1 (borders)"];
 
@@ -205,6 +205,10 @@ pub struct App {
     roster_progress: Arc<packs::Progress>,
     /// Adding or removing a mod in the library: what to tell the player, or what went wrong.
     mods_job: Job<Result<String, String>>,
+    /// The Enhanced graphics switch at work on the game's files: what to say after.
+    graphics_mod_job: Job<String>,
+    /// At start: see whether an older launcher made its files.
+    graphics_mod_check: bool,
     /// The Music page's work: reading the songs, converting, playing, writing.
     music_job: Job<Result<MusicDone, String>>,
     /// The slots the next picked song goes into.
@@ -310,6 +314,8 @@ pub struct App {
     game_started: Option<Instant>,
     /// Lifetime playtime on this PC, saved to `<config dir>/playtime.json`.
     playtime: playtime::Playtime,
+    /// The sessions from before the counter, read once from the game's logs.
+    playtime_logs: Job<Vec<playtime::Session>>,
 
     settings: Option<GameSettings>,
     settings_for: String,
@@ -386,6 +392,8 @@ impl App {
             art_progress: Arc::default(),
             roster_progress: Arc::default(),
             mods_job: Job::default(),
+            graphics_mod_job: Job::default(),
+            graphics_mod_check: true,
             music_job: Job::default(),
             music_targets: Vec::new(),
             music_staged: None,
@@ -459,6 +467,7 @@ impl App {
             report_after_diagnosis: false,
             game_started: None,
             playtime,
+            playtime_logs: Job::default(),
             settings: None,
             settings_for: String::new(),
             settings_at: Instant::now(),
@@ -743,6 +752,16 @@ impl App {
     pub fn can_replace_bundle(&mut self) -> bool {
         !self.game_running() && !self.busy_with_game_files()
             && self.install.try_lock().is_ok_and(|install| !install.running)
+    }
+
+    /// Who looks at the HUT page (hut_page.rs).
+    pub fn hut_visitor(&self) -> crate::hut_page::Visitor {
+        crate::hut_page::Visitor {
+            server: self.cfg.server.clone(),
+            token: self.cfg.token.clone(),
+            username: self.cfg.username.clone(),
+            theme: self.cfg.theme.clone(),
+        }
     }
 
     pub fn start_update(&mut self) {
@@ -1469,6 +1488,7 @@ impl App {
             || self.moving.busy()
             || self.update.busy()
             || self.mods_job.busy()
+            || self.graphics_mod_job.busy()
             || self.music_job.busy()
     }
 
@@ -1571,6 +1591,7 @@ impl App {
         if self.cfg.classic_rosters {
             self.launch_online = false;
             self.launch.run(move || {
+                graphics_mod::keep(&install);
                 let enabled: Vec<&str> = enabled.iter().map(String::as_str).collect();
                 LaunchPrep {
                     runtime: updater::ensure_vc_runtime(&server, &install, &update_token),
@@ -1609,6 +1630,7 @@ impl App {
             prep.runtime = updater::ensure_vc_runtime(&server, &install, &update_token);
             // The syncs see only the packs' own files; mods go on top after them.
             mods::remove_mods(&install);
+            graphics_mod::keep(&install);
             // Every game starts with the server's rosters, and its pictures
             // unless turned off (only what changed is downloaded).
             if art {
@@ -1731,6 +1753,25 @@ impl App {
                 meaning.split(": ").nth(1).unwrap_or("Windows couldn't load it")
             ));
         }
+    }
+
+    /// Adds the time played before the launcher counted it, once: read from the game's logs
+    /// on a thread, as there can be hundreds. A game started meanwhile is left to the counter.
+    fn count_playtime_logs(&mut self) {
+        if let Some(logs) = self.playtime_logs.take() {
+            self.playtime.add_logs(&logs, SystemTime::now());
+            self.playtime.save(&playtime::path());
+            launcher_log::line(format!("time played: {} game logs read, now {}", logs.len(), playtime::format_hours(self.playtime.seconds)));
+        }
+        if self.playtime.logs || self.playtime_logs.busy() || !self.cfg.installed() || self.game_started.is_some() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let dirs = rinkside_core::macos::game_log_dirs();
+        #[cfg(not(target_os = "macos"))]
+        let dirs = vec![self.install_path().join("logs")];
+        let now = SystemTime::now();
+        self.playtime_logs.run(move || playtime::from_logs(&dirs, now));
     }
 
     /// Adds the time the running game has played so far and saves it: the launcher is
@@ -2087,7 +2128,7 @@ impl App {
 
     fn set_graphic(&mut self, key: &str, index: i32) {
         #[cfg(target_os = "macos")]
-        if !self.cfg.installed() || !matches!(key, "fps" | "display" | "size" | "render" | "upscale" | "vsync") {
+        if !self.cfg.installed() || !matches!(key, "engine" | "fps" | "display" | "size" | "render" | "upscale" | "vsync") {
             return;
         }
         let i = index.max(0) as usize;
@@ -2105,17 +2146,23 @@ impl App {
                 s.set_int("window_width", w);
                 s.set_int("window_height", h);
             }
-            // Metal supports integer draw scales only.
-            "render" if cfg!(target_os = "macos") => {
-                s.set_int("supersampling", if i == 1 { 2 } else { 1 });
-            }
+            #[cfg(target_os = "macos")]
+            "render" => Graphics::set_render_index(s, i),
             // 0 = 720p, 1 = 1080p (1.5x, render_1080p), 2 = 1440p (2x
             // supersampling); same keys as nhl_settings.h SaveRenderResolutionIndex.
+            #[cfg(not(target_os = "macos"))]
             "render" => {
                 s.set_bool("render_1080p", i == 1);
                 s.set_int("supersampling", if i == 2 { 2 } else { 1 });
             }
+            #[cfg(target_os = "macos")]
+            "engine" => {
+                if let Some(engine) = Engine::available().get(i) {
+                    engine.save(s);
+                }
+            }
             // 0 = the standard engine, 1 = the new one (documentation/renderer-direct.md).
+            #[cfg(not(target_os = "macos"))]
             "engine" => {
                 s.set_bool("direct_renderer", i == 1);
                 s.set_bool("direct_renderer_failed", false);
@@ -2444,6 +2491,15 @@ impl App {
             }
 
             "open_kofi" => open_url(KOFI_URL),
+            // A link on the HUT page to another of the website's pages, or away from it.
+            "open_link" => {
+                let link = text("link");
+                if link.starts_with('/') {
+                    open_url(&format!("{}{link}", rinkside_core::config::shown_server(&self.cfg.server)));
+                } else if link.starts_with("https://") {
+                    open_url(&link);
+                }
+            }
 
             "accept_friend" => self.friend_action("POST", text("name")),
             "remove_friend" => self.friend_action("DELETE", text("name")),
@@ -2455,6 +2511,7 @@ impl App {
             "set_graphic" => self.set_graphic(&text("key"), int("index")),
             "set_voice_input" => self.set_voice_input(int("index")),
             "set_voice_enabled" => self.set_voice_enabled(flag("on")),
+            "set_graphics_mod" => self.set_graphics_mod(flag("on")),
             "set_controller" => self.set_controller(args.get("values").unwrap_or(&Value::Null)),
             "set_runner" => {
                 let index = int("index");
@@ -2705,11 +2762,21 @@ impl App {
         self.finish_game_start();
         self.upload_crash_reports();
         self.view.game_running = self.game_running();
+        self.count_playtime_logs();
         let live = self.game_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         self.view.playtime_secs = self.playtime.seconds.saturating_add(live);
         self.view.playtime_recent_secs = self.playtime.recent_seconds(SystemTime::now()).saturating_add(live);
         self.view.playtime_text = playtime::format_hours(self.view.playtime_secs);
         self.view.playtime_recent_text = playtime::format_hours(self.view.playtime_recent_secs);
+        if let Some(msg) = self.graphics_mod_job.take() {
+            launcher_log::line(&msg);
+            self.toast(msg);
+        }
+        self.update_graphics_mod();
+        self.view.graphics_mod_busy = self.graphics_mod_job.busy();
+        if !self.view.graphics_mod_busy {
+            self.view.graphics_mod = graphics_mod::is_on(&PathBuf::from(&self.cfg.install_dir));
+        }
         self.view.launch_busy = self.busy_with_game_files();
         self.view.launch_offline = self.launch.busy() && !self.launch_online;
         self.view.server_host = rinkside_core::config::shown_host(&self.cfg.server);
@@ -3096,10 +3163,9 @@ impl App {
     fn refresh_graphics(&mut self) {
         let gs = self.game_settings().clone();
         #[cfg(target_os = "macos")]
-        let (fps, effect, (w, h), display) = {
-            let g = Graphics::read(&gs);
-            (g.fps, g.effect.to_owned(), g.size, g.display)
-        };
+        let graphics = Graphics::read(&gs);
+        #[cfg(target_os = "macos")]
+        let (fps, effect, (w, h), display) = (graphics.fps, graphics.effect.to_owned(), graphics.size, graphics.display);
         #[cfg(not(target_os = "macos"))]
         let (fps, effect, (w, h), display) = {
             let fps = gs.int("fps_cap", -1); // uncapped unless chosen (nhl_settings.h)
@@ -3139,7 +3205,13 @@ impl App {
             gs.bool("hud_details", false),
             gs.bool("goal_cards", true),
         );
-        // The new engine needs its shader compiler beside the game (not in ARM64 and Mac builds).
+        #[cfg(target_os = "macos")]
+        let engine = {
+            let choices = Engine::available();
+            let selected = graphics.engine;
+            (choices.len() > 1, choices.iter().position(|&e| e == selected).unwrap_or(0), false)
+        };
+        #[cfg(not(target_os = "macos"))]
         let engine = (
             Path::new(&self.cfg.install_dir).join("shaderc_shared.dll").is_file(),
             gs.bool("direct_renderer", false),
@@ -3148,7 +3220,7 @@ impl App {
         let key = format!(
             "{engine:?}/{fps}/{display}/{w}x{h}/{}/{}/{effect}/{}/{}/{mic}/{}/{}/{pad:?}/{remap}/{layout}/{sony}/{switch_pad}/{pad_raw:?}/{}/{}/{hud:?}",
             gs.int("supersampling", 1),
-            gs.bool("render_1080p", false),
+            if cfg!(target_os = "macos") { gs.bool("macos_metal4_1080p", false) } else { gs.bool("render_1080p", false) },
             gs.int("anisotropic", 5),
             gs.bool("fxaa", false),
             self.mic_names.join("\n"),
@@ -3162,6 +3234,13 @@ impl App {
         let v = &mut self.view;
         v.fps_index = FPS_CAPS.iter().position(|&c| c == fps).unwrap_or(0) as i32;
         v.display_index = display;
+        #[cfg(target_os = "macos")]
+        {
+            let heights = graphics.engine.render_heights();
+            v.mac_resolutions = heights.iter().map(|h| format!("{h}p ({} × {h})", h * 16 / 9)).collect();
+            v.render_index = heights.iter().position(|&h| h == graphics.render_height).unwrap_or(0) as i32;
+            v.mac_engines = Engine::available().iter().map(|e| e.name().to_string()).collect();
+        }
         v.engine_available = engine.0;
         v.engine_index = engine.1 as i32;
         v.engine_failed = engine.2;
@@ -3175,15 +3254,16 @@ impl App {
         };
         v.window_sizes = sizes;
         v.window_size_index = size_index as i32;
-        v.render_index = if cfg!(target_os = "macos") {
-            (gs.int("supersampling", 1) == 2) as i32
-        } else if gs.bool("render_1080p", false) {
-            1
-        } else if gs.int("supersampling", 1) >= 2 {
-            2
-        } else {
-            0
-        };
+        #[cfg(not(target_os = "macos"))]
+        {
+            v.render_index = if gs.bool("render_1080p", false) {
+                1
+            } else if gs.int("supersampling", 1) >= 2 {
+                2
+            } else {
+                0
+            };
+        }
         let names = App::upscale_names(&effect);
         v.upscale_index = EFFECTS.iter().position(|&e| e == effect).unwrap_or(names.len() - 1) as i32;
         v.upscale_names = names;
@@ -3334,6 +3414,31 @@ impl App {
         self.sync_pad_remap();
         // The answer to this call carries the saved values (a preset's name, "Custom").
         self.refresh_graphics();
+    }
+
+    /// Once the game's files are free: Enhanced graphics an older launcher put on is made again.
+    fn update_graphics_mod(&mut self) {
+        if !self.graphics_mod_check || !self.cfg.installed() || self.game_running() || self.busy_with_game_files() {
+            return;
+        }
+        self.graphics_mod_check = false;
+        let install = self.install_path();
+        if !graphics_mod::outdated(&install) {
+            return;
+        }
+        self.toast("Updating Enhanced graphics: up to a minute");
+        self.graphics_mod_job.run(move || graphics_mod::update(&install).unwrap_or_else(|e| format!("Enhanced graphics: {e}")));
+    }
+
+    fn set_graphics_mod(&mut self, on: bool) {
+        if !self.mods_can_change() {
+            return;
+        }
+        let install = self.install_path();
+        if on {
+            self.toast("Making Enhanced graphics from your game files: up to a minute");
+        }
+        self.graphics_mod_job.run(move || graphics_mod::set(&install, on).unwrap_or_else(|e| format!("Enhanced graphics: {e}")));
     }
 
     /// Voice chat on or off (the game's `voice`, which its F1 menu also switches).

@@ -109,7 +109,7 @@ GameServerProviders:
     Ip: auto
     PingSitePort: 17502
     ZProtocolPort: $($p.Provider)
-"@ } else { "" }) + $(if ($VersusRelay) { "`nVersusOnGameServer: true`n" } elseif ($env:RINKSIDE_VERSUS_PEER -eq "1") { "`nVersusOnGameServer: false`n" } else { "" }) + $(if ($env:RINKSIDE_OBSERVER_ALIAS -eq "1") { "`nObserverAliasSlot: true`n" } else { "" }) + $(if ($env:RINKSIDE_PEER_FAR_MS) { "`nPeerFarMs: $($env:RINKSIDE_PEER_FAR_MS)`n" } else { "" }) + $(if ($env:RINKSIDE_TEST_PING_MS) { "`nTestPingMs: $($env:RINKSIDE_TEST_PING_MS)`n" } else { "" }) + $(if ($env:RINKSIDE_TEST_READY_COUNTDOWN) { "`nConfig:`n  OSDK_MAX_PER_OTP_SIDE: '6'`n  OSDK_OTP_READY_COUNTDOWN_TIMER: '$($env:RINKSIDE_TEST_READY_COUNTDOWN)'`n" } else { "" }) +
+"@ } else { "" }) + $(if ($VersusRelay) { "`nVersusOnGameServer: true`n" } elseif ($env:RINKSIDE_VERSUS_PEER -eq "1") { "`nVersusOnGameServer: false`n" } else { "" }) + $(if ($env:RINKSIDE_OBSERVER_ALIAS -eq "1") { "`nObserverAliasSlot: true`n" } else { "" }) + $(if ($env:RINKSIDE_PEER_FAR_MS) { "`nPeerFarMs: $($env:RINKSIDE_PEER_FAR_MS)`n" } else { "" }) + $(if ($env:RINKSIDE_TEST_PING_MS) { "`nTestPingMs: $($env:RINKSIDE_TEST_PING_MS)`n" } else { "" }) + $(if ($env:RINKSIDE_PEER_FAR_MS -or $env:RINKSIDE_TEST_PING_MS) { "`n# Every copy is on this PC: no region to go by.`nPeerOnlyOutsideNorthAmerica: false`n" } else { "" }) + $(if ($env:RINKSIDE_TEST_READY_COUNTDOWN) { "`nConfig:`n  OSDK_MAX_PER_OTP_SIDE: '6'`n  OSDK_OTP_READY_COUNTDOWN_TIMER: '$($env:RINKSIDE_TEST_READY_COUNTDOWN)'`n" } else { "" }) +
     $(if ($slot) { @"
 
 Slot: $slot

@@ -18,6 +18,8 @@
 
 #include "generated/default/nhllegacy_init.h"
 
+#include "online/client/hut/hut_squad_reload.h"
+
 REX_EXTERN(__imp__sub_82FAB9E8);
 REX_EXTERN(__imp__sub_82FACC40);
 REX_EXTERN(__imp__sub_82FAB248);
@@ -62,8 +64,11 @@ extern "C" REX_FUNC(sub_82FACC40) {  // viewCards (402)
 }
 
 extern "C" REX_FUNC(sub_82FAB248) {  // squadLoadActive (711)
-  if (ctx.r3.u32 && !ctx.r4.u32) Keep(base, ctx.r3.u32 + 528);
+  const bool read = ctx.r3.u32 && !ctx.r4.u32;
+  if (read) Keep(base, ctx.r3.u32 + 528);
+  nhl::hut_squad::BeforeRead();
   __imp__sub_82FAB248(ctx, base);
+  if (read) nhl::hut_squad::AfterRead(ctx, base);
 }
 
 // getDeckInfo (301): finds one card record's data in the list.

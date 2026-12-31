@@ -454,6 +454,28 @@ impl Standing {
     pub fn board(&self) -> (String, Vec<String>) {
         season_columns(&self.season, self.wins, self.losses, self.otl)
     }
+
+    /// Every online game: wins, losses, overtime losses (`wins` and the others here count Single Player's too).
+    fn online(&self) -> (i32, i32, i32) {
+        let s = &self.season;
+        (s.past_wins + s.wins, s.past_losses + s.losses, s.past_otl + s.otl)
+    }
+
+    /// What the website ranks by: the win rate the online record proves (the lower end of its 95% Wilson
+    /// interval), so 84-1 beats 80-8 and neither a 1-0 nor a 100-100 gets past them. None: no online game.
+    pub fn score(&self) -> Option<f64> {
+        let (w, l, otl) = self.online();
+        let (n, z2) = ((w + l + otl) as f64, 1.96f64 * 1.96);
+        let p = w as f64 / n;
+        (n > 0.0).then(|| ((p + z2 / (2.0 * n) - 1.96 * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt()) / (1.0 + z2 / n)).max(0.0))
+    }
+
+    /// The website's row (site.rs): the online record.
+    pub fn json(&self) -> Json {
+        let (s, (w, l, otl)) = (&self.season, self.online());
+        serde_json::json!({"team": self.name, "w": w, "l": l, "otl": otl,
+            "gf": s.past_goals_for + s.goals_for, "ga": s.past_goals_against + s.goals_against})
+    }
 }
 
 /// A club's place this season (OSDK seasonal play getMySeasonDetails, the club summary card's
@@ -484,7 +506,9 @@ pub async fn standings(srv: &Server) -> Vec<Standing> {
         FROM hut_gamer_info g LEFT JOIN hut_general_info i ON i.user_id = g.user_id", &[]).await else { return vec![] };
     let mut all: Vec<Standing> = rows.iter().map(|r| {
         let user: i64 = r.get(0);
-        Standing { user, name: r.get(1), season: seasons.get(&user).copied().unwrap_or_default(), wins: r.get(2), losses: r.get(3), otl: r.get(4) }
+        let mut season = seasons.get(&user).copied().unwrap_or_default();
+        season.backfill();
+        Standing { user, name: r.get(1), season, wins: r.get(2), losses: r.get(3), otl: r.get(4) }
     }).collect();
     let gd = |s: &Standing| s.season.goals_for - s.season.goals_against;
     all.sort_by(|a, b| a.season.division.cmp(&b.season.division).then(b.season.points().cmp(&a.season.points()))

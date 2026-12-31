@@ -20,7 +20,7 @@ git -C "$sdk" submodule update --init --recursive --depth 1 --jobs 6
 check_metal_stack() {
     local extra
     local patches=("$PWD/tools/sdk/rexglue-metal.patch")
-    for extra in "$PWD"/tools/sdk/rexglue-metal-{frames,replay,sync,registers}.patch; do
+    for extra in "$PWD"/tools/sdk/rexglue-metal-{frames,replay,sync,registers,audio}.patch; do
         if git -C "$sdk" apply --reverse --check "$extra" 2>/dev/null; then
             patches+=("$extra")
         fi
@@ -28,12 +28,25 @@ check_metal_stack() {
     cat "${patches[@]}" | git -C "$sdk" apply --reverse --check -
 }
 
-for patch in rexglue-metal rexglue-readonly-overlays rexglue-metal-netplay rexglue-metal-xma rexglue-metal-profile rexglue-metal-display rexglue-metal-shader-reuse rexglue-metal-warmup rexglue-metal-frames rexglue-metal-replay rexglue-metal-sync rexglue-metal-tail rexglue-metal-draw rexglue-metal-registers rexglue-metal-officials; do
+for patch in rexglue-metal rexglue-readonly-overlays rexglue-metal-netplay rexglue-metal-xma rexglue-metal-profile rexglue-metal-display rexglue-metal-shader-reuse rexglue-metal-warmup rexglue-metal-frames rexglue-metal-replay rexglue-metal-sync rexglue-metal-tail rexglue-metal-draw rexglue-metal-registers rexglue-metal-officials rexglue-metal-audio rexglue-metal-gamepads rexglue-metal-latency; do
     file="$PWD/tools/sdk/$patch.patch"
     if git -C "$sdk" apply --check "$file" 2>/dev/null; then
         git -C "$sdk" apply "$file"
     elif [[ $patch == rexglue-metal ]]; then
         check_metal_stack
+    elif [[ $patch == rexglue-metal-latency || $patch == rexglue-metal-display ]] &&
+         ! git -C "$sdk" apply --reverse --check "$file" 2>/dev/null; then
+        # Upgrade existing presenter patches without resetting the SDK checkout.
+        upgrade="$PWD/tools/sdk/$patch-upgrade.patch"
+        if [[ $patch == rexglue-metal-latency ]]; then
+            # Older trees may still have the original 60 FPS-only patch.
+            if git -C "$sdk" apply --check "$upgrade" 2>/dev/null; then
+                git -C "$sdk" apply "$upgrade"
+            fi
+            upgrade="$PWD/tools/sdk/$patch-vsync.patch"
+        fi
+        git -C "$sdk" apply "$upgrade"
+        git -C "$sdk" apply --reverse --check "$file"
     else
         git -C "$sdk" apply --reverse --check "$file"
     fi

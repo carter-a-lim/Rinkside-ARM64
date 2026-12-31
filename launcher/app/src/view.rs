@@ -241,8 +241,9 @@ pub struct View {
     // --- Settings: graphics (the game's nhl_enhancements.ini) ---
     pub fps_index: i32,
     pub display_index: i32,
-    /// Graphics engine: 0 standard, 1 the new one; whether this game build has the new one, and
-    /// whether the game went back to the standard one because the new one didn't work.
+    /// Available Mac helpers in menu order. The PC selector has two fixed choices.
+    pub mac_engines: Vec<String>,
+    pub mac_resolutions: Vec<String>,
     pub engine_available: bool,
     pub engine_index: i32,
     pub engine_failed: bool,
@@ -270,6 +271,9 @@ pub struct View {
     pub voice_input_index: i32,
     /// Voice chat on (the game's `voice`; on unless turned off).
     pub voice_enabled: bool,
+    /// Enhanced graphics is on (rinkside_core::graphics_mod), or being switched.
+    pub graphics_mod: bool,
+    pub graphics_mod_busy: bool,
     /// Advanced controller settings (the game's `pad_*` keys, shared/input/pad_tuning.h): every
     /// integer key with its value (its default when unset), plus the remap list
     /// (empty = each input is itself) and "ignore extra controllers".

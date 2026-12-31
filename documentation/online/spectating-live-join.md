@@ -15,6 +15,12 @@ What already works (runs on 2026-11-05): the observer's mid-match setup and matc
 
 ## 1. What C1 carries, and where it is captured
 
+Arcade Threes appends an optional 20-byte `PCK1` block after the other extensions.
+Its four 32-bit words are the match seed, number of goals scored, home points
+and away points. Restore these alongside the simulation RNG in `AgreeRng` to
+rebuild the four-puck queue. Team points alone cannot identify the current puck,
+since one goal can change both scores. No presentation timing travels with it.
+
 **Capture point (verified here).** On the player, C1 is captured on R at the entry of `sub_8341C8C8` when it is called from `sub_83426430` (call at 0x834264A8, LR 0x834264AC). The archive argument there is `*(mgr+4)` after the restore-count swap (0x83426464-0x8342649C), so it is exactly what the player is about to load. The order on the player is:
 1. X's A tick: SYNCHING exit, then FACEOFF enter, which requests the restore (0x8331E914).
 2. R's A tick: the milestone driver runs any pending take first (0x8337D724; this happens in the GOOF_OFF skip chain, f5 8.4), then the restore (0x8337D750 → `sub_83426430`), then the capture.

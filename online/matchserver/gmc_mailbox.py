@@ -96,6 +96,17 @@ def giving(item, key="teamid"):
     return None if None in ids else {t for t in ids if t >= 0}
 
 
+def cpu_waiver(members, item):
+    """A single waiver for a team with no active GM. The caller checks the player's rights against the league."""
+    parts = meta(item)
+    if len(parts) != 1:
+        return None
+    team, player = as_id(parts[0].get("teamid")), as_id(parts[0].get("playerid"))
+    if team is None or team < 0 or player is None or player < 0 or any(m.get("teamid") == team for m in active(members)):
+        return None
+    return team, player
+
+
 def asked(members, item, me):
     """The recipientId of `me`'s offer: a GM of the one other team in it, the member named if he is one. None when it is
     not his to make: he runs no team, or it takes from two others."""

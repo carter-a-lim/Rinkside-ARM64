@@ -1,15 +1,16 @@
 //! Equip Best Team (My Team > the Line Assistant button; online/client/hut/hut_lineup_assets.inc): the active squad gets the
 //! club's best players and head coach. The game asks with a collection search of its own type (EQUIP_BEST), then loads the
-//! squad and builds the lines itself (ION_FantasyTeam.BuildLines / ImproveChemistry), which orders them. Jerseys, logo and
+//! squad and builds the lines itself (ION_FantasyTeam.BuildLines / ImproveChemistry), which orders them, but not while a slot of
+//! the lines is empty: so they come built from here (web_lineup.rs equip_best). Jerseys, logo and
 //! arena are not the squad's and stay.
 
 use std::collections::HashSet;
 
 use blaze_proto::types::CardSubType;
 
-use super::{code, col, Hut, ERR_UNKNOWN, R};
+use super::{col, Hut, R};
 use crate::args;
-use crate::db::arr;
+use crate::db::Q;
 
 /// The stickerBookSearch type that asks for it (the game's own end at 143).
 pub const EQUIP_BEST: i32 = 900;
@@ -53,9 +54,10 @@ fn pick(mut left: Vec<Player>) -> [i64; PLACES] {
 }
 
 impl Hut {
-    pub async fn equip_best(&self, user: i64) -> R<()> {
+    /// The best places of a squad, and the best coach (None: the club has none).
+    pub async fn best(&self, c: &impl Q, user: i64) -> R<([i64; PLACES], Option<i64>)> {
         // A player without contracts or injured cannot play: only when nobody else can.
-        let rows = self.db.rows("SELECT card_id, db_id, sub_type FROM hut_cards \
+        let rows = c.rows("SELECT card_id, db_id, sub_type FROM hut_cards \
             WHERE user_id = $1::bigint AND deck_type = 7 AND state_id <> 4 AND sub_type BETWEEN 0 AND 5 \
             ORDER BY (uses_remaining > 0 AND injury_games = 0) DESC, rating DESC, card_id", args![user]).await?;
         // One card of a player: the game refuses a second in a squad (the low 24 bits are the player).
@@ -63,26 +65,15 @@ impl Hut {
         let players = rows.iter().filter(|r| seen.insert(col::<i32>(r, "db_id") & 0xFF_FFFF))
             .map(|r| Player { card: col(r, "card_id"), kind: col(r, "sub_type") }).collect();
 
-        let coaches = self.db.rows("SELECT h.card_id, c.attribute, c.amount, h.rating, (h.uses_remaining > 0) AS ready FROM hut_cards h \
+        let coaches = c.rows("SELECT h.card_id, c.attribute, c.amount, h.rating, (h.uses_remaining > 0) AS ready FROM hut_cards h \
             JOIN fcc_headcoachcards c ON c.carddbid = h.db_id \
             WHERE h.user_id = $1::bigint AND h.deck_type = 7 AND h.state_id <> 4 AND h.sub_type = $2::int",
             args![user, CardSubType::CARDHOUSE_CARD_TYPE_STAFF_HEADCOACH.0]).await?;
         // The coach whose boosts add up to the most.
         let coach = coaches.iter().map(|r| {
             let boosts = super::coach::decode(col(r, "attribute"), col(r, "amount"));
-            ((col::<bool>(r, "ready"), boosts.iter().sum::<i32>(), col::<i16>(r, "rating")), col::<i64>(r, "card_id"), boosts)
+            ((col::<bool>(r, "ready"), boosts.iter().sum::<i32>(), col::<i16>(r, "rating")), col::<i64>(r, "card_id"))
         }).max_by_key(|c| c.0);
-
-        // No coach owned: the squad's stays as it is.
-        let saved = self.db.rows("UPDATE hut_squad_info SET players = $2::bigint[], manager = CASE WHEN $3::bigint = 0 THEN manager ELSE $3::bigint END \
-            WHERE user_id = $1::bigint AND active RETURNING squad_id",
-            args![user, arr(pick(players)), coach.as_ref().map_or(0, |c| c.1)]).await?;
-        if saved.is_empty() {
-            return code(ERR_UNKNOWN);
-        }
-        if let Some((_, _, boosts)) = coach {
-            self.coaches.lock().unwrap().insert(user, boosts);
-        }
-        Ok(())
+        Ok((pick(players), coach.map(|c| c.1)))
     }
 }

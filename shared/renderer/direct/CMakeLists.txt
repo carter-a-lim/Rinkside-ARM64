@@ -5,7 +5,7 @@ project(nhl_direct_renderer CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_library(nhl_direct STATIC command_reader.cpp shader_converter.cpp shader_store.cpp texture.cpp trace.cpp)
+add_library(nhl_direct STATIC command_reader.cpp known_pipelines.cpp shader_converter.cpp shader_store.cpp texture.cpp trace.cpp)
 target_compile_options(nhl_direct PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 target_compile_definitions(nhl_direct PUBLIC _CRT_SECURE_NO_WARNINGS)
 

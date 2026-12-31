@@ -34,6 +34,8 @@ ed25519-dalek = "2"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 ab_glyph = "0.2"
 png = "0.18"
+# the card site's pictures for the F1 menu (hut_pictures.rs)
+image-webp = "0.2"
 regex = "1"
 flate2 = "1"
 # the roster database reader and roster save checks (GM Connected custom rosters); without the data

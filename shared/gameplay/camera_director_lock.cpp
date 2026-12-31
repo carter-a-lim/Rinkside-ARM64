@@ -50,6 +50,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "shared/gameplay/threes_score.h"
 #include "online/client/match/goal_camera.h"
 #include "online/client/match/scorer_banner.h"
 #include "online/client/netplay/sim_pass.h"
@@ -226,6 +227,10 @@ extern "C" REX_FUNC(sub_83468D50) {
 // vf+0xC4: create (id != 0) or destroy the cut-in.
 extern "C" REX_FUNC(sub_834677A0) {
   CamProbeCutIn(ctx, base);
+  // The goal script sends 2 during the player celebration, then 7 for
+  // each post-celebration shot. Only the first of those starts the count.
+  if (uint32_t(ctx.lr) == 0x834CDA34 && ctx.r4.s32 > 0 && ctx.r6.u32 == 7)
+    nhl::arcade::ScoreCutaway();
   nhl::scorer_banner::OnCutIn(base, ctx.r4.s32, ctx.r5.u32);  // goal celebration shots move or hide the scorer card
   nhl::goal_camera::OnCutIn(ctx.r4.s32, ctx.r5.u32);          // and wait for the goal camera's hold
   Locked<CamGateCutIn>(ctx, base);

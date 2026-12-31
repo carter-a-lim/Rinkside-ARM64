@@ -13,6 +13,8 @@ using GlslCompiler = std::function<std::vector<uint32_t>(const std::string& glsl
 class ShaderStore {
  public:
   ShaderStore(std::filesystem::path folder, GlslCompiler compiler);
+  static uint64_t Key(const std::string& glsl, bool pixel);
+  std::vector<uint32_t> Read(uint64_t hash) const;
   // From the folder, else compiled and put there. Any thread.
   std::vector<uint32_t> Get(const std::string& glsl, bool pixel, std::string& error) const;
 

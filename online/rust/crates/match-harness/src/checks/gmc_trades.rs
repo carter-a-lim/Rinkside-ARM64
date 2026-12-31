@@ -19,6 +19,7 @@ pub fn checks() -> Vec<Check> {
         Check { name: "gmc.trade_accept_copy", run: accept_copy, covers: &[] },
         Check { name: "gmc.trade_big_offer", run: big_offer, covers: &[] },
         Check { name: "gmc.waiver_recipients", run: waiver_recipients, covers: &[] },
+        Check { name: "gmc.waiver_cpu_game", run: waiver_cpu_game, covers: &[] },
         Check { name: "gmc.waiver_claim", run: waiver_claim, covers: &[] },
         Check { name: "gmc.game_mail_recipients", run: game_mail_recipients, covers: &[] },
         Check { name: "gmc.injuries_heal", run: injuries_heal, covers: &[] },
@@ -200,6 +201,41 @@ fn waiver_recipients(c: &Ctx) -> R {
     eq!((s.listed(&s.u7, "waiver_request")?, s.listed(&s.u8, "waiver_request")?, s.listed(&s.u9, "waiver_request")?),
         (vec![wid], vec![wid], vec![wid]));
     eq!((s.unread(&s.u7)?, s.unread(&s.u8)?, s.unread(&s.u9)?), (1, 1, 1));
+    Ok(())
+}
+
+/// Pregame roster cleanup can post a waiver for the other team. A 403 aborts game setup after the last GM
+/// leaves, but storing the waiver would let the opponent put CPU players up for claims. Shared teams and
+/// teams taken over again must keep their protection. A pending join neither runs the team nor authorizes writes.
+fn waiver_cpu_game(c: &Ctx) -> R {
+    let s = league(c)?;
+    let (g, l) = (&s.g, s.l);
+    let body = |team: i64, player: i64| json!({"mailBoxItemId": -1, "mailBoxItemType": "", "locString": "TXT_UNICORN_WAIVER",
+        "senderId": -1, "recipientId": 1, "status": "", "metaData": json!([{"teamid": team, "playerid": player}]).to_string()});
+    let post = |who: &P, b| g.lg_status(who, l, "waiver/add", Some(b));
+    let cpu = body(1, 10);
+    let other = g.user("user_6")?;
+    let shared = int(&g.join(&s.u7, &other, l, 1)?["id"]);
+    g.lg(&other, l, &format!("member/{shared}/delete"), None)?;
+    eq!(post(&s.u8, cpu.clone())?.0, 403, "one GM remains");
+    g.lg(&s.u7, l, &format!("member/{}/delete", s.m9), None)?;
+    eq!(post(&s.u9, cpu.clone())?.0, 403, "the kicked GM");
+    let before = g.docs(l, "mailBoxItem")?;
+    for _ in 0..2 {
+        eq!(post(&s.u8, cpu.clone())?, (200, json!({})), "pregame cleanup against a CPU opponent");
+    }
+    eq!(g.docs(l, "mailBoxItem")?, before, "no claimable waiver");
+    eq!(post(&s.u8, body(1, 1))?.0, 403, "player belongs to a different club");
+    eq!(post(&s.u8, body(1, 99999))?.0, 403, "unknown player");
+    let mut mixed = cpu.clone();
+    mixed["metaData"] = json!(json!([{"teamid": 1, "playerid": 10}, {"teamid": 0, "playerid": 1}]).to_string());
+    eq!(post(&s.u8, mixed)?.0, 403, "multiple teams");
+    g.lg(&s.u9, l, "member/1/join", None)?;
+    eq!(post(&s.u9, cpu.clone())?.0, 403, "pending GM");
+    eq!(post(&s.u8, cpu.clone())?.0, 200, "still CPU");
+    g.join(&s.u7, &s.u9, l, 1)?;
+    eq!(post(&s.u8, cpu)?.0, 403, "a GM took over again");
+    eq!(s.listed(&s.u7, "waiver_request")?, Vec::<i64>::new());
     Ok(())
 }
 

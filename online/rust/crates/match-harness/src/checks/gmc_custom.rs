@@ -186,6 +186,11 @@ fn named_as(t: &mut Tables, tpl: &Value) -> R {
     Ok(())
 }
 
+fn extra_skater(w: i64, ovr: i64) -> Value {
+    json!({"game_id": w, "c_overall": ovr, "c_defawareness": 63, "c_stickchecking": 63,
+           "c_shotblocking": 63, "c_offawareness": 63, "c_passing": 63, "c_speed": 63})
+}
+
 /// test_gmc_roster.roster: the tables of league() with every player on his team (`changes`: world id ->
 /// team key), plus `extra` (world id, key, position, overall) the league has not, and `free` in its free agents.
 fn roster(changes: &[(i64, i64)], extra: &[(i64, i64, i64, i64)], free: &[i64]) -> Vec<(&'static str, Vec<Value>)> {
@@ -201,7 +206,8 @@ fn roster(changes: &[(i64, i64)], extra: &[(i64, i64, i64, i64)], free: &[i64]) 
         t.get_mut("exhibitionplayerbiotable").unwrap().push(json!({"game_id": w, "position": pos, "firstname": "P",
             "lastname": format!("R{w}"), "team": slot, "proteam": if slot < 32 { slot } else { -1 }, "draftteam": -1, "jersey": w % 99}));
         t.get_mut(if pos == GOALIE { "exhibitiongoalieai" } else { "exhibitionskaterai" }).unwrap()
-            .push(json!({"game_id": w, "c_overall": ovr}));
+            .push(if pos != GOALIE && extra.iter().any(|e| e.0 == w) { extra_skater(w, ovr) }
+                  else { json!({"game_id": w, "c_overall": ovr}) });
         if free.contains(&w) {
             t.get_mut("exhibitionfreeagents").unwrap().push(json!({"playerindex": w}));
         } else {
@@ -502,7 +508,7 @@ fn overlay(c: &Ctx) -> R {
     eq!(int(&p["bio"]["teamID"]), 2);
     let ids: BTreeSet<i64> = by_world(&official).values().map(|q| int(&q["bio"]["playerId"])).collect();
     ensure!(!ids.contains(&int(&p["bio"]["playerId"])), "{}", p["bio"]["playerId"]);
-    eq!(p["attributesSkater"]["p_overall"], json!(75));
+    eq!(p["attributesSkater"]["p_overall"], json!(11), "47 overall from the roster attributes");
 
     // Released: a free agent with no deal; on a club outside the league: stays where the league has him.
     let (gone, abroad) = (world_id(4, 5), world_id(5, 5));
@@ -654,7 +660,7 @@ fn update(v: &mut Value, with: Value) {
 fn add_player(t: &mut Tables, w: i64, bio: Value, overall: i64) -> R {
     rows(t, "exhibitionplayers")?.push(json!({"index": w, "playerid": w, "table": 0}));
     rows(t, "exhibitionplayerbiotable")?.push(bio);
-    rows(t, "exhibitionskaterai")?.push(json!({"game_id": w, "c_overall": overall}));
+    rows(t, "exhibitionskaterai")?.push(extra_skater(w, overall));
     Ok(())
 }
 
@@ -707,7 +713,7 @@ fn matching(c: &Ctx) -> R {
     eq!(same.len(), 1, "one player, not his roster copy and his league record");
     let b = &same[0]["bio"];
     eq!((int(&b["playerId"]), int(&b["teamID"])), (w, 0), "his league record, on his team");
-    eq!(same[0]["attributesSkater"]["p_overall"], json!(82), "with the roster's ratings");
+    eq!(same[0]["attributesSkater"]["p_speed"], json!(63), "with the roster's ratings");
     eq!((int(&b["juniorLeague"]), int(&b["juniorTeam"])), (-1, -1), "not the roster's junior club");
     eq!(s["added"], json!(0));
     let team0 = arr(&out["teams"]).into_iter().find(|t| int(&t["teamId"]) == 0).ok_or("no team 0")?;
@@ -773,7 +779,9 @@ fn matching(c: &Ctx) -> R {
     // by league id: the new man of a's roster id has a's world id too
     let p: BTreeMap<i64, Value> = arr(&out["players"]).into_iter().map(|p| (int(&p["bio"]["playerId"]), p)).collect();
     eq!((int(&p[&a]["bio"]["teamID"]), int(&p[&a]["bio"]["contCurrVal"]), p[&a]["bio"]["lastname"].clone()), (-1, 0, json!(format!("R{a}"))));
-    eq!((int(&p[&c2]["bio"]["teamID"]), int(&p[&c2]["bio"]["contCurrVal"])), (37, 300));
+    // His league record keeps its stored rating (no attributes in this fixture). The 23
+    // imported skaters/goalies now include minimum-rated skaters, so he makes the NHL cut.
+    eq!((int(&p[&c2]["bio"]["teamID"]), int(&p[&c2]["bio"]["contCurrVal"])), (5, 300));
     eq!(arr(&out["players"]).iter().filter(|p| p["bio"]["lastname"] == json!("Other")).count(), 2);
     Ok(())
 }
@@ -859,11 +867,7 @@ fn mean(v: &[i64]) -> i64 {
     (v.iter().sum::<i64>() as f64 / v.len() as f64).round() as i64
 }
 
-/// A roster editor changes a player's ratings and leaves the overall the save stores (a community save had
-/// Makar stored as a 36, McDavid as a 74), and GM Connected showed and traded by the stored one (player report
-/// 2026-12-15: "Sam Malinski is near 2x trade value as Makar"). The custom template gives a player whose
-/// stored overall is far from what his ratings make (the official players' fit) that overall; one a little
-/// off, or one with his official ratings, keeps his.
+/// Skaters use the game formula even for a small discrepancy or a match to the official record.
 fn stale_overall(c: &Ctx) -> R {
     let mut tpl = league();
     for p in tpl["players"].as_array_mut().ok_or("no players")? {
@@ -917,11 +921,10 @@ fn stale_overall(c: &Ctx) -> R {
     let out = stored(&g, &u)?.ok_or("not stored")?.0;
     let p = by_world(&out);
     let ovr = |w: i64| int(&p[&w]["attributesSkater"]["p_overall"]);
-    ensure!((ovr(stale) - 55).abs() <= 1, "stored 10 with every rating 55: {}", ovr(stale));
-    eq!(ovr(near), mean(&ratings_of(near, SKATER_RATINGS.len())) + 3, "3 off: kept");
-    let other = world_id(8, 5);
-    eq!(ovr(other), mean(&ratings_of(other, SKATER_RATINGS.len())), "unchanged");
-    let official = world_id(9, 5);
-    eq!(ovr(official), mean(&ratings_of(official, SKATER_RATINGS.len())) + 10, "the official ratings keep the official overall");
+    // Four defensemen, game overalls 94, 77, 41 and 65, stored minus 36.
+    eq!(ovr(stale), 58);
+    eq!(ovr(near), 41);
+    eq!(ovr(world_id(8, 5)), 5);
+    eq!(ovr(world_id(9, 5)), 29);
     Ok(())
 }

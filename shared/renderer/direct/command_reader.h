@@ -42,6 +42,9 @@ struct DrawCommand {
   uint32_t index_endian;
 };
 
+// Copy index_count elements from the start of the index data into host byte order.
+void CopyIndices(const DrawCommand& draw, const uint8_t* from, uint8_t* to);
+
 // 64-bit hash used for shaders and for comparing register state between renderers.
 uint64_t HashWords(const uint32_t* words, size_t count, uint64_t seed = 0);
 

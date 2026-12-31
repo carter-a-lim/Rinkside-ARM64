@@ -32,6 +32,7 @@
 //   outside the call is the same on every copy. With it off the game still
 //   tone maps and runs its FXAA pass to the frame buffer.
 #include "shared/performance/perf_mode.h"
+#include "online/client/match/match_rules.h"
 
 #include <algorithm>
 #include <atomic>
@@ -109,6 +110,10 @@ void SetCrowdMode(int mode) {
   if (mode < kCrowdFull || mode > kCrowdOff) mode = kCrowdFull;
   g_crowd.store(mode, std::memory_order_relaxed);
   REXLOG_INFO("[perf-mode] crowd={} (changed)", mode);
+}
+
+bool ShowFourOfficials() {
+  return !nhl::online::ArcadeThrees() && !(GetHidden() & kHideExtraOfficials);
 }
 
 uint32_t GetHidden() {

@@ -143,6 +143,7 @@ def main():
             '#include "generated/default/nhllegacy_init.h"',
             '#include "online/client/gm-connected/gmc32.h"',
             '#include "online/client/gm-connected/gmc_perf.h"',
+            '#include "shared/performance/roster_query.h"',
             '#include "offline/mods/mods.h"',
             "",
             "#pragma clang diagnostic ignored \"-Wunused-label\"",

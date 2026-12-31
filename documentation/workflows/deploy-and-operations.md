@@ -270,7 +270,9 @@ Linux releases go to `<Root>/linux/`. Any failing step throws; the manifest chan
 
 ### 6.3 publish_rosters.ps1
 
-`publish_rosters.ps1 -Game <game folder> [-Name "Puck Peak 2026-27"] [-Ssh] [-Key] [-NoJerseys2627]`. `-Ssh`/`-Key` default to `NHL_PROD_SSH`/`NHL_PROD_KEY` as in `publish_update.ps1` (throws with no target). Run `tools/content/roster_default.py` (with `--photos`) first. Builds `out\rosters\latest.nhlpack` (`tools/content/roster_pack.py`) and picture packs (`tools/content/art_pack.py`, with `--option jerseys2627=out\jerseys2627` when that folder exists; without it and without `-NoJerseys2627` the script throws, because the server would lose the option). Uploads only chunks the server lacks (chunk names carry their SHA-256), pictures first, then `art_install.sh` switches the indexes; then installs `latest.nhlpack` to `/opt/nhl/match/latest.nhlpack` (`sudo install -o nhl`). No service restart: launchers fetch rosters before their next game.
+`publish_rosters.ps1 -Game <game folder> [-Name "Puck Peak 2026-27"] [-Ssh] [-Key] [-NoExpansion] [-NoJerseys2627]`. `-Ssh`/`-Key` default to `NHL_PROD_SSH`/`NHL_PROD_KEY` as in `publish_update.ps1` (throws with no target). Use the [December 30 staging inputs](../game/echl.md#december-30-release). The publisher includes the 401-team roster, menus and matching art by default. Pass `-NoExpansion` to package the staging content without the overlay.
+
+Builds `out\rosters\latest.nhlpack` (`tools/content/roster_pack.py`) and picture packs (`tools/content/art_pack.py`, with `--option jerseys2627=out\jerseys2627` when that folder exists; without it and without `-NoJerseys2627` the script throws, because the server would lose the option). Uploads only chunks the server lacks (chunk names carry their SHA-256), pictures first, then `art_install.sh` switches the indexes; then installs `latest.nhlpack` to `/opt/nhl/match/latest.nhlpack` (`sudo install -o nhl`). No service restart: launchers fetch rosters before their next game.
 
 ### 6.4 tools/release/release.ps1, release.yml, setup_runner.ps1
 

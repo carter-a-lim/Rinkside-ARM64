@@ -29,6 +29,8 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "shared/runtime/heap_overflow.h"
+#include "offline/threes/lineup.h"
+#include "online/client/match/match_rules.h"
 
 REX_EXTERN(__imp__sub_827135E8);
 REX_EXTERN(__imp__sub_82713890);
@@ -95,15 +97,15 @@ uint32_t Borrow(PPCContext& outer, uint8_t* base, uint32_t category, uint32_t si
   return 0;
 }
 
-// Outside every pool: a few MB are left there.
-uint32_t Outside(uint32_t size, uint32_t align) {
+// GPU resources need physical pages. CPU-only scratch space can use guest virtual pages.
+uint32_t Outside(uint32_t size, uint32_t align, bool physical) {
   const uint32_t bytes = (size + kPage - 1) & ~(kPage - 1);
 #ifdef __APPLE__
   auto at = REX_GUEST_MEMORY()->Allocate(bytes, std::max(align, kPage),
-      rex::kernel::GuestProtect::kReadWrite, rex::kernel::GuestHeap::kPhysical);
+      rex::kernel::GuestProtect::kReadWrite, physical ? rex::kernel::GuestHeap::kPhysical : rex::kernel::GuestHeap::kTitle);
   return at ? *at : 0;
 #else
-  auto* heap = REX_KERNEL_MEMORY()->LookupHeapByType(true, kPage);
+  auto* heap = REX_KERNEL_MEMORY()->LookupHeapByType(physical, kPage);
   uint32_t at = 0;
   if (!heap || !heap->Alloc(bytes, std::max(align, kPage), rex::memory::kMemoryAllocationReserve | rex::memory::kMemoryAllocationCommit,
                             rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite, true, &at))
@@ -122,17 +124,18 @@ std::string Name(uint8_t* base, uint32_t category) {
   return name;
 }
 
+size_t TrackBlock(uint32_t at, uint32_t from) {
+  std::lock_guard lock(g_mutex);
+  g_blocks[at] = from;
+  g_count.store(uint32_t(g_blocks.size()), std::memory_order_release);
+  return g_blocks.size();
+}
+
 uint32_t Serve(PPCContext& ctx, uint8_t* base, uint32_t category, uint32_t size, uint32_t align) {
   if (!size || size > (64u << 20)) return 0;
   uint32_t from = 0, at = Borrow(ctx, base, category, size, align ? align : 16, &from);
-  if (!at) at = Outside(size, align);
-  size_t blocks = 0;
-  if (at) {
-    std::lock_guard lock(g_mutex);
-    g_blocks[at] = from;
-    blocks = g_blocks.size();
-    g_count.store(uint32_t(blocks), std::memory_order_release);
-  }
+  if (!at) at = Outside(size, align, true);
+  const size_t blocks = at ? TrackBlock(at, from) : 0;
   static std::atomic<int> logged{0};
   if (logged.fetch_add(1) < 40) {
     const std::string name = Name(base, category);
@@ -187,6 +190,20 @@ extern "C" REX_FUNC(sub_82713A70) {
 extern "C" REX_FUNC(sub_827136F8) {
   const uint32_t category = ctx.r3.u32, size = ctx.r4.u32, align = ctx.r7.u32;
   t_no_room = false;
+  // Re-entering Threes leaves the 7 MiB ION arena fragmented. Keep the
+  // segmented loader's staging buffer and large Apt VM allocations out of
+  // both that arena and the physical pool needed for the next rink. Never
+  // redirect the actual package data (82821B10), which can contain GPU art.
+  const bool readBuffer = ctx.lr == 0x82821D7C && size == kPage;
+  const bool movieHeap = ctx.lr == 0x825AEDF0 && size >= kPage && size <= (4u << 20);
+  if ((readBuffer || movieHeap) && (nhl::threes::Selecting() || nhl::online::ArcadeThrees()) &&
+      Name(base, category) == "ION") {
+    if (const uint32_t at = Outside(size, align, false)) {
+      TrackBlock(at, 0);
+      ctx.r3.u64 = at;
+      return;
+    }
+  }
   if (TestSize() && size >= TestSize() && Name(base, category) == "RENDER") {
     if (const uint32_t at = Serve(ctx, base, category, size, align)) {
       ctx.r3.u64 = at;

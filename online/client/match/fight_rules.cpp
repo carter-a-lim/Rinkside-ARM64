@@ -109,6 +109,7 @@ void FightRulesStartMatch() {
 }
 
 extern "C" REX_FUNC(sub_833C7BA0) {
+  if (nhl::online::ArcadeThrees()) return;
   const uint32_t lr = uint32_t(ctx.lr);
   if (FightTrace())
     REXLOG_INFO("[fight-trace] offer reason {} player {:08X} opponent {:08X} r4 {} r5 {} caller {:08X}",

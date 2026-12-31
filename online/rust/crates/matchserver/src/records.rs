@@ -462,6 +462,17 @@ impl Records {
         Ok(json!({"clubs": clubs, "games": games}))
     }
 
+    /// The newest `n` finished games of a mode.
+    pub fn newest(&self, mode: &str, n: i64) -> Result<Vec<Map<String, Value>>> {
+        rows(&self.accounts.db.lock(), &format!("{MATCH_SELECT} WHERE m.status = 'confirmed' AND m.mode = ? ORDER BY m.created DESC LIMIT ?"),
+            &[&mode, &n], MATCH_COLS)
+    }
+
+    pub fn newest_club_games(&self, n: i64) -> Result<Vec<Map<String, Value>>> {
+        rows(&self.accounts.db.lock(), "SELECT home_name, home_score, away_name, away_score, overtime, created FROM eashl_games \
+            ORDER BY created DESC LIMIT ?", &[&n], &["home", "home_score", "away", "away_score", "overtime", "created"])
+    }
+
     /// Accounts, counted games and the latest results (the website's front page).
     pub fn summary(&self) -> Result<Map<String, Value>> {
         let g = self.accounts.db.lock();

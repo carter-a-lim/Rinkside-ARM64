@@ -22,6 +22,7 @@
 # === Root-level build/run artifacts ===
 /*.log
 /*.png
+/guest_output_*.ppm
 /*.bin
 /run_stderr.log
 /run_stdout.log

@@ -226,13 +226,26 @@ fn lobby_listing(app: &App) -> Result<Value> {
             m["join"]["watch"] = json!(false);
         }
         // Who's on which side, from the players' own scoreboards (newer games send it).
-        let sides = app.presence.sides_of(&g.players, score.as_ref());
+        let mut sides = app.presence.sides_of(&g.players, score.as_ref());
+        // A game that sends no scoreboard leaves its player out: the lineup Blaze has places them.
+        if score.is_some() && !g.seats.is_empty() {
+            let (away, home) = sides.get_or_insert_with(Default::default);
+            for p in &g.players {
+                match g.seats.get(&py::lower(p)) {
+                    Some((side, _)) if !away.contains(p) && !home.contains(p) => {
+                        if side == "away" { away.push(p.clone()) } else { home.push(p.clone()) }
+                    }
+                    _ => {}
+                }
+            }
+        }
         m.insert("score".into(), json!(score));
         if let Some((away, home)) = sides {
             let people = |names: &[String]| {
                 let placed = |n: &String| {
                     let mut p = person(n);
-                    if let Some(position) = app.presence.position_of(n) {
+                    let seat = || g.seats.get(&py::lower(n)).and_then(|s| s.1.clone());
+                    if let Some(position) = app.presence.position_of(n).or_else(seat) {
                         p["position"] = json!(position);
                     }
                     p

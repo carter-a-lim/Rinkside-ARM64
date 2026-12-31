@@ -14,9 +14,9 @@ use std::time::Duration;
 pub const UNUSED_DAYS: i64 = 90;
 const UNUSED_CHECK: Duration = Duration::from_secs(86400);
 /// The tables with a "league" column (gmc_leagues is by id).
-const LEAGUE_TABLES: [&str; 14] = ["gmc_members", "gmc_states", "gmc_docs", "gmc_tick_docs", "gmc_tick_states",
+const LEAGUE_TABLES: [&str; 15] = ["gmc_members", "gmc_states", "gmc_docs", "gmc_tick_docs", "gmc_tick_states",
                                   "gmc_tick_info", "gmc_fixes", "gmc_invites", "gmc_counters", "gmc_mail_hidden",
-                                  "gmc_seen", "gmc_tick_run", "gmc_tick_writes", "gmc_votes"];
+                                  "gmc_seen", "gmc_tick_run", "gmc_tick_writes", "gmc_votes", "gmc_results"];
 
 impl Inner {
     /// `Store.drop_league`: every record of a league, in this tx, and its parsed records.

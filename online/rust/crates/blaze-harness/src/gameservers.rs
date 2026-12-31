@@ -283,11 +283,12 @@ fn relay_telemetry(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, ke
 }
 
 /// A head-to-head lobby (createGame, a friend invite) plays on the game server when its host is near
-/// it, peer hosted when the host is far; a team lobby always on the server.
+/// it, peer hosted when the host is far and PeerOnlyOutsideNorthAmerica is off (on: peer.rs); a team
+/// lobby always on the server.
 fn versus_lobby(report: &Report, exe: &Path, out: &Path, fake: &FakeMatch, key: &str) -> Result<(), String> {
     for (i, (ping, slots, peer)) in [(30, 2, false), (75, 2, true), (110, 2, true), (110, 12, false)].into_iter().enumerate() {
         let ports = free_ports(PORTS, 13 + 9 * i as u32)?;
-        let more = vec!["VersusOnGameServer: true".into(), format!("TestPingMs: {ping}")];
+        let more = vec!["VersusOnGameServer: true".into(), format!("TestPingMs: {ping}"), "PeerOnlyOutsideNorthAmerica: false".into()];
         let blaze = Blaze::start(exe, &out.join(format!("blaze-v{i}")), &settings(fake, key, Some((ports, ports + PORTS)), more)).map_err(e)?;
         let mut h = sign(blaze.core, &format!("vl_host{i}"), 6001 + 2 * i as u64)?;
         let r = h.call("GameManager.createGame", &client::create_game(if slots == 2 { "1" } else { "3" }, slots)).map_err(e)?;

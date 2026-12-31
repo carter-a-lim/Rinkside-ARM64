@@ -128,6 +128,8 @@ const TABLES: &[&str] = &[
                 CREATE INDEX IF NOT EXISTS hut_cards_user_deck_sub ON hut_cards (user_id, deck_type, sub_type);",
     // A Change Team card's team (store.rs change_team): NULL for a card on its player's own team.
     "ALTER TABLE hut_cards ADD COLUMN IF NOT EXISTS changed_team INTEGER",
+    // When the website last changed a squad (web_lineup.rs).
+    "ALTER TABLE hut_squad_info ADD COLUMN IF NOT EXISTS site_rev BIGINT NOT NULL DEFAULT 0",
     "CREATE TABLE IF NOT EXISTS hut_tournaments (
                     user_id BIGINT,
                     tournament_type INTEGER,
@@ -165,6 +167,9 @@ const TABLES: &[&str] = &[
                 CREATE INDEX IF NOT EXISTS hut_sales_card ON hut_sales (db_id, sold_at_seconds);
                 CREATE INDEX IF NOT EXISTS hut_sales_pair ON hut_sales (seller_id, buyer_id, sold_at_seconds);
                 CREATE INDEX IF NOT EXISTS hut_squad_info_user ON hut_squad_info (user_id);",
+    // The last pack a club opened in the game (order_id '') and a day of the website's orders (packs.rs pack_turn).
+    "CREATE TABLE IF NOT EXISTS hut_pack_opens (user_id BIGINT NOT NULL, order_id TEXT NOT NULL, opened_at TIMESTAMPTZ NOT NULL, \
+        card_ids BIGINT[] NOT NULL DEFAULT '{}', PRIMARY KEY (user_id, order_id))",
     "CREATE TABLE IF NOT EXISTS hut_reset (generation INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS hut_static_files (file VARCHAR PRIMARY KEY, sha VARCHAR)",
 ];

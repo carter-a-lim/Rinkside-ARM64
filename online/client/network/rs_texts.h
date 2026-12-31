@@ -28,6 +28,8 @@ inline constexpr RsText kRsTexts[] = {
     {"RS_PREV_PLAYER", "Previous Player"},
     {"RS_STOP_SPECTATING", "Stop Spectating"},
     {"RS_STOP_SPECTATING_CONFIRM", "Stop spectating this match and return to the menus?"},
+    {"RS_ARCADE_THREES", "Arcade Threes"},
+    {"RS_DROP_IN_FORMAT_HELP", "Choose 5 vs 5, outdoor 3 vs 3 or Arcade Threes. Arcade uses created pros, three-minute periods and MoneyPucks. First to 7 wins."},
     {"RS_MID_JOINS", "Allow Mid-Game Joining"},
     {"RS_MID_JOINS_HELP", "On: players can join open positions while the game is being played. Off: nobody can join once it has started."},
     {"RS_OPPONENTS_LEFT", "All opponents have left the game. You win!"},

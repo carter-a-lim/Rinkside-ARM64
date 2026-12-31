@@ -132,12 +132,14 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_vk_backend.cpp shared/renderer/core/frame_log.cpp)
     # Our own renderer (NHL_DIRECT_RENDERER=1, off by default; documentation/renderer-direct.md).
     target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_direct_backend.cpp shared/renderer/direct/command_reader.cpp
-                                    shared/renderer/direct/renderer.cpp shared/renderer/direct/shader_converter.cpp
+                                    shared/renderer/direct/known_pipelines.cpp shared/renderer/direct/renderer.cpp shared/renderer/direct/shader_converter.cpp
                                     shared/renderer/direct/shader_store.cpp shared/renderer/direct/texture.cpp)
     # In-game enhancements/settings overlay (Guide-button toggle + perf HUD +
     # supersampling). VK-gated: it reads the Vulkan fps tap and is only created
     # under NHL_VK_BACKEND. Uses the SDK ImGui drawer (rexui/imgui, already linked).
-    target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_overlay.cpp shared/renderer/core/nhl_overlay_lobbies.cpp)
+    target_sources(nhllegacy PRIVATE shared/renderer/core/nhl_overlay.cpp shared/renderer/core/nhl_overlay_lobbies.cpp
+                                    shared/renderer/core/nhl_overlay_hut.cpp shared/renderer/core/nhl_overlay_hut_lineup.cpp
+                                    online/client/hut/hut_site.cpp online/client/hut/hut_pictures.cpp)
     # In-game text chat box (online/client/social/chat.h); same drawer and input gate.
     target_sources(nhllegacy PRIVATE online/client/ui/nhl_chat_overlay.cpp online/client/ui/nhl_join_chooser.cpp
                                     online/client/ui/nhl_spectator_menu.cpp)
@@ -342,7 +344,7 @@ if(NHLLEGACY_BUILD_TRACE_TOOLS AND WIN32)
     add_subdirectory(tools/replay)
 endif()
 
-set_source_files_properties(offline/franchise/live_data.cpp shared/frontend/favorite_schedule.cpp online/client/profile/name_tags.cpp online/client/profile/account.cpp online/client/social/discord_presence.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor")
+set_source_files_properties(offline/franchise/live_data.cpp shared/frontend/favorite_schedule.cpp online/client/profile/name_tags.cpp online/client/profile/account.cpp online/client/hut/hut_site.cpp online/client/social/discord_presence.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor")
 target_link_libraries(nhllegacy PRIVATE winhttp bcrypt)
 # timeBeginPeriod (shared/performance/cpu_affinity.cpp).
 target_link_libraries(nhllegacy PRIVATE winmm)
@@ -362,6 +364,12 @@ endif()
 
 if(WIN32)
     enable_language(RC)
+    set(RINKSIDE_REFEREE_BANK "${CMAKE_CURRENT_SOURCE_DIR}/offline/presentation/referee.wav")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/referee.rc"
+         CONTENT [=[RINKSIDE_REFEREE_VOICE RCDATA "@RINKSIDE_REFEREE_BANK@"
+]=] @ONLY)
+    set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/referee.rc" PROPERTY OBJECT_DEPENDS "${RINKSIDE_REFEREE_BANK}")
+    target_sources(nhllegacy PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/referee.rc")
     set(RINKSIDE_BRANDING "${CMAKE_CURRENT_SOURCE_DIR}/shared/assets/branding")
     configure_file(shared/assets/branding/branding.rc.in "${CMAKE_CURRENT_BINARY_DIR}/branding.rc" @ONLY)
     target_sources(nhllegacy PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/branding.rc")

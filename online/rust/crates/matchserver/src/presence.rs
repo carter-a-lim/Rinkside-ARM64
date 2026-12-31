@@ -48,6 +48,8 @@ pub struct Game {
     pub capacity: Value,
     pub players: Vec<String>,
     pub clubs: Option<Vec<Club>>,
+    /// Lower-case username -> ("home" / "away", position) from the game's lineup at Blaze (seats()).
+    pub seats: HashMap<String, (String, Option<String>)>,
     /// Whether it can be joined now (a mid-match join or its lobby), as Blaze says (join()).
     pub join: Value,
 }
@@ -71,6 +73,15 @@ fn join(v: Option<&Value>) -> Value {
         "waiting": j.get("waiting").and_then(py::as_int).filter(|w| (0..=12).contains(w)).unwrap_or(0),
         "spectators": names(j.get("spectators"), 64),
     })
+}
+
+/// Blaze's lineup of a game, {name: {side, position}}, kept to its known shape.
+fn seats(v: Option<&Value>) -> HashMap<String, (String, Option<String>)> {
+    v.and_then(Value::as_object).into_iter().flatten().take(24).filter_map(|(name, s)| {
+        let side = s.get("side")?.as_str().filter(|s| ["home", "away"].contains(s))?;
+        let position = s.get("position").and_then(Value::as_str).filter(|p| POSITIONS.contains(p));
+        Some((py::lower(name), (side.to_string(), position.map(str::to_string))))
+    }).collect()
 }
 
 impl Room {
@@ -425,6 +436,7 @@ impl Presence {
                 capacity: capacity.unwrap_or(json!(0)),
                 players: found,
                 clubs,
+                seats: seats(g.get("seats")),
                 join: join(g.get("join")),
             });
         }

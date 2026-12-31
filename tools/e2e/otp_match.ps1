@@ -151,6 +151,7 @@
 #                      teams never saw a mid-match join mix up positions, builds, teams and name tags.
 #   -ChangeTeams <n>   Player1 changes to the team n down the list from the default, Player2 n + 1 down;
 #                      both take their team's next jersey
+#   -ArcadeThrees      Create a Threes Arcade Drop-In and verify both clients receive the format.
 #   -ThreeOnThree      Player1's session is EASHL 3 on 3 (NHL_TEST_SKATERS=3: Skaters 3, 8 players)
 #   -InviteKeyCheck    (Team Play, implies -Tunnel) Player1 presses the left stick in the main
 #                      menu, the room, side select and the loading screen: RinkSide's invite
@@ -216,6 +217,7 @@ param(
     [int]$Player2QuitAt = -1,
     [switch]$ColdJoin,
     [switch]$ThreeOnThree,
+    [switch]$ArcadeThrees,
     [switch]$JoinerStrategy,
     [int]$JoinerQuitAfter = -1,
     [switch]$SameSide,
@@ -1101,7 +1103,8 @@ try {
     if ($DirectCut -ge 0) { $env:NHL_DIRECT_CUT_AFTER = "$DirectCut" }
     # Blaze (and the relays in its process) take observers with this key (Program.InitConfig).
     if ($Observer -or $watch) { $env:NHL_DEDICATED_OBSERVER_KEY = $obsKey }
-    if ($ThreeOnThree) { $env:NHL_TEST_SKATERS = "3" }
+    if ($ArcadeThrees) { $env:NHL_TEST_SKATERS = "33" }
+    elseif ($ThreeOnThree) { $env:NHL_TEST_SKATERS = "3" }
     # Blaze's attribute alone leaves the game clock at 20 minutes a period: every copy also caps it.
     if ($PeriodMinutes -gt 0) { $env:NHL_TEST_PERIOD_LENGTH = "$PeriodMinutes"; $env:NHL_TEST_PERIOD_SECONDS = "$(60 * $PeriodMinutes)" }
     # The match server's watcher lists and Watch button use Blaze's API with the same key.
@@ -1369,7 +1372,8 @@ try {
     # "This game session is no longer available" at either delay, with the old script too.
     $settle = if ($Versus) { 9000 } else { 2000 }
     if ($fullMenu) {
-        Until "open session in Player2's browser" 12 { (LogFrom 2 0) -match "RSgrid:game [0-9]+ (3v3|5v5) " }
+        $sessionPattern = if ($ArcadeThrees) { "RSgrid:(arcade|game) [0-9]+ Arcade " } else { "RSgrid:game [0-9]+ (3v3|5v5) " }
+        Until "open session in Player2's browser" 12 { (LogFrom 2 0) -match $sessionPattern }
         Pause 1
         WindowShot 2 "sessions"
         Go "Player2's join prompt" 2 @("A") "Flow popup change: true"
@@ -1385,6 +1389,12 @@ try {
         Send 2 @("A")
     } else { Send 2 @("wait $settle", "A", "wait 3000", "A", "wait 3000", "A") }
     Until "joined" 30 { Blaze "Player2: connection to Player2 CONNECTED" }
+    if ($ArcadeThrees) {
+        Until "both clients in Arcade Drop-In" 25 {
+            @(1,2 | Where-Object { (LogFrom $_ 0) -notmatch "Skaters '33'[\s\S]*session: 3 skaters a side \(Arcade Threes\)" }).Count -eq 0
+        }
+        WindowShot 2 "arcade_side_select"
+    }
     if ($RoomCount) {
         Until "Player1's lobby labelled 2/12" 15 { Blaze "game \d+ band '5v5  2/12'" }
         Pause 2
@@ -2091,7 +2101,7 @@ try {
         foreach ($m in Select-String -Path $log.FullName -Pattern "the joiner's entry controls roster skater (\d+)|\[pro\] record \d+: \d:(\d):(\S+) plays team \d skater (\d+)") {
             $g = $m.Matches[0].Groups
             if ($g[1].Success) { $controls = [int]$g[1].Value }
-            elseif (($g[2].Value -eq "5" -or $ThreeOnThree) -and [int]$g[4].Value -ne $controls) { $other += "$($log.Name): $($g[3].Value) controls $controls, his build is on $($g[4].Value)" }
+            elseif (($g[2].Value -eq "5" -or $ThreeOnThree -or $ArcadeThrees) -and [int]$g[4].Value -ne $controls) { $other += "$($log.Name): $($g[3].Value) controls $controls, his build is on $($g[4].Value)" }
         }
     }
     if ($seated.Count) { Verdict "every goalie and 3 on 3 joiner plays with their own build" (-not $other) ($other -join "; ") }

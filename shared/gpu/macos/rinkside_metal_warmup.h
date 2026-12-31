@@ -1,13 +1,14 @@
 #pragma once
 
-// Included only by the Mac Metal backend. Add known draw states to its
-// in-memory startup replay, alongside any seen by this particular profile.
+// The Mac renderers share verified game shader ranges. The native Metal
+// backend also replays its own pipeline descriptions.
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -59,7 +60,10 @@ static_assert([] {
 }());
 
 inline bool ReadProgram(const std::filesystem::path& root, const ShaderRange& source,
-                        std::vector<uint32_t>& words) {
+                        std::vector<uint32_t>& words,
+                        std::span<const VertexLayout> layouts = kLayouts) {
+  if (!source.size || source.size % 12 || size_t(source.first_layout) + source.layout_count > layouts.size())
+    return false;
   std::ifstream input(root / source.file, std::ios::binary);
   words.resize(source.size / sizeof(uint32_t));
   if (!input.seekg(source.offset) ||
@@ -70,7 +74,8 @@ inline bool ReadProgram(const std::filesystem::path& root, const ShaderRange& so
   // those fields only. The source and the recorded layout must yield exactly
   // the same SDK content ID before LoadShader ever sees the program.
   for (uint32_t i = 0; i < source.layout_count; ++i) {
-    const auto& layout = kLayouts[source.first_layout + i];
+    const auto& layout = layouts[source.first_layout + i];
+    if (layout.offset % 12 || layout.offset > source.size - 12) return false;
     uint32_t* fetch = words.data() + layout.offset / sizeof(uint32_t);
     auto set = [](uint32_t& word, uint32_t mask, uint32_t value) {
       word = (word & ~rex::byte_swap(mask)) | rex::byte_swap(value);

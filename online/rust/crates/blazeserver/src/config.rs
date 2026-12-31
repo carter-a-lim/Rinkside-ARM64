@@ -41,6 +41,10 @@ pub struct Config {
     pub versus_on_game_server: bool,
     pub peer_when_faster: bool,
     pub peer_far_ms: i32,
+    /// Peer hosted only when both players are known to be outside North America (state/regions.rs).
+    pub peer_only_outside_north_america: bool,
+    /// A table in place of the built-in one (data/ip-regions.txt); empty: the built-in one.
+    pub ip_regions_file: String,
     /// Rigs and checks: every player's ping to this server (-1: measured).
     pub test_ping_ms: i32,
     pub telemetry: bool,
@@ -104,6 +108,8 @@ impl Default for Config {
             versus_on_game_server: true,
             peer_when_faster: true,
             peer_far_ms: 60,
+            peer_only_outside_north_america: true,
+            ip_regions_file: String::new(),
             test_ping_ms: -1,
             telemetry: true,
             match_server_url: String::new(),
@@ -201,6 +207,8 @@ impl Config {
                     "VersusOnGameServer" => c.versus_on_game_server = parse_bool(&s()?)?,
                     "PeerWhenFaster" => c.peer_when_faster = parse_bool(&s()?)?,
                     "PeerFarMs" => c.peer_far_ms = num(&s()?)?,
+                    "PeerOnlyOutsideNorthAmerica" => c.peer_only_outside_north_america = parse_bool(&s()?)?,
+                    "IpRegionsFile" => c.ip_regions_file = s()?,
                     "TestPingMs" => c.test_ping_ms = num(&s()?)?,
                     "Telemetry" => c.telemetry = parse_bool(&s()?)?,
                     "MatchServerUrl" => c.match_server_url = s()?,

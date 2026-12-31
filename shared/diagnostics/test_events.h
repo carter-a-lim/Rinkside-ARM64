@@ -15,7 +15,13 @@
 //                           still goes to overtime and a shootout: score first).
 //   log                     the puck's and both goalies' positions (RE aid).
 //   reentry                 send the puck back across the home attacking blue line (try tick 165).
-//   minor                   request a minor via the game's rules and presentation code.
+//   minor                   request a delay-of-game minor via the game's rules and presentation code.
+//   minor:tripping | minor:hooking | minor:high-sticking   same path with a specific infraction.
+//   minor:holding | minor:holding-alt | minor:holding-stick   holding entries 15, 20 and 16.
+//                           Append :home or :away to a minor to select the offending team.
+//   next-period             this period's clock drops to 1 s; the next one has its full length.
+//   penalty-shot:home | penalty-shot:away   that team's centre gets a penalty shot (its camera:
+//                           shared/gameplay/shootout_camera.cpp).
 //   penalty-whistle         stop play for a pending penalty (for example after a minor).
 //
 //   NHL_TEST_WHISTLE=<seconds>   a whistle each time the period's clock runs onto a multiple of <seconds>,
@@ -46,6 +52,13 @@ namespace test_events {
 // NHL_TEST_WHISTLE. Outside the tick the last one's jobs still read what a whistle changes, and copies
 // parted a tick after it, two players' as well (runs rp1, ch3, ss3).
 void InATick(PPCContext& ctx, uint8_t* base);
+
+// As the match enters a faceoff (sub_8331E8A8), on the players' copies. NHL_TEST_FACEOFF_PAUSE=<n>: the match stands
+// still for about 25 s right there at its n-th faceoff, before the restore, as if paused (no pause screen opens).
+// A player's START does it only by luck.
+void AtFaceoff(uint8_t* base);
+// Before each A tick's sub-state latch (sub_82E268C0): ends that pause.
+void AtLatch(uint8_t* base, uint32_t game);
 
 // After each A tick (sim thread).
 void AfterATick(PPCContext& ctx, uint8_t* base);

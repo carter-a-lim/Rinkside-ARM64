@@ -17,32 +17,38 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/network/online.h"
 
+#include "offline/threes/lineup.inc"
+
 namespace {
 
-std::atomic<bool> g_session{false};  // the joined Blaze game says Skaters 3
+enum class Session { Standard, Three, Arcade };
+std::atomic<Session> g_session{Session::Standard};
 
 bool Forced() {
   static const bool on = [] { const char *v = std::getenv("NHL_3V3"); return v && *v == '1'; }();
   return on;
 }
 
-// Played on the outdoor rink: every 3 on 3 game but a club match (OSDK_gameMode 5), which stays in
-// the arena a 5 on 5 club match has.
-bool Outdoors() { return nhl::online::ThreeOnThree() && nhl::online::OnlineGameMode() != 5; }
+// Standard Drop-In 3v3 uses the outdoor rink. Arcade keeps its own ice and boards.
+bool Outdoors() { return !nhl::online::ArcadeThrees() && nhl::online::ThreeOnThree() && nhl::online::OnlineGameMode() != 5; }
 
 }  // namespace
 
 namespace nhl::online {
 
-bool ThreeOnThree() { return Forced() || g_session.load(std::memory_order_relaxed); }
+bool ThreeOnThree() { return nhl::threes::Active() || Forced() || g_session.load(std::memory_order_relaxed) != Session::Standard; }
 
 bool ThreeOnThreeOutdoorIce() {
   static const bool off = [] { const char *v = std::getenv("NHL_3V3_OUTDOOR_ICE"); return v && *v == '0'; }();
   return !off && Outdoors();
 }
 
-void SetThreeOnThreeSession(bool on) {
-  if (g_session.exchange(on) != on) REXLOG_INFO("[3v3] session: {} skaters a side", on ? 3 : 5);
+bool ArcadeThrees() { return nhl::threes::Active() || g_session.load(std::memory_order_relaxed) == Session::Arcade; }
+
+void SetThreeOnThreeSession(bool on, bool arcade) {
+  const Session next = arcade ? Session::Arcade : on ? Session::Three : Session::Standard;
+  if (g_session.exchange(next) != next)
+    REXLOG_INFO("[3v3] session: {} skaters a side{}", on ? 3 : 5, arcade ? " (Arcade Threes)" : "");
 }
 
 }  // namespace nhl::online
@@ -61,7 +67,7 @@ REX_EXTERN(__imp__sub_832F0240);
 extern "C" REX_FUNC(sub_832F0240) {
   // Each room query pairs with one synchronous read on this Apt thread.
   std::string text;
-  if (nhl::online::TakeRoomText(text)) {
+  if (nhl::threes::TakeText(text) || nhl::online::TakeRoomText(text)) {
     // The Apt string constructor copies the bytes before returning.
     ctx.r1.u32 -= 256;
     const uint32_t addr = ctx.r1.u32 + 128;
@@ -89,7 +95,7 @@ extern "C" REX_FUNC(sub_832F0240) {
     __imp__sub_832F0240(ctx, base);
     return;
   }
-  const bool on = g_session.load(std::memory_order_relaxed);
+  const bool on = g_session.load(std::memory_order_relaxed) != Session::Standard;
   static std::atomic<int> logged{-1};
   if (logged.exchange(on) != int(on)) {
     // The game's own value, as the native reads it (setup service u32[0x83C1C728], method +104).
@@ -140,6 +146,12 @@ constexpr uint32_t kFirstAdSlot = 3, kLastAdSlot = 18;
 
 REX_EXTERN(__imp__sub_8369D298);
 extern "C" REX_FUNC(sub_8369D298) {
+  // Keep the dedicated centre logo (1) and stripe (2). Only the ad
+  // panels need to sample the clean Threes sheet (0).
+  if (nhl::online::ArcadeThrees()) {
+    if (ctx.r3.u32 >= kFirstAdSlot) ctx.r3.u64 = 0;
+    return __imp__sub_8369D298(ctx, base);
+  }
   const uint32_t game = REX_LOAD_U32(kGame);
   const uint32_t look = game ? REX_LOAD_U32(game + 124) : 0;
   if (!look) {

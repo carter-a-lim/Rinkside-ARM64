@@ -102,6 +102,84 @@ async fn otp_line(srv: &Server, name: &str) -> (u16, String) {
     }
 }
 
+/// `GET /<id>/hut/clubs`, `/hut/auctions`, `/hut/games`, `/hut/packs`, `/hut/club/<player>` and `/hut/games/<player>`: the website's HUT page (hut::site). 404 for a player
+/// with no club, 503 with HUT off.
+async fn hut_page(srv: &Server, what: &str) -> (u16, String) {
+    let Some(hut) = srv.hut.get() else { return (503, String::new()) };
+    let got = match what {
+        "clubs" => crate::hut::site::clubs(srv, hut).await.map(Some),
+        "auctions" => crate::hut::site::auctions(hut).await.map(Some),
+        "games" => crate::hut::site::games(hut).await.map(Some),
+        "packs" => Ok(Some(crate::hut::web::packs(hut))),
+        _ => match what.split_once('/').and_then(|(of, name)| Some((of, unquote(name).filter(|n| (1..=40).contains(&n.chars().count()))?))) {
+            Some(("club", name)) => crate::hut::site::club(hut, &name).await,
+            Some(("games", name)) => crate::hut::site::club_games(hut, &name).await,
+            _ => return (404, String::new()),
+        },
+    };
+    match got {
+        Ok(Some(v)) => (200, v.to_string()),
+        Ok(None) => (404, String::new()),
+        Err(e) => {
+            log_warn!("Api", "hut/{what}: {e:?}");
+            (503, String::new())
+        }
+    }
+}
+
+/// `POST /<id>/hut/me`, `/bid`, `/open`, `/keep`, `/quote`, `/sell`, `/quick` and `/rename`: the club of the player `user` (the match server knows who is signed in) in
+/// hut::web. 409 {"error"} is a refusal to show the player; 404 a route this build does not have.
+async fn hut_own(srv: &Server, what: &str, j: &Json) -> (u16, String) {
+    use crate::hut::{web, web_lineup, web_sell, web_team};
+    let Some(hut) = srv.hut.get() else { return (503, String::new()) };
+    let int = |k: &str| j[k].as_i64();
+    let price = |k: &str| int(k).and_then(|c| i32::try_from(c).ok()).filter(|c| *c > 0);
+    let Some(user) = int("user").filter(|u| *u > 0) else { return (400, String::new()) };
+    let got = match what {
+        "me" => web::me(hut, user).await.map(Ok),
+        "lineup" => web_lineup::lineup(hut, user, live(srv, user)).await,
+        "dress" => web_lineup::dress(hut, user, j, live(srv, user)).await,
+        "keep" => web::keep(hut, user, int("card").unwrap_or(0)).await.map(Ok),
+        "quote" => web_sell::quote(hut, user, int("card").unwrap_or(0)).await,
+        "sell" => match (int("card"), price("start"), price("price"), int("hours")) {
+            (Some(card), Some(start), Some(buy), Some(hours)) => web_sell::sell(hut, user, card, start, buy, hours).await,
+            _ => return (400, String::new()),
+        },
+        "quick" => match (int("card"), int("price").and_then(|p| i32::try_from(p).ok()).filter(|p| *p >= 0)) {
+            (Some(card), Some(price)) => web_sell::quick(hut, user, card, price).await,
+            _ => return (400, String::new()),
+        },
+        "bid" => match (int("trade"), price("credits")) {
+            (Some(trade), Some(credits)) => web::bid(hut, user, trade, credits, j["buy"] == true).await,
+            _ => return (400, String::new()),
+        },
+        "open" => match (int("pack"), int("cost"), j["order"].as_str().filter(|o| (8..=64).contains(&o.len()))) {
+            (Some(pack), Some(cost), Some(order)) => web::open(hut, user, pack, cost, order).await,
+            _ => return (400, String::new()),
+        },
+        "rename" => match (j["name"].as_str(), j["abbr"].as_str()) {
+            (Some(name), Some(abbreviation)) => web_team::rename(hut, user, name, abbreviation).await,
+            _ => return (400, String::new()),
+        },
+        _ => return (404, String::new()),
+    };
+    match got {
+        Ok(Ok(v)) => (200, v.to_string()),
+        Ok(Err(why)) => (409, json!({"error": why}).to_string()),
+        Err(e) => {
+            log_warn!("Api", "hut/{what} of {user}: {e:?}");
+            (503, String::new())
+        }
+    }
+}
+
+/// What a player's game is doing: "playing" in a match or a search, "open", or nothing (None).
+fn live(srv: &Server, user: i64) -> Option<&'static str> {
+    let p = srv.player_by_id(user)?;
+    let gm = srv.gm.lock().unwrap();
+    Some(if gm.playing_in(&p).is_some() || gm.queued(&p).is_some() { "playing" } else { "open" })
+}
+
 /// A path segment's %XX escapes decoded (None when they are not UTF-8).
 fn unquote(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -237,6 +315,14 @@ async fn serve(srv: Arc<Server>, mut s: TcpStream) -> std::io::Result<()> {
             // The Player Stats boards, all-time, this month and this week (the match server's
             // website boards and the leaders' name colours).
             if !key_ok() { (403, String::new()) } else { (200, crate::components::stats::boards_json(&srv, 50).await.to_string()) }
+        }
+        ("GET" | "POST", p) if observers && p.starts_with(&format!("/{id}/hut/")) => {
+            let what = &p[format!("/{id}/hut/").len()..];
+            match method {
+                _ if !key_ok() => (403, String::new()),
+                "GET" => hut_page(&srv, what).await,
+                _ => hut_own(&srv, what, &serde_json::from_slice(body).unwrap_or_default()).await,
+            }
         }
         ("GET", p) if observers && p.starts_with(&format!("/{id}/players/")) && p.ends_with("/otp") => {
             // The lobby player card's Team Play line (eashl_stats::team_play_line), asked for

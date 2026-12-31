@@ -65,7 +65,8 @@ namespace {
 
 constexpr uint32_t kEjections = 21;      // godTournyRND
 constexpr uint32_t kMidJoins = 18;      // godStarLevel: Allow Mid-Game Joining (Blaze midmatch_flow.rs takes_joins)
-constexpr uint32_t kSkaters = 20;        // godTournyID: Skaters (5 or 3 a side, online/client/match/three_on_three.cpp)
+constexpr uint32_t kSkaters = 20;        // godTournyID: numeric Drop-In format
+constexpr uint32_t kArcade = 33;         // Separate from standard 3v3 in the replicated Skaters attribute.
 constexpr uint32_t kCreatedPlays = 6;
 constexpr uint32_t kPeriodLength = 1;  // minutes: 3 (online/client/match/period_length.cpp), 5, 10, 15, 20
 constexpr uint32_t kClubRules = 8;    // registered before it, values 0/1 labelled TXT_OFF/TXT_ON
@@ -202,21 +203,24 @@ void BeforeSettingRegistered(PPCContext &ctx, uint8_t *base) {
     return;
   }
   if (id == kSkaters) {
-    if (!Define(base, kSkaters, "godTournyID", "GodMatchupTournyID", "Skaters", "TXT_SKATERS", "TXT_SKATERS_HELP", 5)) return;
-    const uint32_t list = GuestAlloc(16), five = GuestText("TXT_SKATERS_5"), three = GuestText("TXT_SKATERS_3");
-    if (!list || !five || !three) return;
+    if (!Define(base, kSkaters, "godTournyID", "GodMatchupTournyID", "Skaters", "TXT_SKATERS", "RS_DROP_IN_FORMAT_HELP", 5)) return;
+    const uint32_t list = GuestAlloc(24), five = GuestText("TXT_SKATERS_5"), three = GuestText("TXT_SKATERS_3");
+    const uint32_t arcade = GuestText("RS_ARCADE_THREES");
+    if (!list || !five || !three || !arcade) return;
     uint8_t *p = base + list;
     StoreWord(p, 5);
     StoreWord(p + 4, 3);
-    StoreWord(p + 8, five);
-    StoreWord(p + 12, three);
-    ctx.r5.u64 = 2;
+    StoreWord(p + 8, kArcade);
+    StoreWord(p + 12, five);
+    StoreWord(p + 16, three);
+    StoreWord(p + 20, arcade);
+    ctx.r5.u64 = 3;
     ctx.r6.u64 = list;
-    ctx.r7.u64 = list + 8;
+    ctx.r7.u64 = list + 12;
     ctx.r8.u64 = 0;  // a list of values, no "any"
     ctx.r9.u64 = 0;
     g_skaters_ready = true;
-    REXLOG_INFO("[session-settings] setting {} registered as Skaters (5 / 3)", kSkaters);
+    REXLOG_INFO("[session-settings] setting {} registered as Skaters (5 / 3 / Arcade Threes)", kSkaters);
     return;
   }
   if (!g_off || !g_on) return;
@@ -447,23 +451,29 @@ void ShowSkaters(uint8_t *base, uint32_t adaptor_settings) {
   // NHL_TEST_SKATERS=3 (rigs, scripts/otp_match.ps1 -ThreeOnThree): a session this copy creates is 3 on 3
   // (once per run, so the row still changes by hand).
   {
-    static const bool test_three = [] { const char *v = std::getenv("NHL_TEST_SKATERS"); return v && *v == '3'; }();
+    static const uint32_t test_three = [] {
+      const char *v = std::getenv("NHL_TEST_SKATERS");
+      if (v && !std::strcmp(v, "33")) return kArcade;
+      return v && !std::strcmp(v, "3") ? 3u : 0u;
+    }();
     static bool applied = false;
     if (test_three && on && value && !applied && REX_LOAD_U32(value + 52) == 5) {
       applied = true;
-      REX_STORE_U32(value + 52, 3);
-      REXLOG_INFO("[session-settings] {}: NHL_TEST_SKATERS: Skaters 3", name);
+      REX_STORE_U32(value + 52, test_three);
+      REXLOG_INFO("[session-settings] {}: NHL_TEST_SKATERS: Skaters {}", name, test_three);
     }
   }
-  // Period Length (setting 1, in minutes) follows a change of Skaters: 3 on 3 plays 3 minutes, 5 on 5
-  // the game's 5. A length picked after that stays.
-  if (value && REX_LOAD_U32(value + 52) != seen_skaters) {
-    seen_skaters = REX_LOAD_U32(value + 52);
+  // Arcade always uses three minutes. Standard formats only set a default when changed.
+  const uint32_t format = value ? REX_LOAD_U32(value + 52) : 5;
+  const bool short_sides = format == 3 || format == kArcade;
+  if (value && (format != seen_skaters || format == kArcade)) {
+    seen_skaters = format;
     const uint32_t key = LoadWord(base, kKeys + 4 * kPeriodLength);
     for (uint32_t i = 0; i < n && i < 64 && key; ++i) {
       const uint32_t e = REX_LOAD_U32(data + 4 * i), period = REX_LOAD_U32(e + 52);
       if (!period || Text(base, e + 20) != Text(base, key)) continue;
-      const uint32_t minutes = seen_skaters == 3 ? 3 : 5;
+      const uint32_t minutes = short_sides ? 3 : 5;
+      if (REX_LOAD_U32(period + 52) == minutes) break;
       REX_STORE_U32(period + 52, minutes);
       REXLOG_INFO("[session-settings] {}: Skaters {}, Period Length {} minutes", name, seen_skaters, minutes);
     }
@@ -471,7 +481,7 @@ void ShowSkaters(uint8_t *base, uint32_t adaptor_settings) {
   // 3 on 3: 8 players at most (Max Number of Players, O_MAX), so the session is made for 8 and each side
   // holds 4 (Team Play's sides are half the session: G, C, D and one wing).
   const uint32_t max_value = max_players ? REX_LOAD_U32(max_players + 52) : 0;
-  if (on && value && REX_LOAD_U32(value + 52) == 3 && max_value && int32_t(REX_LOAD_U32(max_value + 52)) > 8) {
+  if (on && short_sides && max_value && int32_t(REX_LOAD_U32(max_value + 52)) > 8) {
     REX_STORE_U32(max_value + 52, 8);
     REXLOG_INFO("[session-settings] {}: 3 on 3, Max Number of Players 8", name);
   }

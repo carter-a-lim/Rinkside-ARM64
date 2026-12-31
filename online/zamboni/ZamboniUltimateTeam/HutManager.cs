@@ -1031,6 +1031,7 @@ public static class HutManager
         switch (request.mCollectionSearchCardType)
         {
             case CollectionSearchType.COLLECTION_SEARCH_TYPE_ALL: break;
+            case CollectionSearchType.COLLECTION_SEARCH_TYPE_GOLDEN_TICKET: sql.Append(" AND false"); break; // there are none here
             case CollectionSearchType.COLLECTION_SEARCH_TYPE_HEADCOACH: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_STAFF_HEADCOACH); break;
             case CollectionSearchType.COLLECTION_SEARCH_TYPE_BADGE: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_BADGE); break;
             case CollectionSearchType.COLLECTION_SEARCH_TYPE_STADIUM: sql.Append(" AND sub_type = " + (int)CardSubType.CARDHOUSE_CARD_TYPE_CUSTOM_STADIUM); break;

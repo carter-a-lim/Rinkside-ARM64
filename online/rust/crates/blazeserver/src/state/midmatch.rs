@@ -150,6 +150,11 @@ impl MidMatch {
         self.in_play && self.lineup_known
     }
 
+    /// The seats players hold, as the game's last lineup had them.
+    pub fn held(&self) -> impl Iterator<Item = (i64, SeatId)> + '_ {
+        self.holders.iter().map(|(seat, player)| (*player, *seat))
+    }
+
     /// The match began with these players. Their seats come with the first lineup.
     pub fn begin(&mut self, players: impl IntoIterator<Item = i64>) {
         if self.in_play || self.over {

@@ -39,7 +39,7 @@ public struct ISSearchRequest
     [TdfMember("MYTR")] 
     public int mMyTrades;
     
-    // NHL Legacy: nationality, rating and style (not searched on).
+    // NHL Legacy: nationality (-1 any, 0 Canada; 999 the rest of the world), rating (always 0) and player type (not searched on).
     [TdfMember("NAT")]
     public int mNation;
 
