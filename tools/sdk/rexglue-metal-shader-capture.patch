@@ -1,8 +1,8 @@
 diff --git a/include/rex/graphics/metal/metal_pipeline_cache.h b/include/rex/graphics/metal/metal_pipeline_cache.h
-index 975724ae..c94c66c5 100644
+index 975724ae..49d45c09 100644
 --- a/include/rex/graphics/metal/metal_pipeline_cache.h
 +++ b/include/rex/graphics/metal/metal_pipeline_cache.h
-@@ -190,6 +190,23 @@ class MetalPipelineCache {
+@@ -190,6 +190,24 @@ class MetalPipelineCache {
    void ShutdownShaderStorage();
    // Hands this frame's new records to the writer thread.
    void FlushShaderStorage();
@@ -18,6 +18,7 @@ index 975724ae..c94c66c5 100644
 +                             const MetalShader* pixel);
 +  void CaptureMissingPipeline(MetalShader::MetalTranslation* vertex,
 +                              MetalShader::MetalTranslation* pixel,
++                              const MetalShader* active_pixel_shader,
 +                              const uint64_t* color_pixel_formats,
 +                              uint64_t depth_pixel_format,
 +                              uint32_t sample_count,
@@ -26,7 +27,7 @@ index 975724ae..c94c66c5 100644
  
   private:
    // Configured like every translator this cache uses; one per thread that
-@@ -258,6 +275,11 @@ class MetalPipelineCache {
+@@ -258,6 +276,11 @@ class MetalPipelineCache {
      uint64_t description_hash;
      StoredPipelineDescription description;
    });
@@ -39,7 +40,7 @@ index 975724ae..c94c66c5 100644
                       MetalShader::MetalTranslation* pixel,
                       const uint64_t* color_pixel_formats,
 diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
-index c642f574..451fc014 100644
+index c642f574..154576c2 100644
 --- a/src/gpu/xenos/metal/metal_command_processor.mm
 +++ b/src/gpu/xenos/metal/metal_command_processor.mm
 @@ -10659,6 +10659,7 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
@@ -50,30 +51,34 @@ index c642f574..451fc014 100644
      RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
      return true;
    }
-@@ -11211,6 +11212,7 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+@@ -11211,6 +11212,11 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
      }
      // The worker publishes a deferred function before the encoder uses it.
      if (!deferred_pipeline && !vs_translation->has_metal_function()) {
++      pipeline_cache_->CaptureMissingPipeline(
++          vs_translation, ps_translation, pixel_shader, color_pixel_formats,
++          pipeline_depth_format, raster_sample_count, blend_controls,
++          normalized_color_mask);
 +      pipeline_cache_->CaptureMissingShaders(vertex_shader, pixel_shader);
        RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
        return true;
      }
-@@ -11234,6 +11236,10 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+@@ -11234,6 +11240,10 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
        REXLOG_WARN("MetalCommandProcessor: NULL PIPELINE skip ps={:016X} fmt={:X}",
               pixel_shader->GetUcodeDataHash(), color_pixel_formats[0]);
      }
 +    pipeline_cache_->CaptureMissingPipeline(
-+        vs_translation, ps_translation, color_pixel_formats,
++        vs_translation, ps_translation, pixel_shader, color_pixel_formats,
 +        pipeline_depth_format, raster_sample_count, blend_controls,
 +        normalized_color_mask);
      RecordDrawSkip(MetalDrawSkipReason::kPipelineFailure, "pipeline-null");
      return true;
    }
 diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-index 3e477311..29fcfc52 100644
+index 3e477311..935cee2b 100644
 --- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
 +++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
-@@ -2056,16 +2056,144 @@ void MetalPipelineCache::AsyncPipelineWorker() {
+@@ -2056,16 +2056,148 @@ void MetalPipelineCache::AsyncPipelineWorker() {
    }
  }
  
@@ -103,9 +108,13 @@ index 3e477311..29fcfc52 100644
 +  FILE* pipelines = nullptr;
 +  uint32_t pipelines_written = 0;
 +  std::vector<uint64_t> shader_hashes;
++  // Every description hash written once: a draw that keeps failing on the
++  // same pipeline must not spend the budget (the first run captured one
++  // pair 32 times in 0.4 s).
++  std::vector<uint64_t> pipeline_hashes;
 +};
-+constexpr uint32_t kMaxCapturedShaders = 64;
-+constexpr uint32_t kMaxCapturedPipelines = 32;
++constexpr uint32_t kMaxCapturedShaders = 512;
++constexpr uint32_t kMaxCapturedPipelines = 256;
 +
 +MissingShaderCapture& GetMissingShaderCapture() {
 +  static MissingShaderCapture capture;
@@ -181,8 +190,8 @@ index 3e477311..29fcfc52 100644
 +void WriteCapturedShader(MissingShaderCapture& capture,
 +                         const MetalShader* shader) {
 +  if (!capture.enabled || !shader) {
-     return;
-   }
++    return;
++  }
 +  const uint64_t hash = shader->GetUcodeDataHash();
 +  if (std::find(capture.shader_hashes.begin(), capture.shader_hashes.end(),
 +                hash) != capture.shader_hashes.end()) {
@@ -191,8 +200,8 @@ index 3e477311..29fcfc52 100644
 +  const uint32_t dword_count = uint32_t(shader->GetUcodeDwordCount());
 +  if (!dword_count ||
 +      capture.shader_hashes.size() >= kMaxCapturedShaders) {
-+    return;
-+  }
+     return;
+   }
 +  ShaderStoredHeader header;
 +  std::memset(&header, 0, sizeof(header));
 +  header.ucode_data_hash = hash;
@@ -226,7 +235,7 @@ index 3e477311..29fcfc52 100644
    PipelineStoredDescription stored;
    std::memset(&stored, 0, sizeof(stored));
    StoredPipelineDescription& description = stored.description;
-@@ -2075,7 +2203,8 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+@@ -2075,7 +2207,8 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
    MetalShader* pixel_shader = nullptr;
    if (pixel) {
      pixel_shader = &static_cast<MetalShader&>(pixel->GetShader());
@@ -236,7 +245,7 @@ index 3e477311..29fcfc52 100644
      if (const MetalShader::FetchPattern* pattern =
              pixel_shader->GetFetchPattern(
                  modification.pixel.fetch_plain_pattern)) {
-@@ -2094,6 +2223,80 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+@@ -2094,6 +2227,89 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
    description.sample_count = sample_count;
    description.color_write_mask = color_write_mask;
    stored.description_hash = XXH3_64bits(&description, sizeof(description));
@@ -261,9 +270,9 @@ index 3e477311..29fcfc52 100644
 +
 +void MetalPipelineCache::CaptureMissingPipeline(
 +    MetalShader::MetalTranslation* vertex, MetalShader::MetalTranslation* pixel,
-+    const uint64_t* color_pixel_formats, uint64_t depth_pixel_format,
-+    uint32_t sample_count, const uint32_t* blend_controls,
-+    uint32_t color_write_mask) {
++    const MetalShader* active_pixel_shader, const uint64_t* color_pixel_formats,
++    uint64_t depth_pixel_format, uint32_t sample_count,
++    const uint32_t* blend_controls, uint32_t color_write_mask) {
 +  MissingShaderCapture& capture = GetMissingShaderCapture();
 +  std::lock_guard<std::mutex> lock(capture.mutex);
 +  if (!capture.tried) {
@@ -277,6 +286,10 @@ index 3e477311..29fcfc52 100644
 +  const PipelineStoredDescription stored = BuildStoredPipelineDescription(
 +      vertex, pixel, color_pixel_formats, depth_pixel_format, sample_count,
 +      blend_controls, color_write_mask);
++  if (std::find(capture.pipeline_hashes.begin(), capture.pipeline_hashes.end(),
++                stored.description_hash) != capture.pipeline_hashes.end()) {
++    return;
++  }
 +  WriteCapturedShader(capture,
 +                      &static_cast<MetalShader&>(vertex->GetShader()));
 +  if (pixel) {
@@ -290,12 +303,17 @@ index 3e477311..29fcfc52 100644
 +  }
 +  std::fflush(capture.pipelines);
 +  ++capture.pipelines_written;
++  capture.pipeline_hashes.push_back(stored.description_hash);
++  // The pair as drawn: the active pixel shader's hash, which is not the
++  // description's when its translation came back without a Metal function.
 +  REXLOG_WARN(
-+      "MetalShaderCapture: pipeline-null vs={:016X} ps={:016X} hash={:016X} "
-+      "depth={:X} samples={} mask={:X} ({}/{})",
-+      stored.description.vertex_shader_hash, stored.description.pixel_shader_hash,
-+      stored.description_hash, depth_pixel_format, sample_count,
-+      color_write_mask, capture.pipelines_written, kMaxCapturedPipelines);
++      "MetalShaderCapture: pipeline vs={:016X} ps={:016X} ps-translated={:016X} "
++      "hash={:016X} depth={:X} samples={} mask={:X} ({}/{})",
++      stored.description.vertex_shader_hash,
++      active_pixel_shader ? active_pixel_shader->GetUcodeDataHash() : 0,
++      stored.description.pixel_shader_hash, stored.description_hash,
++      depth_pixel_format, sample_count, color_write_mask,
++      capture.pipelines_written, kMaxCapturedPipelines);
 +}
 +
 +void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,

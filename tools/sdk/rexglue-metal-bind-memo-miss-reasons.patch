@@ -1,0 +1,64 @@
+diff --git a/include/rex/graphics/metal/metal_command_processor.h b/include/rex/graphics/metal/metal_command_processor.h
+index 50e8f3c..02c13cc 100644
+--- a/include/rex/graphics/metal/metal_command_processor.h
++++ b/include/rex/graphics/metal/metal_command_processor.h
+@@ -634,6 +634,10 @@ class MetalCommandProcessor : public ::rex::gpu::CommandProcessor {
+     std::vector<uint32_t> indices[2];  // vertex, pixel descriptor indices
+     std::vector<void*> active;         // the residency list they declared
+     uint64_t hits = 0, misses = 0, verified = 0, mismatches = 0;
++    // Why a draw missed (ARMN-315): no previous store, a fetch constant the
++    // shaders read was rewritten, the texture cache had a pending change, or
++    // the state key differed.
++    uint64_t miss_first = 0, miss_fetch = 0, miss_cache = 0, miss_key = 0;
+   } bind_memo_;
+   uint32_t bind_memo_fetch_written_ = 0;
+   // marshal_desc_indices builds each stage's indices here (vertex, pixel).
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index c642f57..1ff392a 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -14084,12 +14084,21 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+   };
+   BindMemo& memo = bind_memo_;
+   bool memo_hit = false;
+-  if (bind_memo_on && memo.valid &&
+-      !(bind_memo_fetch_written_ & memo.fetch_mask) &&
+-      !texture_cache_->HasPendingInvalidations()) {
+-    BindMemo::Key key;
+-    build_bind_memo_key(key);
+-    memo_hit = !std::memcmp(&key, &memo.key, sizeof(key));
++  if (bind_memo_on) {
++    if (!memo.valid) {
++      ++memo.miss_first;
++    } else if (bind_memo_fetch_written_ & memo.fetch_mask) {
++      ++memo.miss_fetch;
++    } else if (texture_cache_->HasPendingInvalidations()) {
++      ++memo.miss_cache;
++    } else {
++      BindMemo::Key key;
++      build_bind_memo_key(key);
++      memo_hit = !std::memcmp(&key, &memo.key, sizeof(key));
++      if (!memo_hit) {
++        ++memo.miss_key;
++      }
++    }
+   }
+   if (memo_hit && s_bind_memo == 1) {
+     ++memo.hits;
+@@ -22302,10 +22311,13 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+       if (bind_memo_.hits + bind_memo_.misses + bind_memo_.verified) {
+         auto& m = bind_memo_;
+         REXLOG_INFO("MetalBindMemo swap#{}: {:.1f} hits/frame, {:.1f} misses/frame, "
+-               "{} verified, {} mismatches",
++               "{} verified, {} mismatches; miss reasons: no-previous {}, "
++               "fetch-written {}, cache-pending {}, key {}",
+                count, double(m.hits) / 128.0, double(m.misses) / 128.0,
+-               m.verified, m.mismatches);
+-        m.hits = m.misses = m.verified = 0;
++               m.verified, m.mismatches, m.miss_first, m.miss_fetch,
++               m.miss_cache, m.miss_key);
++        m.hits = m.misses = m.verified = m.miss_first = m.miss_fetch = 0;
++        m.miss_cache = m.miss_key = 0;
+       }
+       if (PassTimingEnabled()) {
+         REXLOG_INFO("{}", PassTimingReport(128, count));
