@@ -1,0 +1,303 @@
+diff --git a/include/rex/graphics/metal/metal_pipeline_cache.h b/include/rex/graphics/metal/metal_pipeline_cache.h
+index 975724a..c580263 100644
+--- a/include/rex/graphics/metal/metal_pipeline_cache.h
++++ b/include/rex/graphics/metal/metal_pipeline_cache.h
+@@ -190,6 +190,23 @@ class MetalPipelineCache {
+   void ShutdownShaderStorage();
+   // Hands this frame's new records to the writer thread.
+   void FlushShaderStorage();
++  // ARMN-315 diagnostic: on iOS a shader missing from the precompiled store
++  // cannot be built at runtime, and the draw is skipped. With
++  // XE_METAL_SHADER_CAPTURE=1 the guest ucode of the shaders of a failed draw
++  // and, for a pipeline that came back null, that pipeline's description are
++  // written once to <RINKSIDE_SETTINGS_ROOT>/shader_capture (or
++  // XE_METAL_SHADER_CAPTURE_DIR) as the shader storage's own records, so
++  // tools/build/macos/shader_warmup.py reads the directory as a profile and
++  // the pairs can be added to metal_warmup.inc. Bounded, off by default.
++  void CaptureMissingShaders(const MetalShader* vertex,
++                             const MetalShader* pixel);
++  void CaptureMissingPipeline(MetalShader::MetalTranslation* vertex,
++                              MetalShader::MetalTranslation* pixel,
++                              const uint64_t* color_pixel_formats,
++                              uint64_t depth_pixel_format,
++                              uint32_t sample_count,
++                              const uint32_t* blend_controls,
++                              uint32_t color_write_mask);
+ 
+  private:
+   // Configured like every translator this cache uses; one per thread that
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index c642f57..451fc01 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -10659,6 +10659,7 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+                                true && !memexport_draw &&
+                                !use_geometry_emulation && !kDebugSolidFragment;
+   if (!async_pipelines && !pipeline_cache_->TranslateShader(*vs_translation)) {
++    pipeline_cache_->CaptureMissingShaders(vertex_shader, pixel_shader);
+     RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
+     return true;
+   }
+@@ -11211,6 +11212,7 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+     }
+     // The worker publishes a deferred function before the encoder uses it.
+     if (!deferred_pipeline && !vs_translation->has_metal_function()) {
++      pipeline_cache_->CaptureMissingShaders(vertex_shader, pixel_shader);
+       RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
+       return true;
+     }
+@@ -11234,6 +11236,10 @@ bool MetalCommandProcessor::IssueDrawDirect(xenos::PrimitiveType prim_type,
+       REXLOG_WARN("MetalCommandProcessor: NULL PIPELINE skip ps={:016X} fmt={:X}",
+              pixel_shader->GetUcodeDataHash(), color_pixel_formats[0]);
+     }
++    pipeline_cache_->CaptureMissingPipeline(
++        vs_translation, ps_translation, color_pixel_formats,
++        pipeline_depth_format, raster_sample_count, blend_controls,
++        normalized_color_mask);
+     RecordDrawSkip(MetalDrawSkipReason::kPipelineFailure, "pipeline-null");
+     return true;
+   }
+diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+index 3e47731..b845ab2 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+@@ -2056,16 +2056,142 @@ void MetalPipelineCache::AsyncPipelineWorker() {
+   }
+ }
+ 
+-void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+-                                       MetalShader::MetalTranslation* pixel,
+-                                       const uint64_t* color_pixel_formats,
+-                                       uint64_t depth_pixel_format,
+-                                       uint32_t sample_count,
+-                                       const uint32_t* blend_controls,
+-                                       uint32_t color_write_mask) {
+-  if (shader_storage_replaying_ || !shader_storage_.is_active()) {
++namespace {
++
++// ARMN-315 missing-shader capture. iOS has no runtime shader conversion, so a
++// pipeline whose shader is not in the precompiled store (shared/gpu/macos/
++// metal_warmup.inc) fails to build and its draw is skipped. With
++// XE_METAL_SHADER_CAPTURE=1 the guest ucode of the shaders of a failed draw
++// and the description of a pipeline that came back null are written once to
++// <root>/454109EC.xsh and <root>/454109EC.msc.metal.xpso, the shader storage's
++// own two record formats, so tools/build/macos/shader_warmup.py can read the
++// directory as a profile's cache/shaders/shareable and regenerate the list.
++struct MissingShaderCapture {
++  std::mutex mutex;
++  bool tried = false;
++  bool enabled = false;
++  FILE* shaders = nullptr;
++  FILE* pipelines = nullptr;
++  uint32_t pipelines_written = 0;
++  std::vector<uint64_t> shader_hashes;
++};
++constexpr uint32_t kMaxCapturedShaders = 64;
++constexpr uint32_t kMaxCapturedPipelines = 32;
++
++MissingShaderCapture& GetMissingShaderCapture() {
++  static MissingShaderCapture capture;
++  return capture;
++}
++
++std::filesystem::path MissingShaderCaptureRoot() {
++  if (const char* directory = std::getenv("XE_METAL_SHADER_CAPTURE_DIR")) {
++    if (directory[0]) {
++      return std::filesystem::path(directory);
++    }
++  }
++  if (const char* root = std::getenv("RINKSIDE_SETTINGS_ROOT")) {
++    if (root[0]) {
++      return std::filesystem::path(root) / "shader_capture";
++    }
++  }
++  return std::filesystem::path("shader_capture");
++}
++
++bool OpenMissingShaderCapture(MissingShaderCapture& capture) {
++  capture.tried = true;
++  if (!metal::ParseMetalEnvironmentFlag(
++          std::getenv("XE_METAL_SHADER_CAPTURE"), false)) {
++    return false;
++  }
++  const std::filesystem::path root = MissingShaderCaptureRoot();
++  std::error_code ec;
++  std::filesystem::create_directories(root, ec);
++  const std::filesystem::path shader_path = root / "454109EC.xsh";
++  const std::filesystem::path pipeline_path =
++      root / "454109EC.msc.metal.xpso";
++  capture.shaders = std::fopen(shader_path.string().c_str(), "wb");
++  capture.pipelines = std::fopen(pipeline_path.string().c_str(), "wb");
++  if (!capture.shaders || !capture.pipelines) {
++    if (capture.shaders) {
++      std::fclose(capture.shaders);
++      capture.shaders = nullptr;
++    }
++    if (capture.pipelines) {
++      std::fclose(capture.pipelines);
++      capture.pipelines = nullptr;
++    }
++    REXLOG_WARN("MetalShaderCapture: cannot write to {}", root.string());
++    return false;
++  }
++  // The headers InitializeShaderStorage writes, so the files read back as the
++  // storage's own.
++  ShaderStorageFileHeader shader_header;
++  shader_header.magic = kShaderStorageMagic;
++  shader_header.version_swapped = rex::byte_swap(ShaderStoredHeader::kVersion);
++  PipelineStorageFileHeader pipeline_header;
++  pipeline_header.magic = kPipelineStorageMagic;
++  pipeline_header.magic_api = 0x4C544D58;  // 'XMTL'
++  pipeline_header.version_swapped = rex::byte_swap(std::max(
++      StoredPipelineDescription::kVersion,
++      ::rex::gpu::DXBCShaderTranslator::Modification::kVersion));
++  if (std::fwrite(&shader_header, sizeof(shader_header), 1, capture.shaders) !=
++          1 ||
++      std::fwrite(&pipeline_header, sizeof(pipeline_header), 1,
++                  capture.pipelines) != 1) {
++    REXLOG_WARN("MetalShaderCapture: cannot write the headers in {}",
++                root.string());
++    return false;
++  }
++  capture.enabled = true;
++  REXLOG_INFO("MetalShaderCapture: writing {} and {}",
++              shader_path.string(), pipeline_path.string());
++  return true;
++}
++
++// One .xsh record: the guest-endian ucode of a shader, skipped when already
++// written (both shaders of a pair take the same path through the draw).
++void WriteCapturedShader(MissingShaderCapture& capture,
++                         const MetalShader* shader) {
++  if (!capture.enabled || !shader) {
++    return;
++  }
++  const uint64_t hash = shader->GetUcodeDataHash();
++  if (std::find(capture.shader_hashes.begin(), capture.shader_hashes.end(),
++                hash) != capture.shader_hashes.end()) {
++    return;
++  }
++  const uint32_t dword_count = uint32_t(shader->GetUcodeDwordCount());
++  if (!dword_count ||
++      capture.shader_hashes.size() >= kMaxCapturedShaders) {
+     return;
+   }
++  ShaderStoredHeader header;
++  std::memset(&header, 0, sizeof(header));
++  header.ucode_data_hash = hash;
++  header.ucode_dword_count = dword_count;
++  header.type = shader->GetType();
++  std::vector<uint32_t> guest_endian(dword_count);
++  for (uint32_t i = 0; i < dword_count; ++i) {
++    guest_endian[i] = rex::byte_swap(shader->GetUcodeDwords()[i]);
++  }
++  if (std::fwrite(&header, sizeof(header), 1, capture.shaders) != 1 ||
++      std::fwrite(guest_endian.data(), sizeof(uint32_t), dword_count,
++                  capture.shaders) != dword_count) {
++    REXLOG_WARN("MetalShaderCapture: short write for shader {:016X}", hash);
++    return;
++  }
++  std::fflush(capture.shaders);
++  capture.shader_hashes.push_back(hash);
++}
++
++// The description a pipeline is stored under: the shader hashes and
++// modifications plus the render state. StorePipeline and the capture below
++// both record the pipeline the draw asked for.
++PipelineStoredDescription BuildStoredPipelineDescription(
++    MetalShader::MetalTranslation* vertex, MetalShader::MetalTranslation* pixel,
++    const uint64_t* color_pixel_formats, uint64_t depth_pixel_format,
++    uint32_t sample_count, const uint32_t* blend_controls,
++    uint32_t color_write_mask) {
+   PipelineStoredDescription stored;
+   std::memset(&stored, 0, sizeof(stored));
+   StoredPipelineDescription& description = stored.description;
+@@ -2075,7 +2201,8 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+   MetalShader* pixel_shader = nullptr;
+   if (pixel) {
+     pixel_shader = &static_cast<MetalShader&>(pixel->GetShader());
+-    ::rex::gpu::DXBCShaderTranslator::Modification modification(pixel->GetModification());
++    ::rex::gpu::DXBCShaderTranslator::Modification modification(
++        pixel->GetModification());
+     if (const MetalShader::FetchPattern* pattern =
+             pixel_shader->GetFetchPattern(
+                 modification.pixel.fetch_plain_pattern)) {
+@@ -2094,6 +2221,78 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
+   description.sample_count = sample_count;
+   description.color_write_mask = color_write_mask;
+   stored.description_hash = XXH3_64bits(&description, sizeof(description));
++  return stored;
++}
++
++}  // namespace
++
++void MetalPipelineCache::CaptureMissingShaders(const MetalShader* vertex,
++                                               const MetalShader* pixel) {
++  MissingShaderCapture& capture = GetMissingShaderCapture();
++  std::lock_guard<std::mutex> lock(capture.mutex);
++  if (!capture.tried) {
++    OpenMissingShaderCapture(capture);
++  }
++  if (!capture.enabled) {
++    return;
++  }
++  WriteCapturedShader(capture, vertex);
++  WriteCapturedShader(capture, pixel);
++}
++
++void MetalPipelineCache::CaptureMissingPipeline(
++    MetalShader::MetalTranslation* vertex, MetalShader::MetalTranslation* pixel,
++    const uint64_t* color_pixel_formats, uint64_t depth_pixel_format,
++    uint32_t sample_count, const uint32_t* blend_controls,
++    uint32_t color_write_mask) {
++  MissingShaderCapture& capture = GetMissingShaderCapture();
++  std::lock_guard<std::mutex> lock(capture.mutex);
++  if (!capture.tried) {
++    OpenMissingShaderCapture(capture);
++  }
++  if (!capture.enabled || capture.pipelines_written >= kMaxCapturedPipelines) {
++    return;
++  }
++  const PipelineStoredDescription stored = BuildStoredPipelineDescription(
++      vertex, pixel, color_pixel_formats, depth_pixel_format, sample_count,
++      blend_controls, color_write_mask);
++  WriteCapturedShader(capture,
++                      &static_cast<MetalShader&>(vertex->GetShader()));
++  if (pixel) {
++    WriteCapturedShader(capture,
++                        &static_cast<MetalShader&>(pixel->GetShader()));
++  }
++  if (std::fwrite(&stored, sizeof(stored), 1, capture.pipelines) != 1) {
++    REXLOG_WARN("MetalShaderCapture: short write for pipeline {:016X}",
++                stored.description_hash);
++    return;
++  }
++  std::fflush(capture.pipelines);
++  ++capture.pipelines_written;
++  REXLOG_WARN(
++      "MetalShaderCapture: pipeline-null vs={:016X} ps={:016X} hash={:016X} "
++      "depth={:X} samples={} mask={:X} ({}/{})",
++      stored.description.vertex_shader_hash, stored.description.pixel_shader_hash,
++      stored.description_hash, depth_pixel_format, sample_count,
++      color_write_mask, capture.pipelines_written, kMaxCapturedPipelines);
++}
++
++void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
++                                       MetalShader::MetalTranslation* pixel,
++                                       const uint64_t* color_pixel_formats,
++                                       uint64_t depth_pixel_format,
++                                       uint32_t sample_count,
++                                       const uint32_t* blend_controls,
++                                       uint32_t color_write_mask) {
++  if (shader_storage_replaying_ || !shader_storage_.is_active()) {
++    return;
++  }
++  const PipelineStoredDescription stored = BuildStoredPipelineDescription(
++      vertex, pixel, color_pixel_formats, depth_pixel_format, sample_count,
++      blend_controls, color_write_mask);
++  MetalShader& vertex_shader = static_cast<MetalShader&>(vertex->GetShader());
++  MetalShader* pixel_shader =
++      pixel ? &static_cast<MetalShader&>(pixel->GetShader()) : nullptr;
+   const uint32_t storage_index = shader_storage_.storage_index();
+   for (MetalShader* shader : {&vertex_shader, pixel_shader}) {
+     if (shader && shader->ucode_storage_index() != storage_index) {
