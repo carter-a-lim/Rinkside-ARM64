@@ -33,6 +33,10 @@ uint32_t DirBit(int dir) {
   }
 }
 
+// Same radius on diagonals as the keyboard right stick (menu_kbm.cpp): a
+// diagonal faceoff draw sends 23170 on each axis.
+constexpr int kFaceoffDiag = 23170;
+
 }  // namespace
 
 Layout ComputeLayout(float width, float height, float safe_left, float safe_right,
@@ -119,6 +123,14 @@ Layout ComputeLayout(float width, float height, float safe_left, float safe_righ
     round(Control::PlaysLeft, RX(152), TY(114), 20);
     round(Control::PlaysY, RX(112), TY(194), 20);
     round(Control::PlaysClose, RX(36), TY(114), 17);
+  } else if (mode == Mode::Faceoff) {
+    rect(Control::Start, RX(36), TY(30), 34, 34);
+    rect(Control::Panel, RX(36), TY(72), 34, 34);
+    rect(Control::Plays, RX(36), TY(114), 34, 34);
+    round(Control::FaceoffPull, RX(70), BY(73), 52);       // (782, 320)
+    round(Control::FaceoffForward, RX(66), BY(177), 40);   // (786, 216)
+    round(Control::FaceoffForehand, RX(152), BY(131), 34); // (700, 262)
+    round(Control::FaceoffBackhand, RX(162), BY(49), 32);  // (690, 344)
   }
 
   if (mirror) {
@@ -398,6 +410,38 @@ void Recognizer::TouchDown(int64_t id, float x, float y, int64_t now_ms) {
     case Control::PlaysClose:
       plays_closed_ = true;
       t->locked = true;
+      break;
+    case Control::FaceoffPull:
+      t->faceoff_hold = true;
+      t->faceoff_rx = 0;
+      t->faceoff_ry = 32767;
+      t->faceoff_dir = kDirDown;
+      t->locked = true;
+      AddPulse(now_ms, kPulseFaceoffMs, 0, true, 0, 32767);
+      break;
+    case Control::FaceoffForward:
+      t->faceoff_hold = true;
+      t->faceoff_rx = 0;
+      t->faceoff_ry = -32767;
+      t->faceoff_dir = kDirUp;
+      t->locked = true;
+      AddPulse(now_ms, kPulseFaceoffMs, 0, true, 0, -32767);
+      break;
+    case Control::FaceoffForehand:
+      t->faceoff_hold = true;
+      t->faceoff_rx = -kFaceoffDiag;
+      t->faceoff_ry = kFaceoffDiag;
+      t->faceoff_dir = kDirLeft;
+      t->locked = true;
+      AddPulse(now_ms, kPulseFaceoffMs, 0, true, -kFaceoffDiag, kFaceoffDiag);
+      break;
+    case Control::FaceoffBackhand:
+      t->faceoff_hold = true;
+      t->faceoff_rx = kFaceoffDiag;
+      t->faceoff_ry = kFaceoffDiag;
+      t->faceoff_dir = kDirRight;
+      t->locked = true;
+      AddPulse(now_ms, kPulseFaceoffMs, 0, true, kFaceoffDiag, kFaceoffDiag);
       break;
     case Control::Shoot:
       t->second_tap = second;
@@ -789,6 +833,10 @@ PadOutput Recognizer::Output(int64_t now_ms) const {
     }
     if (t.control == 0) continue;
     o.buttons |= t.hold_bits;
+    if (t.faceoff_hold) {
+      o.right_x = t.faceoff_rx;
+      o.right_y = t.faceoff_ry;
+    }
     if (t.windup) o.right_y = 32767;  // ▼ held
     if (t.sweep) {
       const float dist = std::hypot(t.sweep_dx, t.sweep_dy);
@@ -848,6 +896,7 @@ void Recognizer::Refresh(int64_t now_ms) {
     auto& c = ui_.controls[t.control];
     c.pressed = true;
     if (t.swipe_dir) c.lit_dir = t.swipe_dir;
+    if (t.faceoff_dir) c.lit_dir = t.faceoff_dir;
     if (Control(t.control) == Control::Shoot && ui_.side == Side::Offense && !t.locked &&
         !t.hold_fired && t.max_dist < kHoldDrift) {
       c.progress = Clampf(float(now_ms - t.start_ms) / float(kHoldTimeShootMs), 0.0f, 1.0f);

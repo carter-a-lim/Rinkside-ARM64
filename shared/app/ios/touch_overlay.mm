@@ -157,6 +157,18 @@ Visual VisualFor(Control c, Scheme scheme, Side side) {
     case Control::PlaysLeft: v = {"\xE2\x97\x80", "DEF. PRESS", kDpad, 0}; break;
     case Control::PlaysY: v = {"Y", "LINES", kYellow, 0}; break;
     case Control::PlaysClose: v = {"\xC3\x97", "", kDpad, 0}; break;
+    case Control::FaceoffPull:
+      v = {"PULL", "win draw", kOrange, ArrowBit(kDirDown)};
+      break;
+    case Control::FaceoffForward:
+      v = {"GO FWD", "push puck", kBlue, ArrowBit(kDirUp)};
+      break;
+    case Control::FaceoffForehand:
+      v = {"WIN FH", "forehand draw", kGreen, ArrowBit(kDirDown) | ArrowBit(kDirLeft)};
+      break;
+    case Control::FaceoffBackhand:
+      v = {"WIN BH", "backhand draw", kYellow, ArrowBit(kDirDown) | ArrowBit(kDirRight)};
+      break;
     default: break;
   }
   return v;
@@ -296,6 +308,13 @@ void DrawOverlay(CGContextRef ctx, const UiState& ui) {
   const CGFloat s = L.scale;
   const bool hints = ui.settings.gesture_hints;
   if (ui.mode == Mode::Hidden) return;
+
+  if (ui.mode == Mode::Faceoff) {
+    const CGRect pill = CGRectMake(L.safe_left + 14 * s, L.safe_top + 10 * s, 212 * s, 20 * s);
+    FillRoundRect(ctx, pill, 10 * s, RGB(kDark, 0.86 * opacity), RGB(kIce, 0.5 * opacity), 1.5);
+    DrawText(@"FACEOFF  \xC2\xB7  hold as the puck drops", pill, 9.5 * s, RGB(kIce, opacity),
+             UIFontWeightBold, NSTextAlignmentCenter);
+  }
 
   if (ui.mode == Mode::Plays) {
     const auto& close = L.geom[int(Control::PlaysClose)];
@@ -777,7 +796,8 @@ void SetOverlayAppActive(bool active) {
   if (active == g_app_active) return;
   g_app_active = active;
   if (!active) {
-    const bool was_gameplay = g_recognizer.ui().mode == Mode::Gameplay;
+    const Mode mode = g_recognizer.ui().mode;
+    const bool was_gameplay = mode == Mode::Gameplay || mode == Mode::Faceoff;
     g_recognizer.ReleaseAll(NowMs());
     if (was_gameplay) g_pending_pause_tap = true;
   }

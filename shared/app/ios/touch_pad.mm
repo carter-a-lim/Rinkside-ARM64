@@ -23,10 +23,15 @@ namespace {
 
 constexpr uint32_t kSettings = 0x83BD3074;  // online/client/spectating/midjoin_controls.cpp
 constexpr uint32_t kScheme = 3193;
+constexpr uint32_t kSitcom = 0x83C1D220;    // u32: SITCOM state (3 = FACEOFF)
 constexpr uint32_t kPuck = 0x83C1D274;      // u32: the puck object
 constexpr uint32_t kObjects = 0x83C1D318;   // u32[40]: players by object index
 constexpr uint32_t kOwnerOffset = 180;      // puck object: carrier's object index
 constexpr uint32_t kControllerOffset = 0x22C;  // player object: controller index (>= 0 human)
+// Keep the faceoff pad through the drop: the draw is read as the puck goes
+// live, so a button held at the SITCOM FACEOFF -> GAME_ON switch stays down
+// for this long instead of releasing with the mode change.
+constexpr int64_t kFaceoffGraceMs = 250;
 
 std::string Normalize(std::string s) {
   std::string out;
@@ -73,10 +78,13 @@ void TouchPad::Update() {
     mode = nhl::touch::Mode::Hidden;
     plays_open_ = false;
     plays_choice = 0;
+    faceoff_grace_until_ms_ = 0;
   } else if (plays_open_) {
     mode = nhl::touch::Mode::Plays;
   } else if (menu_open_) {
     mode = nhl::touch::Mode::Menu;
+  } else if (faceoff_active_ || now < faceoff_grace_until_ms_) {
+    mode = nhl::touch::Mode::Faceoff;
   } else {
     mode = nhl::touch::Mode::Gameplay;
   }
@@ -134,7 +142,6 @@ void TouchPad::RefreshController(int64_t now_ms) {
 }
 
 void TouchPad::ReadGameState(int64_t now_ms) {
-  (void)now_ms;
   // On Apple InGameplay() is live play (sitcom GAME_ON, sub-state 1); menus,
   // pause, stoppages and the intro are all outside it. The puck-carrier side
   // read below only runs in live play.
@@ -148,6 +155,16 @@ void TouchPad::ReadGameState(int64_t now_ms) {
   // the NHL 94 skin and the panel shows the reminder. The generated guest
   // loads read through a local `base` (the virtual membase).
   uint8_t* base = nhl::netplay::membase;
+  // SITCOM state 3 = FACEOFF (the whole faceoff: cut-in, setup and draw).
+  // Faceoff buttons replace the gameplay pad until the puck drops.
+  const bool faceoff = base && REX_LOAD_U32(kSitcom) == 3;
+  if (faceoff) {
+    faceoff_active_ = true;
+    faceoff_grace_until_ms_ = 0;
+  } else if (faceoff_active_) {
+    faceoff_active_ = false;
+    faceoff_grace_until_ms_ = now_ms + kFaceoffGraceMs;
+  }
   const uint32_t settings = base ? REX_LOAD_U32(kSettings) : 0;
   const uint8_t scheme = settings ? REX_LOAD_U8(settings + kScheme) : 0;
   scheme_skill_stick_ = scheme == 0;

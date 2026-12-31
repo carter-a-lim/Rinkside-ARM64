@@ -981,6 +981,105 @@ void TestPanelChip() {
   g.Up(1, 816, 72);
 }
 
+// ---- faceoff pad ----
+void TestFaceoff() {
+  Settings s;
+  Layout fo = ComputeLayout(852, 393, 0, 0, 0, 0, Mode::Faceoff, Scheme::SkillStick,
+                            Side::Offense, s);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffPull)].cx - 782) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffPull)].cy - 320) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffForward)].cx - 786) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffForward)].cy - 216) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffForehand)].cx - 700) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffForehand)].cy - 262) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffBackhand)].cx - 690) < 0.01f);
+  CHECK(std::fabs(fo.geom[int(Control::FaceoffBackhand)].cy - 344) < 0.01f);
+  CHECK(fo.geom[int(Control::Start)].present && fo.geom[int(Control::Panel)].present &&
+        fo.geom[int(Control::Plays)].present);
+  CHECK(!fo.geom[int(Control::Stick)].present);
+  CHECK(!fo.geom[int(Control::Shoot)].present);
+
+  // PULL: right stick back (down) while held; a tap keeps a minimum pulse.
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 782, 320);
+    CHECK(g.Out().right_y > 30000);
+    CHECK(g.Out().right_x == 0);
+    CHECK(g.r.ui().controls[int(Control::FaceoffPull)].pressed);
+    g.Run(300);
+    CHECK(g.Out().right_y > 30000);
+    g.Up(1, 782, 320);
+    g.At(g.now);
+    CHECK(g.Out() == PadOutput{});
+  }
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 782, 320);
+    g.Run(32);
+    g.Up(1, 782, 320);
+    CHECK(g.Out().right_y > 30000);
+    g.Run(200);
+    CHECK(g.Out() == PadOutput{});
+  }
+  // GO FWD: right stick forward (up).
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 786, 216);
+    CHECK(g.Out().right_y < -30000);
+    CHECK(g.Out().right_x == 0);
+    g.Up(1, 786, 216);
+  }
+  // WIN FH / WIN BH: back-left and back-right diagonals.
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 700, 262);
+    CHECK(g.Out().right_x < -20000);
+    CHECK(g.Out().right_y > 20000);
+    CHECK(g.r.ui().controls[int(Control::FaceoffForehand)].pressed);
+    g.Up(1, 700, 262);
+    g.Run(200);
+    g.Down(1, 690, 344);
+    CHECK(g.Out().right_x > 20000);
+    CHECK(g.Out().right_y > 20000);
+    CHECK(g.r.ui().controls[int(Control::FaceoffBackhand)].pressed);
+    g.Up(1, 690, 344);
+    g.Run(200);
+    CHECK(g.Out() == PadOutput{});
+  }
+  // A faceoff button is not a swipe or tap: no shot, fake or button pulse.
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 786, 216);
+    g.Run(40);
+    g.Move(1, 786, 216 - 30);
+    CHECK(!Has(g.Out(), kRB) && !Has(g.Out(), kLT) && !Has(g.Out(), kRT));
+    g.Up(1, 786, 216 - 30);
+    g.Run(200);
+    CHECK(g.Out() == PadOutput{});
+  }
+  // Mode change releases a held faceoff button.
+  {
+    Rig g;
+    g.r.SetMode(Mode::Faceoff);
+    g.At(g.now);
+    g.Down(1, 782, 320);
+    CHECK(g.Out().right_y > 30000);
+    g.r.SetMode(Mode::Gameplay);
+    g.At(g.now);
+    CHECK(g.Out() == PadOutput{});
+  }
+}
+
 // ---- hidden mode writes nothing ----
 void TestHidden() {
   Rig g;
@@ -1013,6 +1112,7 @@ int main() {
   TestMenu();
   TestPlays();
   TestPanelChip();
+  TestFaceoff();
   TestHidden();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
