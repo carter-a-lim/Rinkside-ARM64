@@ -15,7 +15,7 @@ index ee97cad..abd01e4 100644
    uint32_t direct_color_rt_format_ = 0;
    void* direct_color_cs_pipelines_[2] = {};
 diff --git a/src/gpu/xenos/metal/metal_render_target_cache.mm b/src/gpu/xenos/metal/metal_render_target_cache.mm
-index b74d228..a4e5fb3 100644
+index b74d228..4c82f34 100644
 --- a/src/gpu/xenos/metal/metal_render_target_cache.mm
 +++ b/src/gpu/xenos/metal/metal_render_target_cache.mm
 @@ -1107,6 +1107,12 @@ bool MetalRenderTargetCache::UpdateWithWindowOffset(bool is_rasterization_done,
@@ -31,7 +31,15 @@ index b74d228..a4e5fb3 100644
    static const bool s_rt_census = std::getenv("XE_METAL_RT_CENSUS") != nullptr;
    if (s_rt_census) {
      NoteRenderTargetCensus();
-@@ -7020,17 +7026,22 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+@@ -7011,6 +7017,7 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+                        key.GetPitchTiles(), uint32_t(key.msaa_samples),
+                        uint32_t(key.is_depth));
+   };
++  RenderTarget* derived_depth_rt = nullptr;
+   auto diag = [&](const char* reason) {
+     if (!s_diag || s_diag_logs >= 2048 ||
+         colour_msaa_samples != uint32_t(xenos::MSAASamples::k2X) ||
+@@ -7020,17 +7027,22 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
      ++s_diag_logs;
      RenderTarget* const* acc = GetLastUpdateAccumulatedRenderTargets();
      RenderTarget* const* used = GetLastUpdateUsedRenderTargets();
@@ -44,7 +52,7 @@ index b74d228..a4e5fb3 100644
          "colour(base={} rowlen={} rows={} pitch={} msaa={}) "
          "rect=({},{} {}x{}) acc_depth=[{}] acc_colour=[{}] used_depth=[{}] "
 -        "used_colour=[{}]",
-+        "used_colour=[{}] last_depth=[{}]",
++        "used_colour=[{}] last_depth=[{}] derived_depth=[{}]",
          reason, uint32_t(sample_edram_raster_enabled_),
          uint32_t(canonical_edram_ != nullptr), uint32_t(command_buffer != nullptr),
          colour_span_base, colour_row_length, colour_rows, colour_span_pitch,
@@ -52,11 +60,11 @@ index b74d228..a4e5fb3 100644
          slot_text(acc ? acc[0] : nullptr), slot_text(acc ? acc[1] : nullptr),
 -        slot_text(used ? used[0] : nullptr), slot_text(used ? used[1] : nullptr));
 +        slot_text(used ? used[0] : nullptr), slot_text(used ? used[1] : nullptr),
-+        slot_text(last_depth));
++        slot_text(last_depth), slot_text(derived_depth_rt));
    };
    if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
        !width || !height || !colour_row_length || !colour_rows ||
-@@ -7040,21 +7051,44 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+@@ -7040,21 +7052,68 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
      return false;
    }
    // The depth surface sharing the render target the colour clear just ran
@@ -91,9 +99,33 @@ index b74d228..a4e5fb3 100644
 +  };
 +  RenderTarget* depth_rt = nullptr;
 +  for (RenderTarget* candidate : candidates) {
++    if (!candidate) {
++      continue;
++    }
 +    if (usable(candidate)) {
 +      depth_rt = candidate;
 +      break;
++    }
++    // The guest's own clear draw into the shared depth runs at 1x (the MSAA
++    // clear fold rewrites RB_SURFACE_INFO to its 1x view), so the used,
++    // remembered and accumulated depth slots can name the 1x view of the
++    // surface while the half-passes draw with the MSAA-sized view of it.
++    // Derive that view's key: same base, pitch, depth flag and format, the
++    // colour clear's MSAA.
++    const RenderTargetKey key = candidate->GetKey();
++    if (key.is_depth && uint32_t(key.msaa_samples) != colour_msaa_samples &&
++        key.GetPitchTiles() == colour_span_pitch) {
++      RenderTargetKey derived = key;
++      derived.msaa_samples =
++          static_cast<xenos::MSAASamples>(colour_msaa_samples);
++      RenderTarget* derived_rt = FindCachedRenderTarget(derived.key);
++      if (!derived_depth_rt) {
++        derived_depth_rt = derived_rt;
++      }
++      if (derived_rt && derived_rt != candidate && usable(derived_rt)) {
++        depth_rt = derived_rt;
++        break;
++      }
 +    }
    }
 -  const RenderTargetKey& depth_key = accumulated[0]->GetKey();
