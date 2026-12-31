@@ -18,11 +18,19 @@
 
 #include <windows.h>
 #include <timeapi.h>
+#include <tlhelp32.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <thread>
 #include <vector>
+
+#include <rex/logging.h>
+
+#include "shared/performance/pacing_priority.h"
 
 void rex_pin_pcores_if_hybrid();
 void rex_request_timer_resolution();
@@ -36,7 +44,185 @@ bool env_disabled() {
          _stricmp(v, "false") == 0 || _stricmp(v, "no") == 0;
 }
 
+// ---- Pacing-thread priority (NHL_PRIORITY, default ON) ----
+//
+// The guest paces itself through these threads: the SDK's "GPU VSync" XThread (vblank
+// dispatch, 1 ms timer), the renderer's "GPU Commands" XThread (guest command processing and
+// the direct renderer's OnSwap; the SDK's own command thread has the same name in the
+// Standard renderer), the Vulkan submission worker ("GPU Submission") and the UI thread that
+// presents (NotePresentedSwap; WaitForPresenter blocks the command processor on it).
+//
+// At base NORMAL priority a foreground app's threads (base NORMAL + the +2 foreground boost =
+// 10) preempt them on the P-cores the process is pinned to. The 2026-12-30 log 082 showed fps
+// 72 -> 30-50, gpu_wait 10.5 -> 0 ms, idle 0.02 -> 2-4 ms, 12-19 ms/frame unaccounted in the
+// GPU Commands thread and sim ticks 31 -> 50-350 ms the moment another window took the
+// foreground, with gpu_ms and per-frame process CPU unchanged.
+//
+// All of them get THREAD_PRIORITY_HIGHEST (base 10, level with foreground work) from the
+// moment they exist. While a match is live (SITCOM 3/4/5) and the game window is not in
+// front, they go one notch higher, THREAD_PRIORITY_TIME_CRITICAL (15), and drop back to
+// HIGHEST when the game is back in front or the match is over. Only these threads are
+// touched, so other apps keep their share of the P-cores.
+//
+// The guest simulation thread (the SITCOM state machine's thread) is deliberately left at
+// its base priority: its frame poll is a spin loop, so at HIGHEST it burns 0.5 core instead
+// of 0.2 and costs ~14 fps in plain unfocused play (ARMN-321: 63.8 fps with it at HIGHEST vs
+// 77.7 at base, same hour), and at TIME_CRITICAL it starves the UI/present thread and the job
+// workers (26 fps vs 44 under the hog load).
+
+std::atomic<bool> g_match_live{false};
+std::atomic<DWORD> g_present_tid{0};
+
+bool priority_disabled() {
+  const char* v = std::getenv("NHL_PRIORITY");
+  if (!v || !*v) return false;  // unset/empty => enabled (default ON)
+  return std::strcmp(v, "0") == 0 || _stricmp(v, "off") == 0 ||
+         _stricmp(v, "false") == 0 || _stricmp(v, "no") == 0;
+}
+
+// The game window is the foreground window (any window of this process).
+bool game_in_front() {
+  const HWND fg = GetForegroundWindow();
+  if (!fg) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(fg, &pid);
+  return pid == GetCurrentProcessId();
+}
+
+const char* pacing_kind(const wchar_t* name) {
+  if (!name) return nullptr;
+  if (wcsncmp(name, L"GPU VSync", 9) == 0) return "GPU VSync";
+  if (wcsncmp(name, L"GPU Commands", 12) == 0) return "GPU Commands";
+  if (wcsncmp(name, L"GPU Submission", 14) == 0) return "GPU Submission";
+  return nullptr;
+}
+
+struct PacingThread {
+  DWORD tid = 0;
+  const char* kind = nullptr;
+  int level = 0;  // relative priority currently applied
+};
+
+void pacing_priority_watcher() {
+  const DWORD pid = GetCurrentProcessId();
+  std::vector<PacingThread> threads;
+  std::vector<DWORD> seen;
+  const int bump_level = [] {
+    const char* v = std::getenv("NHL_PRIORITY_LEVEL");
+    const int l = (v && *v) ? int(std::strtol(v, nullptr, 10)) : THREAD_PRIORITY_TIME_CRITICAL;
+    return (l >= THREAD_PRIORITY_HIGHEST && l <= THREAD_PRIORITY_TIME_CRITICAL) ? l : THREAD_PRIORITY_TIME_CRITICAL;
+  }();
+  const DWORD start = GetTickCount();
+  DWORD last_scan = 0;
+  bool named_complete = false;
+
+  auto has = [&](DWORD tid) {
+    for (const auto& t : threads) {
+      if (t.tid == tid) return true;
+    }
+    return false;
+  };
+
+  for (;;) {
+    const bool live = g_match_live.load(std::memory_order_relaxed);
+    const bool front = game_in_front();
+    const DWORD present_tid = g_present_tid.load(std::memory_order_relaxed);
+    const DWORD now = GetTickCount();
+
+    // Rescan the thread list while the named threads are still missing (first seconds), then
+    // every 2 s to pick up a restarted one. A snapshot walks every thread on the system, so
+    // it is not done per tick.
+    if (!named_complete || now - last_scan >= 2000) {
+      last_scan = now;
+      seen.clear();
+      const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+      if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te;
+        te.dwSize = sizeof(te);
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+          if (te.th32OwnerProcessID == pid) seen.push_back(te.th32ThreadID);
+        }
+        CloseHandle(snap);
+      }
+      for (size_t i = 0; i < threads.size();) {
+        bool alive = false;
+        for (DWORD tid : seen) {
+          if (tid == threads[i].tid) { alive = true; break; }
+        }
+        if (alive) ++i;
+        else threads.erase(threads.begin() + static_cast<ptrdiff_t>(i));
+      }
+      int named = 0;
+      for (const auto& t : threads) {
+        if (t.kind != nullptr && t.kind[0] == 'G') ++named;
+      }
+      for (DWORD tid : seen) {
+        if (has(tid)) continue;
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        if (!h) continue;
+        PWSTR desc = nullptr;
+        if (SUCCEEDED(GetThreadDescription(h, &desc)) && desc) {
+          if (const char* k = pacing_kind(desc)) {
+            threads.push_back(PacingThread{tid, k, 0});
+            ++named;
+          }
+          LocalFree(desc);
+        }
+        CloseHandle(h);
+      }
+      named_complete = named >= 3 || (now - start) >= 20000;
+    }
+
+    // The UI/present thread is identified by itself (rex_note_present_thread), not by name.
+    if (present_tid && !has(present_tid)) {
+      const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, present_tid);
+      if (h) {
+        CloseHandle(h);
+        threads.push_back(PacingThread{present_tid, "present", 0});
+      }
+    }
+
+    for (auto& t : threads) {
+      const int want = (live && !front) ? bump_level : THREAD_PRIORITY_HIGHEST;
+      if (t.level == want) continue;
+      const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, t.tid);
+      if (!h) continue;
+      const int cur = GetThreadPriority(h);
+      if (cur == want) {
+        t.level = want;
+      } else if (SetThreadPriority(h, want)) {
+        REXLOG_INFO("[nhl-priority] {} thread {} priority {} -> {}{}", t.kind, t.tid, cur, want,
+                    (want == bump_level && bump_level != THREAD_PRIORITY_HIGHEST && live && !front)
+                        ? " (match live, game not in front)"
+                        : "");
+        t.level = want;
+      }
+      CloseHandle(h);
+    }
+    Sleep(250);
+  }
+}
+
 }  // namespace
+
+void rex_start_pacing_priority() {
+  if (priority_disabled()) {
+    REXLOG_INFO("[nhl-priority] disabled via NHL_PRIORITY");
+    return;
+  }
+  REXLOG_INFO("[nhl-priority] GPU VSync/Commands/Submission + present -> HIGHEST; TIME_CRITICAL while a match is live and the game is not in front");
+  std::thread(pacing_priority_watcher).detach();
+}
+
+void rex_note_match_live(bool live) {
+  g_match_live.store(live, std::memory_order_relaxed);
+}
+
+void rex_note_present_thread() {
+  if (g_present_tid.load(std::memory_order_relaxed) == 0) {
+    g_present_tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  }
+}
 
 void rex_pin_pcores_if_hybrid() {
   if (env_disabled()) {

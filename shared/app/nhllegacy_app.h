@@ -187,6 +187,10 @@ void rex_pin_pcores_if_hybrid();
 // shared/performance/cpu_affinity.cpp): the SDK paces with Sleep(1). NHL_TIMER_RESOLUTION=0 skips.
 void rex_request_timer_resolution();
 
+// Pacing-thread priority boost (shared/performance/pacing_priority.h, cpu_affinity.cpp):
+// NHL_PRIORITY=0 disables.
+void rex_start_pacing_priority();
+
 #ifdef NHL_HAVE_VULKAN_BACKEND
 // Lockstep netplay (online/client/netplay/netplay.cpp). Env-gated (NHL_NETPLAY); no-op when unset.
 // Forward-declared so <winsock2.h> stays out of here.
@@ -218,6 +222,7 @@ class NhllegacyApp : public rex::ReXApp {
     // spin up. Env-gated (NHL_PIN_PCORES, default ON); no-op on AMD / non-hybrid.
     rex_pin_pcores_if_hybrid();
     rex_request_timer_resolution();
+    rex_start_pacing_priority();
 
 #ifdef NHL_HAVE_VULKAN_BACKEND
     // Open the netplay socket before the guest starts polling input.

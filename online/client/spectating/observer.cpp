@@ -36,6 +36,7 @@
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
 #include "online/client/social/voice.h"
+#include "shared/performance/pacing_priority.h"
 
 REX_EXTERN(__imp__sub_83214580);
 REX_EXTERN(__imp__sub_83147D98);
@@ -669,10 +670,12 @@ extern "C" REX_FUNC(sub_8313EA38) {
   nhl::observer::FeedMerge(ctx, base, ctx.r3.u32);
 }
 
-// SITCOM state setter (r3 new state).
+// SITCOM state setter (r3 new state). 3/4/5 = faceoff, live play, goal celebration: a match is live.
 extern "C" REX_FUNC(sub_8330C890) {
+  const uint32_t next_state = ctx.r3.u32;
+  rex_note_match_live(next_state == 3 || next_state == 4 || next_state == 5);
   if (Logs())
-    REXLOG_INFO("[observer] SITCOM {} -> {} at index {}", int32_t(REX_LOAD_U32(kSitcom)), int32_t(ctx.r3.u32),
+    REXLOG_INFO("[observer] SITCOM {} -> {} at index {}", int32_t(REX_LOAD_U32(kSitcom)), int32_t(next_state),
                 nhl::probe::StreamIndex());
   __imp__sub_8330C890(ctx, base);
 }

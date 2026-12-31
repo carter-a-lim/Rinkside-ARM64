@@ -1,5 +1,6 @@
 #include "shared/renderer/core/nhl_vk_backend.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
+#include "shared/performance/pacing_priority.h"
 #include "shared/renderer/core/frame_log.h"
 #include "shared/renderer/core/nhl_direct_backend.h"
 #include "shared/diagnostics/menu_probe.h"
@@ -314,6 +315,7 @@ PresenterWaitTrace& presenter_wait_trace() {
 }  // namespace
 
 void NotePresentedSwap(uint64_t swap) {
+  rex_note_present_thread();
   g_last_present_ns.store(SteadyNowNs(), std::memory_order_relaxed);
   if (swap > g_presented_swap.load(std::memory_order_relaxed)) {
     {
