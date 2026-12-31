@@ -1,0 +1,66 @@
+diff --git a/src/gpu/xenos/metal/metal_render_target_cache.mm b/src/gpu/xenos/metal/metal_render_target_cache.mm
+index 84b9634..e76e465 100644
+--- a/src/gpu/xenos/metal/metal_render_target_cache.mm
++++ b/src/gpu/xenos/metal/metal_render_target_cache.mm
+@@ -7504,22 +7504,51 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
+   };
+   RenderTarget* render_target = nullptr;
+   RenderTarget* const* used = GetLastUpdateUsedRenderTargets();
+-  for (uint32_t slot = 1; slot <= xenos::kMaxColorRenderTargets; ++slot) {
+-    RenderTarget* candidate = used[slot];
++  auto matches = [&](const RenderTarget* candidate) {
+     if (!candidate) {
+-      continue;
++      return false;
+     }
+     const RenderTargetKey& key = candidate->GetKey();
+-    if (!key.is_depth && key.base_tiles == base_tiles &&
+-        key.GetPitchTiles() == pitch_tiles &&
+-        uint32_t(key.msaa_samples) == msaa_samples &&
+-        storage_of(uint32_t(key.GetColorFormat())) == storage_of(format) &&
+-        !IsCanonicalColorRawViewFormat(key.GetColorFormat()) &&
+-        !key.Is64bpp()) {
+-      render_target = candidate;
++    return !key.is_depth && key.base_tiles == base_tiles &&
++           key.GetPitchTiles() == pitch_tiles &&
++           uint32_t(key.msaa_samples) == msaa_samples &&
++           storage_of(uint32_t(key.GetColorFormat())) == storage_of(format) &&
++           !IsCanonicalColorRawViewFormat(key.GetColorFormat()) &&
++           !key.Is64bpp();
++  };
++  for (uint32_t slot = 1; slot <= xenos::kMaxColorRenderTargets; ++slot) {
++    if (matches(used[slot])) {
++      render_target = used[slot];
+       break;
+     }
+   }
++  // The last update's colour slots only name the resolve's attachment when
++  // the last draw that reached Update bound colour: the depth-only prepass
++  // before each column resolve leaves them null, so the resolve packed the
++  // attachment into canonical EDRAM first and took the canonical path. The
++  // accumulated colour slots and then the cache's own render targets name
++  // the same attachment; the per-tile authority loop below still refuses any
++  // attachment that is not the newest owner of every span tile.
++  // XE_METAL_DIRECT_RESOLVE_FALLBACK=0 keeps the used slots only.
++  static const bool s_fallback = ParseMetalEnvironmentFlag(
++      std::getenv("XE_METAL_DIRECT_RESOLVE_FALLBACK"), true);
++  if (!render_target && s_fallback) {
++    RenderTarget* const* accumulated = GetLastUpdateAccumulatedRenderTargets();
++    for (uint32_t slot = 1; slot <= xenos::kMaxColorRenderTargets; ++slot) {
++      if (matches(accumulated[slot])) {
++        render_target = accumulated[slot];
++        break;
++      }
++    }
++    if (!render_target) {
++      ForEachRenderTargetWithOwnedTiles(
++          [&](RenderTarget* candidate, uint32_t, uint32_t) {
++            if (!render_target && matches(candidate)) {
++              render_target = candidate;
++            }
++          });
++    }
++  }
+   if (!render_target ||
+       !IsCanonicalColorFormatSupported(
+           render_target->GetKey().GetColorFormat())) {

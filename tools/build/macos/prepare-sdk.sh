@@ -34,7 +34,7 @@ check_metal_stack() {
     cat "${patches[@]}" | git -C "$sdk" apply --reverse --check -
 }
 
-for patch in rexglue-metal rexglue-readonly-overlays rexglue-metal-netplay rexglue-metal-xma rexglue-metal-profile rexglue-metal-display rexglue-metal-shader-reuse rexglue-metal-warmup rexglue-metal-frames rexglue-metal-replay rexglue-metal-sync rexglue-metal-tail rexglue-metal-draw rexglue-metal-registers rexglue-metal-officials rexglue-ios rexglue-ios-m2 rexglue-ios-math rexglue-ios-gpu-setup-log rexglue-ios-pipeline-init rexglue-ios-kernel-import rexglue-ios-dxt-decode rexglue-ios-async-pipeline rexglue-metal-column-split-depth-clear rexglue-metal-encoder-timing rexglue-metal-column-clear-diag rexglue-metal-column-clear-lookup; do
+for patch in rexglue-metal rexglue-readonly-overlays rexglue-metal-netplay rexglue-metal-xma rexglue-metal-profile rexglue-metal-display rexglue-metal-shader-reuse rexglue-metal-warmup rexglue-metal-frames rexglue-metal-replay rexglue-metal-sync rexglue-metal-tail rexglue-metal-draw rexglue-metal-registers rexglue-metal-officials rexglue-ios rexglue-ios-m2 rexglue-ios-math rexglue-ios-gpu-setup-log rexglue-ios-pipeline-init rexglue-ios-kernel-import rexglue-ios-dxt-decode rexglue-ios-async-pipeline rexglue-metal-column-split-depth-clear rexglue-metal-encoder-timing rexglue-metal-column-clear-diag rexglue-metal-column-clear-lookup rexglue-metal-direct-resolve-fallback; do
     file="$PWD/tools/sdk/$patch.patch"
     if git -C "$sdk" apply --check "$file" 2>/dev/null; then
         git -C "$sdk" apply "$file"
