@@ -67,6 +67,7 @@ add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/ios/social_ios.mm
     shared/app/ios/touch_overlay.mm
     shared/app/ios/touch_pad.mm
+    shared/app/ios/imgui_probe.cpp
     shared/app/ios/install_shell.mm
     shared/app/macos/chat_account.mm
     shared/app/macos/match.cpp

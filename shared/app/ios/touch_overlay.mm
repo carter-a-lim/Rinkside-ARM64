@@ -19,6 +19,28 @@
 
 using namespace nhl::touch;
 
+namespace nhl::ios {
+namespace {
+
+OverlayTouchSink g_touch_sink = nullptr;
+// UITouch pointers the sink consumed on touchesBegan.
+std::vector<const void*> g_sink_touches;
+
+bool ForwardOverlayTouch(UIView* view, UITouch* touch, OverlayTouchPhase phase) {
+  if (!g_touch_sink || !view) return false;
+  const CGSize size = view.bounds.size;
+  if (size.width <= 0 || size.height <= 0) return false;
+  const CGPoint p = [touch locationInView:view];
+  return g_touch_sink(float(p.x / size.width), float(p.y / size.height), phase);
+}
+
+bool OverlayTouchCaptured(const void* touch) {
+  return std::find(g_sink_touches.begin(), g_sink_touches.end(), touch) != g_sink_touches.end();
+}
+
+}  // namespace
+}  // namespace nhl::ios
+
 namespace {
 
 constexpr uint32_t kOrange = 0xFF9E2C;
@@ -429,9 +451,13 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    if (nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Down)) {
+      nhl::ios::g_sink_touches.push_back((__bridge void*)t);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchDown(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -439,9 +465,14 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Move);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchMove(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -449,9 +480,15 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Up);
+      std::erase(nhl::ios::g_sink_touches, key);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchUp(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -459,9 +496,15 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Cancel);
+      std::erase(nhl::ios::g_sink_touches, key);
+      continue;
+    }
+    if (!self.recognizer) continue;
     self.recognizer->TouchCancel(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), now);
   }
@@ -730,6 +773,10 @@ void SetOverlayMenuTargets(const MenuTarget* targets, int count) {
   g_recognizer.SetMenuTargets(targets, count);
 }
 void SetOverlayStatus(const OverlayStatus& status) { g_status = status; }
+void SetOverlayTouchSink(OverlayTouchSink sink) {
+  g_touch_sink = sink;
+  g_sink_touches.clear();
+}
 
 PadOutput ReadOverlayPad(int64_t now_ms) {
   g_recognizer.Tick(now_ms);
