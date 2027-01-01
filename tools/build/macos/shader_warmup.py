@@ -3,6 +3,9 @@
 
 Run on completed, cleanly exited Mac profiles. The only shader inputs recorded
 are file ranges, vertex layouts, unused output slots and SDK content IDs.
+The one exception is shared/gpu/macos/rinkside_metal_warmup_supplemental.inc:
+guest ucode embedded by hand for a pair no Mac warmup run ever recorded
+(approved 2027-01-01), which this generator never writes.
 """
 import argparse
 from pathlib import Path
