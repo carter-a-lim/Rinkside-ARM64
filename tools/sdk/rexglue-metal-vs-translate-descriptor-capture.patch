@@ -1,0 +1,48 @@
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -10682,10 +10682,15 @@
+                                true &&
+                                true && !memexport_draw &&
+                                !use_geometry_emulation && !kDebugSolidFragment;
+-  if (!async_pipelines && !pipeline_cache_->TranslateShader(*vs_translation)) {
++  // ARMN-315: a vertex shader with no Metal function here (iOS has no runtime
++  // conversion; the precompiled store is the only source) used to return at
++  // this point, before the pipeline description below is built, so the shader
++  // capture could never record that draw's descriptor. Run on to the
++  // description, build nothing, and take the skip at the pipeline.
++  const bool vs_untranslated =
++      !async_pipelines && !pipeline_cache_->TranslateShader(*vs_translation);
++  if (vs_untranslated) {
+     pipeline_cache_->CaptureMissingShaders(vertex_shader, pixel_shader);
+-    RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
+-    return true;
+   }
+   MetalShader::MetalTranslation* ps_translation = nullptr;
+   uint64_t ps_mod_value = 0;
+@@ -11148,7 +11153,11 @@
+           regs.Get<reg::RB_COLORCONTROL>());
+   uint32_t raster_sample_count =
+       pipeline_raster_state.pipeline_key().raster_sample_count;
+-  if (memexport_draw) {
++  if (vs_untranslated) {
++    // Nothing to build without a vertex Metal function; the pipeline-null
++    // check below records the description this draw asked for.
++    pipeline = nullptr;
++  } else if (memexport_draw) {
+     // Vertex-only, rasterization disabled, zero attachments.
+     pipeline = pipeline_cache_->GetOrCreateMemexportPipelineState(vs_translation);
+   } else if (kDebugSolidFragment) {
+@@ -11268,7 +11277,11 @@
+         vs_translation, ps_translation, pixel_shader, color_pixel_formats,
+         pipeline_depth_format, raster_sample_count, blend_controls,
+         normalized_color_mask);
+-    RecordDrawSkip(MetalDrawSkipReason::kPipelineFailure, "pipeline-null");
++    if (vs_untranslated) {
++      RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
++    } else {
++      RecordDrawSkip(MetalDrawSkipReason::kPipelineFailure, "pipeline-null");
++    }
+     return true;
+   }
+ 
