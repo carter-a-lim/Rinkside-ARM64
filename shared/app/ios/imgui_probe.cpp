@@ -29,19 +29,25 @@ bool ProbeEnabled() {
   return enabled;
 }
 
-// Touch state from the UIKit overlay, applied to ImGuiIO once per frame. A down
-// stays down for one frame even when the finger lifts before the next frame, so
-// a quick tap reaches ImGui as a press followed by a release.
-struct ProbeTouch {
+// Touch input from the UIKit overlay. The sink queues one transition per touch
+// event (press, move, release); ApplyTouch writes at most one of them into
+// ImGuiIO per drawn frame, so a press and its release each get their own frame
+// however many main-loop iterations run between two presented frames, and a
+// release is never skipped by resetting MousePos early.
+struct ProbeTouchEvent {
+  enum Kind { kDown, kMove, kUp };
+  Kind kind = kDown;
   float x = 0.0f;
   float y = 0.0f;
-  bool held = false;
-  bool down_pending = false;
-  bool release_pending = false;
-  bool shown_down = false;
-  bool reset_pos = false;
 };
-ProbeTouch g_touch;
+
+constexpr int kTouchQueueSize = 16;
+ProbeTouchEvent g_queue[kTouchQueueSize];
+int g_queue_count = 0;
+float g_touch_x = 0.0f;
+float g_touch_y = 0.0f;
+bool g_touch_held = false;
+int g_applied_frame = -1;
 
 // The probe window's last drawn rectangle and the ImGui display size, both in
 // ImGui coordinates, for deciding whether a touch belongs to the window.
@@ -118,6 +124,8 @@ class RinkSideProbeDialog final : public rex::ui::DialogBase {
         REXLOG_INFO("[imgui-probe] button tapped ({} total)", taps_);
       }
       ImGui::SameLine();
+      if (ImGui::Button("Close", ImVec2(100.0f, 46.0f))) open = false;
+      ImGui::SameLine();
       ImGui::Text("taps: %d", taps_);
     }
     const ImVec2 pos = ImGui::GetWindowPos();
@@ -145,8 +153,25 @@ class RinkSideProbeDialog final : public rex::ui::DialogBase {
   int taps_ = 0;
 };
 
+void PushTouch(ProbeTouchEvent::Kind kind, float x, float y) {
+  if (kind == ProbeTouchEvent::kMove && g_queue_count > 0) {
+    ProbeTouchEvent& back = g_queue[g_queue_count - 1];
+    if (back.kind == ProbeTouchEvent::kMove) {
+      back.x = x;
+      back.y = y;
+      return;
+    }
+  }
+  if (g_queue_count == kTouchQueueSize) {
+    std::move(g_queue + 1, g_queue + g_queue_count, g_queue);
+    --g_queue_count;
+  }
+  g_queue[g_queue_count++] = {kind, x, y};
+}
+
 // The UIKit overlay's touch sink. A touch that starts inside the probe window
-// is consumed and fed to ImGuiIO; touches outside go to the gamepad recogniser.
+// is consumed and queued for ImGuiIO; touches outside go to the gamepad
+// recogniser.
 bool ProbeTouchSink(float nx, float ny, OverlayTouchPhase phase) {
   // Let the window settle first: ImGui's navigation init on a new window marks
   // its first item as just-moved-to and would misroute a click on those frames.
@@ -157,45 +182,65 @@ bool ProbeTouchSink(float nx, float ny, OverlayTouchPhase phase) {
     if (!g_have_rect || x < g_rect[0] || x > g_rect[2] || y < g_rect[1] || y > g_rect[3]) {
       return false;
     }
-    g_touch.x = x;
-    g_touch.y = y;
-    g_touch.held = true;
-    g_touch.down_pending = true;
-    g_touch.release_pending = false;
+    // A touch that starts while the last one is still down means its up never
+    // reached us: cancel it off-screen so the new press starts clean without
+    // firing a phantom click on the abandoned one.
+    if (g_touch_held) PushTouch(ProbeTouchEvent::kUp, -FLT_MAX, -FLT_MAX);
+    g_touch_x = x;
+    g_touch_y = y;
+    g_touch_held = true;
+    PushTouch(ProbeTouchEvent::kDown, x, y);
+    REXLOG_INFO("[imgui-probe] touch down at ({}, {})", static_cast<int>(x), static_cast<int>(y));
     return true;
   }
-  if (!g_touch.held) return false;
-  g_touch.x = x;
-  g_touch.y = y;
+  if (!g_touch_held) return false;
+  g_touch_x = x;
+  g_touch_y = y;
   if (phase == OverlayTouchPhase::Up || phase == OverlayTouchPhase::Cancel) {
-    g_touch.held = false;
-    g_touch.release_pending = true;
+    g_touch_held = false;
+    PushTouch(ProbeTouchEvent::kUp, x, y);
+    REXLOG_INFO("[imgui-probe] touch {} at ({}, {})",
+                phase == OverlayTouchPhase::Up ? "up" : "cancel", static_cast<int>(x),
+                static_cast<int>(y));
+  } else {
+    PushTouch(ProbeTouchEvent::kMove, x, y);
   }
   return true;
 }
 
+// Writes the next queued touch transition into ImGuiIO once the previous write
+// has been drawn (g_frames_drawn moves on in Draw), so every press and every
+// release gets at least one frame no matter how the loop lines up with the
+// presenter.
 void ApplyTouch(ImGuiIO& io) {
-  if (g_touch.down_pending) {
-    io.MousePos = ImVec2(g_touch.x, g_touch.y);
+  if (g_applied_frame == g_frames_drawn) return;
+  if (g_queue_count > 0) {
+    const ProbeTouchEvent e = g_queue[0];
+    std::move(g_queue + 1, g_queue + g_queue_count, g_queue);
+    --g_queue_count;
+    io.MousePos = ImVec2(e.x, e.y);
+    if (e.kind == ProbeTouchEvent::kDown) {
+      io.MouseDown[0] = true;
+    } else if (e.kind == ProbeTouchEvent::kUp) {
+      io.MouseDown[0] = false;
+    }
+  } else if (g_touch_held) {
+    io.MousePos = ImVec2(g_touch_x, g_touch_y);
     io.MouseDown[0] = true;
-    g_touch.down_pending = false;
-    g_touch.shown_down = true;
-  } else if (g_touch.release_pending && g_touch.shown_down) {
+  } else if (io.MouseDown[0]) {
     io.MouseDown[0] = false;
-    g_touch.release_pending = false;
-    g_touch.shown_down = false;
-    g_touch.reset_pos = true;
-  } else if (g_touch.reset_pos) {
+  } else {
     io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
-    g_touch.reset_pos = false;
-  } else if (g_touch.held) {
-    io.MousePos = ImVec2(g_touch.x, g_touch.y);
-    io.MouseDown[0] = true;
   }
+  g_applied_frame = g_frames_drawn;
 }
 
 void ClearTouch(ImGuiIO& io) {
-  g_touch = {};
+  g_queue_count = 0;
+  g_touch_held = false;
+  g_touch_x = 0.0f;
+  g_touch_y = 0.0f;
+  g_applied_frame = -1;
   g_have_rect = false;
   io.MouseDown[0] = false;
   io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
@@ -208,6 +253,8 @@ void UpdateImGuiProbe(rex::ui::IUISystem& ui) {
   const bool show = !g_dismissed && !nhl::menu_kbm::MatchKeysActive();
   if (show && !g_registered) {
     if (!g_fonts_loaded) LoadFonts(ui.GetFonts());
+    g_clear_touch = false;
+    ClearTouch(ui.GetImGuiIO());
     ui.AddDialog(std::make_unique<RinkSideProbeDialog>());
     g_registered = true;
     g_frames_drawn = 0;
