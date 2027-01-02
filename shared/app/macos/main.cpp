@@ -430,7 +430,11 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       while (run_frame()) {
         touch.Update();
 #ifdef RINKSIDE_IOS_FRONTEND
-        nhl::ios::UpdateFrontEnd(GetUI());
+        // RINKSIDE_FRONTEND=0 (diag.env) falls back to the probe/native menus.
+        if (nhl::ios::FrontEndEnabled())
+          nhl::ios::UpdateFrontEnd(GetUI());
+        else
+          nhl::ios::UpdateImGuiProbe(GetUI());
 #else
         nhl::ios::UpdateImGuiProbe(GetUI());
 #endif

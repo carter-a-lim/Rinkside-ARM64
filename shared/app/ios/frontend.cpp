@@ -385,15 +385,6 @@ void NhlEnhancementsDialog::FeedTouch(ImGuiIO& io) {
 namespace nhl::ios {
 namespace {
 
-// Off only when NHL_IOS_FRONTEND=0 (diag.env or setenv).
-bool FrontEndEnabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("NHL_IOS_FRONTEND");
-    return !(v && *v && *v == '0');
-  }();
-  return enabled;
-}
-
 // The front end's ImGui dialog over the game's menus. The UI system owns the
 // dialog and deletes it after Draw returns false (in a match).
 class FrontEndDialog final : public rex::ui::DialogBase {
@@ -421,6 +412,16 @@ class FrontEndDialog final : public rex::ui::DialogBase {
 };
 
 }  // namespace
+
+// Off only when RINKSIDE_FRONTEND=0 (diag.env or setenv); read once, after
+// PrepareInstallEnvironment has applied diag.env and before the first frame.
+bool FrontEndEnabled() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("RINKSIDE_FRONTEND");
+    return !(v && *v && *v == '0');
+  }();
+  return enabled;
+}
 
 void UpdateFrontEnd(rex::ui::IUISystem& ui) {
   if (!FrontEndEnabled() || ui.IsHeadless()) return;
