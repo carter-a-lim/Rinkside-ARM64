@@ -1,8 +1,17 @@
 // Native Metal counterpart of shared/performance/frame_pacing.cpp.
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <mach/mach.h>
+#include <mach/task.h>
+#include <mach/thread_info.h>
+#include <mach/vm_map.h>
+#include <pthread.h>
 #include <pthread/qos.h>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "generated/default/nhllegacy_init.h"
 #include <rex/hook.h>
@@ -26,6 +35,57 @@ int RenderCap() {
     return fps == -1 || (fps >= 30 && fps <= 240) ? int(fps) : 0;
   }();
   return cap;
+}
+
+uint64_t ThreadCpuUs(thread_act_t thread) {
+  thread_basic_info_data_t info{};
+  mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+  if (thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) !=
+      KERN_SUCCESS) {
+    return 0;
+  }
+  return uint64_t(info.user_time.seconds + info.system_time.seconds) * 1000000ull +
+         uint64_t(info.user_time.microseconds + info.system_time.microseconds);
+}
+
+struct ThreadCpuSample {
+  uint64_t id = 0;
+  uint64_t cpu_us = 0;
+};
+
+void LogThreadCpu(uint64_t frames, uint64_t window_us) {
+  thread_act_array_t threads = nullptr;
+  mach_msg_type_number_t count = 0;
+  if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return;
+  static std::vector<ThreadCpuSample> previous;
+  std::vector<ThreadCpuSample> current;
+  current.reserve(count);
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    const uint64_t cpu = ThreadCpuUs(threads[i]);
+    char name[64] = "?";
+    pthread_t thread = pthread_from_mach_thread_np(threads[i]);
+    if (thread) pthread_getname_np(thread, name, sizeof(name));
+    uint64_t before = 0;
+    for (const ThreadCpuSample& sample : previous) {
+      if (sample.id == uint64_t(threads[i])) {
+        before = sample.cpu_us;
+        break;
+      }
+    }
+    const uint64_t delta = cpu >= before ? cpu - before : cpu;
+    REXLOG_INFO(
+        "ThreadCpu frames={} window_ms={:.1f} name={} cpu_ms_per_frame={:.2f} cpu_pct={:.1f}",
+        frames, double(window_us) / 1000.0, std::string(name),
+        frames ? double(delta) / 1000.0 / double(frames) : 0.0,
+        window_us ? 100.0 * double(delta) / double(window_us) : 0.0);
+    current.push_back({uint64_t(threads[i]), cpu});
+  }
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads),
+               count * sizeof(thread_act_t));
+  previous = std::move(current);
 }
 }  // namespace
 
@@ -62,6 +122,25 @@ REX_HOOK_RAW(sub_827F0F38) {
   }();
   const bool trace = nhl::mac::frame_trace::Enabled();
   const auto ready = trace ? Clock::now() : Clock::time_point{};
+  static const bool thread_cpu = [] {
+    const char* value = std::getenv("RINKSIDE_THREAD_CPU");
+    return value && value[0] == '1' && !value[1];
+  }();
+  thread_local unsigned thread_cpu_frames = 0;
+  thread_local Clock::time_point thread_cpu_window{};
+  if (thread_cpu) {
+    const auto now = Clock::now();
+    if (thread_cpu_window == Clock::time_point{}) {
+      thread_cpu_window = now;
+    } else if (++thread_cpu_frames >= 128) {
+      LogThreadCpu(thread_cpu_frames,
+                   uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                now - thread_cpu_window)
+                                .count()));
+      thread_cpu_frames = 0;
+      thread_cpu_window = now;
+    }
+  }
   if (period.count()) {
     // Only the capped render thread needs precise wakeups. Raising its
     // priority without the limiter can delay other work on busy frames.
@@ -92,11 +171,15 @@ REX_HOOK_RAW(sub_827F0F38) {
     const auto us = [](auto duration) {
       return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
     };
+    thread_local uint64_t last_cpu_us = 0;
+    const uint64_t cpu_us = ThreadCpuUs(pthread_mach_thread_np(pthread_self()));
     if (last != Clock::time_point{}) {
-      REXLOG_INFO("MacFrame {} live={} prep={} limit={} swap={} total={}", frame,
+      REXLOG_INFO("MacFrame {} live={} prep={} limit={} swap={} total={} cpu={}", frame,
                   int(nhl::mac::frame_trace::live_play.load(std::memory_order_relaxed)),
-                  us(ready - last), us(begin - ready), us(end - begin), us(end - last));
+                  us(ready - last), us(begin - ready), us(end - begin), us(end - last),
+                  cpu_us >= last_cpu_us ? cpu_us - last_cpu_us : cpu_us);
     }
+    last_cpu_us = cpu_us;
     last = end;
   }
 }
