@@ -311,8 +311,9 @@ void OnMenuTrace(std::string_view text) {
   g_jerseys[team] = "artassets/jerseys/jersey_" + std::string(part) + ".big";
 }
 
-// The replacement front end and its clock overrides are Vulkan only.
-#ifndef __APPLE__
+// Boot, match-loading and jersey state from the title's asset opens: the
+// full-screen front end reads it on every platform (macOS/iOS feed it from
+// shared/app/macos/main.cpp ResourceOverlay).
 void OnAssetOpen(const char* path, size_t size) {
   const std::string_view p(path, size);
   constexpr std::string_view prefix = "fe\\ion\\artassets\\jerseys\\jersey_";
@@ -361,11 +362,15 @@ void OnAssetOpen(const char* path, size_t size) {
     return;
   if (g_boot.exchange(BootScreen::Finished) == BootScreen::Title) {
     for (int i = 0; i < 4; ++i) g_hidden[i].store(g_on_title_held[i].load(std::memory_order_relaxed));
+#ifndef __APPLE__
     nhl::fast_boot::SetTitleLoading(false);
+#endif
     REXLOG_INFO("[menu-kbm] PRESS START left");
   }
 }
 
+// The replacement front end and its clock overrides are Vulkan only.
+#ifndef __APPLE__
 // The strip as drawn: item 0 (the featured tile) above the LOBBY tile and item 1 side by side,
 // item 2 the full-height panel right of them. The game's list is a line (Down and Right are both
 // "next"), so the directions are mapped to the picture here: from item 0 Down is the LOBBY tile,

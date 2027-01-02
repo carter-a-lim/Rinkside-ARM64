@@ -37,6 +37,7 @@
 #include "shared/app/macos/keyboard.h"
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/frontend/modern_teams.h"
+#include "shared/input/menu_kbm.h"
 #include "online/client/spectating/spectate_ui.h"
 #include "online/client/spectating/spectate_ui_assets.h"
 #include "online/client/spectating/observer.h"
@@ -98,6 +99,7 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     const auto fe = guest_path.rfind("\\fe\\");
     if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
+    nhl::menu_kbm::OnAssetOpen(guest_path.c_str(), guest_path.size());
     if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
