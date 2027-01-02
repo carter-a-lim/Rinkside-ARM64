@@ -108,7 +108,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/ios-sdk
-          key: ios-sdk-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
+          key: ios-sdk-build-${{ steps.xcode.outputs.version }}-mcpu12-${{ hashFiles('tools/sdk/*.patch', 'tools/build/macos/prepare-sdk.sh') }}
       - name: Restore compiled objects (SDK)
         id: ccache-sdk
         uses: actions/cache/restore@v4
@@ -132,6 +132,8 @@ jobs:
           cmake -S "$REXSDK_DIR" -B out/ios-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+            -DCMAKE_C_FLAGS="-Xclang -fno-pch-timestamp -mcpu=apple-a12 -mtune=apple-a16" \
+            -DCMAKE_CXX_FLAGS="-Xclang -fno-pch-timestamp -mcpu=apple-a12 -mtune=apple-a16" \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DREXGLUE_USE_METAL=ON -DREXGLUE_USE_VULKAN=OFF \
             -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF

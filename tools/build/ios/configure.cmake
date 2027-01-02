@@ -15,6 +15,12 @@ set(REXGLUE_USE_VULKAN OFF)
 set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "")
 # SDL has Objective-C sources. Enable both languages before the SDK configures SDL.
 enable_language(OBJC OBJCXX)
+# Compile for the iOS 18 CPU floor (A12, ARMv8.3-A: LSE atomics, FP16) instead
+# of AppleClang's apple-a10 default for an 18.0 deployment target, and schedule
+# for the A16. The recompiled guest code emulates lwarx/stwcx. with a
+# std::atomic compare_exchange, which is one casal with LSE and an LL/SC loop
+# without.
+add_compile_options(-mcpu=apple-a12 -mtune=apple-a16)
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 if(NOT TARGET rexgpu-xenos-metal)
     message(FATAL_ERROR
