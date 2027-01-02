@@ -3,6 +3,8 @@
 // NHL Legacy imports the Xbox Live Vision camera API (XUsbcam*) from xam.xex.
 // The game is fully playable without a camera, so report "no device".
 
+#include <rex/hook.h>
+
 #include "generated/default/nhllegacy_init.h"
 
 namespace {
