@@ -112,6 +112,11 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
     nhl::online::OnAssetOpen(guest_path);
     nhl::chat::OnAssetOpen(guest_path);
     if (auto movie = nhl::spectate_ui::ServeAsset(guest_path)) return movie;
+    if (guest_path.starts_with("fe\\ion\\artassets\\teamlogos") ||
+        guest_path.starts_with("fe\\ion\\artassets\\leaguelogos") ||
+        guest_path.starts_with("fe\\ion\\artassets\\divisionlogos")) {
+      if (auto logo = nhl::branding::MenuLogo(guest_path, path)) return logo;
+    }
   }
   if (path.extension() != ".rx2") return {};
   const auto folder = path.parent_path().filename();
