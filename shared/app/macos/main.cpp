@@ -104,9 +104,9 @@ std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesyste
 #if REX_PLATFORM_IOS
   nhl::fast_boot::OnAssetOpen(guest_path);
 #endif
+  nhl::menu_kbm::OnAssetOpen(guest_path.c_str(), guest_path.size());
   if (path.extension() == ".big") {
     nhl::observer::OnAssetOpen(guest_path);
-    nhl::menu_kbm::OnAssetOpen(guest_path.c_str(), guest_path.size());
     if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
