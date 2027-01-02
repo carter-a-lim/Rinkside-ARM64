@@ -315,6 +315,7 @@ jobs:
         if: vars.MAC_INPUTS_SHA256 != ''
         env:
           RINKSIDE_IOS_BUILDER_LIB: ${{ github.workspace }}/launcher/target/aarch64-apple-ios/release/libnhl_builder.a
+          RINKSIDE_IOS_FRONTEND: "ON"
         run: bash tools/build/ios/build.sh
       - name: Validate the app bundle
         if: vars.MAC_INPUTS_SHA256 != ''
