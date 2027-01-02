@@ -45,6 +45,7 @@ cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DREXSDK_DIR="$sdk" \
   -DREXGLUE_METAL_SHADER_CONVERTER_DIR="$metal/converter" \
   -DREXGLUE_DXC_INCLUDE_DIR="$metal/dxc" \
+  -DRINKSIDE_IOS_FRONTEND="${RINKSIDE_IOS_FRONTEND:-OFF}" \
   -DRINKSIDE_IOS_BUILDER_LIB="$builder_lib"
 cmake --build "$build" --target nhllegacy --parallel "${NHL_BUILD_JOBS:-6}"
 # Prove the binary targets iOS (LC_BUILD_VERSION platform 2), not macOS.
