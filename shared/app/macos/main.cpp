@@ -36,6 +36,7 @@
 #endif
 #include "shared/app/ios/install_shell.h"
 #include "shared/app/ios/touch_pad.h"
+#include "shared/app/fast_boot.h"
 #endif
 #include "shared/app/macos/keyboard.h"
 #include "shared/frontend/favorite_schedule.h"
@@ -95,12 +96,15 @@ namespace {
 
 // Like LooseTreeDevice on Windows, redraw only the arena files the title actually opens.
 std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesystem::path& path) {
+  auto guest_path = path.string();
+  std::replace(guest_path.begin(), guest_path.end(), '/', '\\');
+  // Overlay callbacks supply the full host path. The UI uses disc-relative names.
+  const auto fe = guest_path.rfind("\\fe\\");
+  if (fe != std::string::npos) guest_path.erase(0, fe + 1);
+#if REX_PLATFORM_IOS
+  nhl::fast_boot::OnAssetOpen(guest_path);
+#endif
   if (path.extension() == ".big") {
-    auto guest_path = path.string();
-    std::replace(guest_path.begin(), guest_path.end(), '/', '\\');
-    // Overlay callbacks supply the full host path. The UI uses disc-relative names.
-    const auto fe = guest_path.rfind("\\fe\\");
-    if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
     nhl::menu_kbm::OnAssetOpen(guest_path.c_str(), guest_path.size());
     if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
@@ -325,6 +329,9 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
         return std::unexpected(rex::Error(rex::ErrorCategory::kIO, "Spectator state overlay unavailable"));
       REXLOG_INFO("[macOS] Spectator state verified");
     }
+#if REX_PLATFORM_IOS
+    nhl::fast_boot::Start();
+#endif
     return {};
   }
 
