@@ -1,0 +1,102 @@
+diff --git a/include/rex/graphics/metal/metal_command_processor.h b/include/rex/graphics/metal/metal_command_processor.h
+--- a/include/rex/graphics/metal/metal_command_processor.h
++++ b/include/rex/graphics/metal/metal_command_processor.h
+@@ -642,6 +642,12 @@
+   uint32_t bind_memo_fetch_written_ = 0;
+   // marshal_desc_indices builds each stage's indices here (vertex, pixel).
+   std::vector<uint32_t> bind_index_scratch_[2];
++  // XE_METAL_STRIP_PROBE=1 (ARMN-315, log-only): the guest scissor rectangle of
++  // every draw of the frame, to tell whether the scene is issued as two
++  // half-width strips.
++  bool strip_probe_init_ = false;
++  bool strip_probe_enabled_ = false;
++  std::unordered_map<uint64_t, uint32_t> strip_probe_rects_;
+   // Hot-path render-encoder calls (direct, or recorded and replayed on the
+   // encoder thread; XE_METAL_ENCODE_THREAD). Drained before the command
+   // processor ends or otherwise touches frame_render_encoder_ directly.
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -8101,6 +8101,23 @@
+   // attribution for the inlined body of IssueDraw that samplers cannot split.
+   static const bool s_phase_timing =
+       std::getenv("XE_METAL_DRAW_PHASE_TIMING") != nullptr;
++  // XE_METAL_STRIP_PROBE=1 (log-only, no behaviour change): tally each draw's
++  // guest scissor rectangle per stats tick, so the log shows whether the scene
++  // is issued in two half-width strips (ARMN-315 half-scene merge question).
++  if (!strip_probe_init_) {
++    strip_probe_init_ = true;
++    strip_probe_enabled_ = std::getenv("XE_METAL_STRIP_PROBE") != nullptr;
++  }
++  if (strip_probe_enabled_) {
++    ::rex::gpu::draw_state::Scissor probe_scissor;
++    ::rex::gpu::draw_state::GetScissor(*register_file_, probe_scissor, true);
++    const uint64_t rect =
++        (uint64_t(probe_scissor.offset[0] & 0xFFFF) << 48) |
++        (uint64_t(probe_scissor.offset[1] & 0xFFFF) << 32) |
++        (uint64_t(probe_scissor.extent[0] & 0xFFFF) << 16) |
++        uint64_t(probe_scissor.extent[1] & 0xFFFF);
++    ++strip_probe_rects_[rect];
++  }
+   struct PhaseTimer {
+     bool on;
+     uint64_t last;
+@@ -22295,6 +22312,58 @@
+             REXLOG_INFO("MetalCPTime: {:.2f} ms/frame in PM4 execution", per_frame_ms);
+             pm4_exec_ns_ = 0;
+           }
++      if (strip_probe_enabled_ && !strip_probe_rects_.empty()) {
++        std::vector<std::pair<uint32_t, uint64_t>> rects;
++        rects.reserve(strip_probe_rects_.size());
++        uint32_t strip_draws = 0;
++        for (const auto& entry : strip_probe_rects_) {
++          rects.emplace_back(entry.second, entry.first);
++          strip_draws += entry.second;
++        }
++        std::sort(rects.begin(), rects.end(),
++                  [](const std::pair<uint32_t, uint64_t>& a,
++                     const std::pair<uint32_t, uint64_t>& b) {
++                    return a.first > b.first;
++                  });
++        const size_t shown = std::min<size_t>(rects.size(), 8);
++        for (size_t i = 0; i < shown; ++i) {
++          const uint64_t r = rects[i].second;
++          REXLOG_INFO(
++              "MetalStripProbe swap#{}: rect {} x={} y={} w={} h={} draws={} "
++              "({:.1f}/frame) of {:.1f}/frame in {} rects",
++              count, i, (r >> 48) & 0xFFFF, (r >> 32) & 0xFFFF,
++              (r >> 16) & 0xFFFF, r & 0xFFFF, rects[i].first,
++              double(rects[i].first) / 128.0,
++              double(strip_draws) / 128.0, rects.size());
++        }
++        bool half_pair = false;
++        for (size_t i = 0; i < shown && !half_pair; ++i) {
++          const uint64_t a = rects[i].second;
++          const uint32_t ax = uint32_t((a >> 48) & 0xFFFF);
++          const uint32_t ay = uint32_t((a >> 32) & 0xFFFF);
++          const uint32_t aw = uint32_t((a >> 16) & 0xFFFF);
++          const uint32_t ah = uint32_t(a & 0xFFFF);
++          if (ax != 0 || aw < 16) {
++            continue;
++          }
++          for (size_t j = 0; j < shown; ++j) {
++            const uint64_t b = rects[j].second;
++            if (uint32_t((b >> 48) & 0xFFFF) == aw &&
++                uint32_t((b >> 32) & 0xFFFF) == ay &&
++                uint32_t((b >> 16) & 0xFFFF) == aw &&
++                uint32_t(b & 0xFFFF) == ah) {
++              half_pair = true;
++              break;
++            }
++          }
++        }
++        REXLOG_INFO(
++            "MetalStripProbe swap#{}: half-width strip pair {} ({} rects, "
++            "{:.1f} draws/frame)",
++            count, half_pair ? "YES" : "no", rects.size(),
++            double(strip_draws) / 128.0);
++        strip_probe_rects_.clear();
++      }
+       REXLOG_INFO(
+           "MetalFrameStats swap#{}: {:.1f} fps, {:.2f} commits/frame, "
+           "{:.0f} draws/frame, {:.0f} MB footprint, {:.1f} tex-uploads/frame, "
