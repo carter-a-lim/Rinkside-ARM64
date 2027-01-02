@@ -1,0 +1,50 @@
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index c642f57..0d30595 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -2713,11 +2713,22 @@ inline bool IsDrawRun(uint32_t first, uint32_t count) {
+ 
+ void MetalCommandProcessor::WriteRegistersFromMem(uint32_t start, uint32_t* words,
+                                                    uint32_t count) {
++  // Register ranges repeat the values already in the register file (a
++  // constant block re-uploaded per draw, the same indices): copy and
++  // byte-swap only from the first word that differs. XE_METAL_REG_PREFIX_SKIP=0
++  // writes every word as before.
++  static const bool s_reg_prefix_skip = [] {
++    const char* v = std::getenv("XE_METAL_REG_PREFIX_SKIP");
++    return !(v && v[0] == '0' && !v[1]);
++  }();
+   if (count && IsDrawRun(start, count)) {
+     // Preserve the order and volatile semantics of the original stores.
+     volatile uint32_t* dest = register_file_->values + start;
+     for (uint32_t i = 0; i < count; ++i) {
+-      dest[i] = rex::memory::load<rex::be_u32>(words + i);
++      const uint32_t value = rex::memory::load<rex::be_u32>(words + i);
++      if (!s_reg_prefix_skip || dest[i] != value) {
++        dest[i] = value;
++      }
+     }
+     return;
+   }
+@@ -2726,7 +2737,20 @@ void MetalCommandProcessor::WriteRegistersFromMem(uint32_t start, uint32_t* word
+   constexpr uint32_t first = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
+   constexpr uint32_t last = std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W);
+   if (count && start >= first && start <= last && count <= last - start + 1) {
+-    rex::memory::copy_and_swap(register_file_->values + start, words, count);
++    uint32_t first_changed = 0;
++    if (s_reg_prefix_skip) {
++      const volatile uint32_t* dest = register_file_->values + start;
++      while (first_changed < count &&
++             dest[first_changed] ==
++                 rex::memory::load<rex::be_u32>(words + first_changed)) {
++        ++first_changed;
++      }
++      if (first_changed == count) {
++        return;
++      }
++    }
++    rex::memory::copy_and_swap(register_file_->values + start + first_changed,
++                               words + first_changed, count - first_changed);
+     return;
+   }
+   // Fetch registers arrive in packets. Track changed six-word slots locally

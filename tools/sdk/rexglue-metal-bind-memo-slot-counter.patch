@@ -1,0 +1,77 @@
+diff --git a/include/rex/graphics/metal/metal_command_processor.h b/include/rex/graphics/metal/metal_command_processor.h
+--- a/include/rex/graphics/metal/metal_command_processor.h
++++ b/include/rex/graphics/metal/metal_command_processor.h
+@@ -638,6 +638,11 @@
+     // shaders read was rewritten, the texture cache had a pending change, or
+     // the state key differed.
+     uint64_t miss_first = 0, miss_fetch = 0, miss_cache = 0, miss_key = 0;
++    // ARMN-315 slot counter: what an incremental gather would re-resolve —
++    // the written fetch slots per fetch-written miss, which slots they are,
++    // and the bindings a missed draw resolves in full.
++    uint64_t fetch_written_slots = 0, fetch_slot_written[32] = {};
++    uint64_t bindings_resolved = 0, bindings_resolved_draws = 0;
+   } bind_memo_;
+   uint32_t bind_memo_fetch_written_ = 0;
+   // marshal_desc_indices builds each stage's indices here (vertex, pixel).
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -14136,6 +14136,13 @@
+       ++memo.miss_first;
+     } else if (bind_memo_fetch_written_ & memo.fetch_mask) {
+       ++memo.miss_fetch;
++      const uint32_t written_slots = bind_memo_fetch_written_ & memo.fetch_mask;
++      memo.fetch_written_slots += uint64_t(__builtin_popcount(written_slots));
++      for (uint32_t m = written_slots; m;) {
++        const uint32_t slot = uint32_t(__builtin_ctz(m));
++        m &= m - 1;
++        ++memo.fetch_slot_written[slot];
++      }
+     } else if (texture_cache_->HasPendingInvalidations()) {
+       ++memo.miss_cache;
+     } else {
+@@ -14162,6 +14169,14 @@
+       texture_cache_->AddActiveTexture(texture);
+     }
+   } else {
++    for (MetalShader* shader : {vertex_shader, pixel_shader}) {
++      if (shader) {
++        memo.bindings_resolved +=
++            shader->GetTextureBindingsAfterTranslation().size() +
++            shader->GetSamplerBindingsAfterTranslation().size();
++      }
++    }
++    ++memo.bindings_resolved_draws;
+     uint32_t desc_idx_bytes[2] = {};
+     marshal_stage = 0;
+     bool resolved = marshal_desc_indices(vertex_shader, &desc_idx_vertex_alloc);
+@@ -22363,8 +22378,29 @@
+                count, double(m.hits) / 128.0, double(m.misses) / 128.0,
+                m.verified, m.mismatches, m.miss_first, m.miss_fetch,
+                m.miss_cache, m.miss_key);
++        if (m.miss_fetch) {
++          REXLOG_INFO(
++              "MetalBindMemoSlots swap#{}: fetch-written misses {} ({:.1f}"
++              "/frame), written slots {:.2f}/miss, bindings re-resolved "
++              "{:.1f}/miss over {:.1f} missed draws/frame",
++              count, m.miss_fetch, double(m.miss_fetch) / 128.0,
++              double(m.fetch_written_slots) / double(m.miss_fetch),
++              m.bindings_resolved_draws
++                  ? double(m.bindings_resolved) /
++                        double(m.bindings_resolved_draws)
++                  : 0.0,
++              double(m.bindings_resolved_draws) / 128.0);
++          for (uint32_t i = 0; i < 32; ++i) {
++            if (m.fetch_slot_written[i]) {
++              REXLOG_INFO("MetalBindMemoSlots slot {}: {} fetch writes",
++                          i, m.fetch_slot_written[i]);
++              m.fetch_slot_written[i] = 0;
++            }
++          }
++        }
+         m.hits = m.misses = m.verified = m.miss_first = m.miss_fetch = 0;
+         m.miss_cache = m.miss_key = 0;
++        m.fetch_written_slots = m.bindings_resolved = m.bindings_resolved_draws = 0;
+       }
+       if (PassTimingEnabled()) {
+         REXLOG_INFO("{}", PassTimingReport(128, count));

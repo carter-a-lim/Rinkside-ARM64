@@ -26,8 +26,10 @@ struct ShaderRange {
   uint32_t first_unused, unused_count;
 };
 
-// Mirror of the SDK's 20261027 Metal pipeline description. No guest program,
-// Metal function, compiled library or device identity is stored here.
+// Mirror of the SDK's 20261027 Metal pipeline description. No Metal function,
+// compiled library or device identity is stored here. Guest ucode appears
+// only in rinkside_metal_warmup_supplemental.inc, for the cutscene pair a Mac
+// warmup run never recorded (approved 2027-01-01).
 #pragma pack(push, 1)
 struct Pipeline {
   uint64_t hash, vertex, vertex_modification, pixel, pixel_modification;
@@ -38,6 +40,7 @@ struct Pipeline {
 #pragma pack(pop)
 
 #include "metal_warmup.inc"
+#include "rinkside_metal_warmup_supplemental.inc"
 
 // The generated table is part of this build. Reject invalid indices at
 // compile time, before reading a user's game files.
@@ -109,6 +112,12 @@ void Append(uint32_t title, uint32_t version, std::vector<Record>& records,
       if (pipeline.pixel) needed.insert(pipeline.pixel);
     }
   }
+  for (const auto& pipeline : kSupplementalPipelines) {
+    if (!present.contains(pipeline.hash)) {
+      needed.insert(pipeline.vertex);
+      if (pipeline.pixel) needed.insert(pipeline.pixel);
+    }
+  }
   const std::filesystem::path root(directory);
   std::vector<uint32_t> words;
   size_t unmatched = 0;
@@ -120,8 +129,23 @@ void Append(uint32_t title, uint32_t version, std::vector<Record>& records,
     }
     load(source.stage, words.data(), uint32_t(words.size()));
   }
+  // Supplemental ucode lives in the table itself (no file to read).
+  for (const auto& shader : kSupplementalShaders) {
+    if (!needed.contains(shader.hash) || shaders.contains(shader.hash)) continue;
+    load(shader.stage, shader.words, shader.count);
+  }
   const size_t existing = records.size();
   for (const auto& pipeline : kPipelines) {
+    if (present.contains(pipeline.hash) || !shaders.contains(pipeline.vertex) ||
+        (pipeline.pixel && !shaders.contains(pipeline.pixel))) continue;
+    Record record;
+    std::memcpy(&record, &pipeline, sizeof(record));
+    if (XXH3_64bits(&record.description, sizeof(record.description)) ==
+        record.description_hash) {
+      records.push_back(record);
+    }
+  }
+  for (const auto& pipeline : kSupplementalPipelines) {
     if (present.contains(pipeline.hash) || !shaders.contains(pipeline.vertex) ||
         (pipeline.pixel && !shaders.contains(pipeline.pixel))) continue;
     Record record;

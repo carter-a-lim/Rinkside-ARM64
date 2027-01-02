@@ -116,3 +116,15 @@ MenuImage LoadMenuImage(const std::string &relative, bool playstation) {
   }
   return {};
 }
+
+bool MenuImageProvided(const std::string &relative) {
+  if (g_menu_root.empty()) return false;
+  const std::filesystem::path rel = std::filesystem::path("fe/ion") / relative;
+  if (nhl::mods::Find(RelText(rel))) return true;
+#ifdef __APPLE__
+  if (const auto* roster = std::getenv("RINKSIDE_ROSTER_ROOT"); roster && *roster &&
+      std::filesystem::is_regular_file(std::filesystem::path(roster) / rel)) return true;
+#endif
+  std::error_code ec;
+  return std::filesystem::is_regular_file(g_menu_root.parent_path() / "_mods" / rel, ec);
+}

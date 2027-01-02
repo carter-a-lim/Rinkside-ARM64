@@ -3,6 +3,8 @@
 // controller remaps and changes to the installed menu pack.
 // The render thread owns GPU objects. Decode on demand off-thread, retaining
 // a small LRU so switching uniforms never invalidates this frame's draw list.
+#include "shared/renderer/core/nhl_front_texture.h"
+
 struct FrontArt {
   struct Entry {
     std::future<branding::MenuImage> pending;
@@ -141,6 +143,27 @@ std::string KitFor(int team, const std::string& kit, double now) {
   return it != bound.end() ? it->second : current;
 }
 
+// The jersey picture to draw for `jersey` (menu_kbm::Jersey's path). Art packs often replace
+// only the full-player picture (jersey_1_...): the shirt-only picture (jersey_0_...) then still
+// resolves to the game's old _compiled file, so prefer the shirt only when it is as new as the
+// full-player picture (and the full-player picture when the shirt is the stock one).
+std::string JerseyPicture(FrontArt& art, std::string jersey) {
+  const auto at = jersey.find("jersey_");
+  if (at == std::string::npos || at + 8 >= jersey.size() ||
+      (jersey[at + 7] != '0' && jersey[at + 7] != '1')) return jersey;
+  const char style = jersey[at + 7];
+  auto other = jersey;
+  other[at + 7] = style == '1' ? '0' : '1';
+  const bool mine = branding::MenuImageProvided(jersey);
+  const bool theirs = branding::MenuImageProvided(other);
+  if (style == '1') {
+    if ((theirs || !mine) && art.get(other)) return other;
+    return jersey;
+  }
+  if (!mine && theirs && art.get(other)) return other;
+  return jersey;
+}
+
 std::string ClubLogo(int i) {
   if (unsigned(i) >= schedule::kClubs.size()) return {};
   const int id = i == 30 ? modern::kSeattle : i == 31 ? modern::kVegas : i;
@@ -210,7 +233,7 @@ struct FrontCanvas {
     if (auto* image = art.get(path)) {
       const float w = size * std::min(1.f, image->aspect) / 2;
       const float h = size * std::min(1.f, 1.f / image->aspect) / 2;
-      d->AddImage(reinterpret_cast<ImTextureID>(image->texture.get()), at(x - w, y - h), at(x + w, y + h),
+      d->AddImage(NHL_TEXREF(image->texture.get()), at(x - w, y - h), at(x + w, y + h),
                   {0, 0}, {1, 1}, IM_COL32(255, 255, 255, alpha));
     }
   }
@@ -748,7 +771,7 @@ struct FrontCanvas {
     // Adjacent panels peek into view at either end of the strip.
     if (left > 0) {
       gradient(left-309, top, 275, height, paper, paper2);
-      const auto jersey = menu_kbm::Jersey(club);
+      const auto jersey = JerseyPicture(art, menu_kbm::Jersey(club));
       picture(jersey.empty() ? logo : jersey, left-112, 340, 242, 155);
       box(left-309, 471, 275, 117, burgundy);
     }
@@ -778,7 +801,7 @@ struct FrontCanvas {
     }
     if (count == 1) picture(logo,left+135,521,112);
     if (!lobby && count < 3) {
-      const auto jersey = menu_kbm::Jersey(club);
+      const auto jersey = JerseyPicture(art, menu_kbm::Jersey(club));
       picture(jersey.empty() ? logo : jersey, left+411, 521, 122);
     }
     // Later modes come in plain white pairs, each name centered in its panel.
@@ -977,7 +1000,7 @@ bool DrawSideBoard(FrontArt& art, const FrontFields& fields, const std::string& 
     c.label(nameX, 166, 17, c.ice, side ? "HOME" : "AWAY", 203, true);
     c.label(nameX, 212, 36, c.white, teams[side], 215, true, g_menu_bold);
     c.box(nameX - 24, 250, 48, 3, c.white);
-    const auto jersey = menu_kbm::Jersey(team);
+    const auto jersey = JerseyPicture(art, menu_kbm::Jersey(team));
     c.picture(jersey.empty() ? ClubLogo(team) : jersey, side ? 720 : 560, jerseyY,
               jersey.empty() ? std::min(143.f, jerseySize) : jerseySize);
     for (int i = 0; i < 6; ++i) {
@@ -1441,15 +1464,15 @@ bool DrawPlayNowTeams(FrontArt& art, const FrontFields& fields, const std::strin
       c.raised(x, 116, 572, 482);
       c.gradient(x, 116, 572, 482, c.paper, c.paper2);
       c.panel(x, 116, 253, 482, team, side != 0);
-      auto jersey = menu_kbm::Jersey(team);
+      auto jersey = JerseyPicture(art, menu_kbm::Jersey(team));
       std::string kit = "Home";
-      if (const auto at = jersey.find("jersey_1_"); at != std::string::npos) {
-        auto shirt = jersey;
-        shirt[at + 7] = '0';
-        if (art.get(shirt)) jersey = shirt;
-        const auto dot = jersey.rfind('.'), cut = jersey.rfind('_', dot);
-        const int index = std::atoi(jersey.substr(cut + 1, dot - cut - 1).c_str());
-        kit = index == 0 ? "Home" : index == 1 ? "Away" : "Alternate " + std::to_string(index - 1);
+      {
+        const auto dot = jersey.rfind('.');
+        const auto cut = dot == std::string::npos ? std::string::npos : jersey.rfind('_', dot);
+        if (dot != std::string::npos && cut != std::string::npos && cut + 1 < dot) {
+          const int index = std::atoi(jersey.substr(cut + 1, dot - cut - 1).c_str());
+          kit = index == 0 ? "Home" : index == 1 ? "Away" : "Alternate " + std::to_string(index - 1);
+        }
       }
       c.picture(ClubLogo(team), x + 126, 300, 214);
       c.label(x + 126, 424, 20, c.ice, side ? "HOME" : "AWAY", 220, true);
@@ -1500,13 +1523,9 @@ bool DrawPlayNowTeams(FrontArt& art, const FrontFields& fields, const std::strin
             g_menu_bold);
     c.box(nameX - 24, 250, 48, 3, c.white);
     // Play Now's page loads the kit's full-player picture (jersey_1_<team>_<kit>); the game also
-    // ships the shirt alone (jersey_0_...), the picture Drop-In's Side Select shows. Draw that one.
-    auto jersey = menu_kbm::Jersey(team);
-    if (const auto at = jersey.find("jersey_1_"); at != std::string::npos) {
-      auto shirt = jersey;
-      shirt[at + 7] = '0';
-      if (art.get(shirt)) jersey = shirt;
-    }
+    // ships the shirt alone (jersey_0_...), the picture Drop-In's Side Select shows. Draw that one
+    // when it is as new as the full-player picture (JerseyPicture).
+    const auto jersey = JerseyPicture(art, menu_kbm::Jersey(team));
     c.picture(jersey.empty() ? ClubLogo(team) : jersey, side ? 720 : 560, jerseyY,
               jersey.empty() ? std::min(143.f, jerseySize) : jerseySize);
     // One unlabeled slot a side: the player stands in it on the side the controller is on.
@@ -1889,8 +1908,9 @@ bool NhlEnhancementsDialog::DrawFrontEnd(ImGuiIO& io, bool paint) {
           c.raised(x,116,572,482);
           c.gradient(x,116,572,482,c.paper,c.paper2);
           c.panel(x,116,253,482,team,side!=0);
-          const auto jersey = active && selector == "Select Jersey" ? KitFor(team, choice, now)
-                                                                     : menu_kbm::Jersey(team);
+          const auto jersey = JerseyPicture(
+              c.art, active && selector == "Select Jersey" ? KitFor(team, choice, now)
+                                                           : menu_kbm::Jersey(team));
           if (!jersey.empty()) c.picture(ClubLogo(team),x+126,300,214);
           c.label(x+126,424,20,c.ice,clubPick ? city : side ? "HOME" : "AWAY",220,true);
           c.headline(x+126,462,42,c.white,name,222);

@@ -1,0 +1,130 @@
+diff --git a/include/rex/graphics/metal/metal_render_target_cache.h b/include/rex/graphics/metal/metal_render_target_cache.h
+index 2988a0c..ee97cad 100644
+--- a/include/rex/graphics/metal/metal_render_target_cache.h
++++ b/include/rex/graphics/metal/metal_render_target_cache.h
+@@ -399,6 +399,23 @@ class MetalRenderTargetCache final : public ::rex::gpu::RenderTargetCache {
+       uint32_t source_y, uint32_t width, uint32_t height, uint32_t clear_lo,
+       uint32_t clear_hi);
+ 
++  // Column-split scene clear: the guest clears only colour between the two
++  // 720p half-passes of a shared-depth render target (clear_color=1,
++  // clear_depth=0), so the depth surface the halves share kept the first
++  // half's depth and the second half's depth tests ran against it. When the
++  // colour-only resolve clear covers the full rows of an MSAA colour surface
++  // whose accumulated depth attachment has the same pitch and MSAA layout,
++  // clear that depth surface over the matching span to the guest's
++  // RB_DEPTH_CLEAR. The canonical clear marks the depth tiles cleared, so
++  // the next pass opens its depth attachment with loadAction=Clear through
++  // TakePendingDepthClearLoad. Returns true when a depth clear was encoded.
++  bool PerformColumnSplitDepthResolveClear(
++      const void* command_buffer, uint32_t colour_span_base,
++      uint32_t colour_row_length, uint32_t colour_rows,
++      uint32_t colour_span_pitch, uint32_t colour_msaa_samples,
++      uint32_t source_x, uint32_t source_y, uint32_t width, uint32_t height,
++      uint32_t depth_clear_value);
++
+   // Resolve CLEAR: writes the guest clear value into every render target
+   // owning the span's tiles (fullscreen draw, in-shader tile-range discard).
+   // Guests set render-target base values this way — e.g. JC2's quarter-res
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index b746234..ecb3af3 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -17464,6 +17464,22 @@ bool MetalCommandProcessor::IssueCopy() {
+                          resolve_info.color_edram_info.format_is_64bpp != 0,
+                          clear_source_x, clear_source_y, clear_width,
+                          clear_height, color_clear_lo, color_clear_hi));
++      // Column-split scene clear: the guest clears only colour between the
++      // two 720p half-passes of the 640x720 2x MSAA scene target
++      // (clear_color=1, clear_depth=0), so the depth surface the halves share
++      // kept the first half's depth and the second half's depth tests ran
++      // against it. Clear the matching depth surface to RB_DEPTH_CLEAR
++      // alongside the colour clear; the next depth load takes the pending
++      // clear-load path (loadAction=Clear).
++      if (cleared && !resolve_info.IsClearingDepth() && canonical_clear &&
++          uint32_t(resolve_info.color_edram_info.msaa_samples) != 0) {
++        render_target_cache_->PerformColumnSplitDepthResolveClear(
++            frame_command_buffer_, cbase, crowlen, crows,
++            uint32_t(resolve_info.color_edram_info.pitch_tiles),
++            uint32_t(resolve_info.color_edram_info.msaa_samples),
++            clear_source_x, clear_source_y, clear_width, clear_height,
++            resolve_info.rb_depth_clear);
++      }
+       if (!cleared) {
+         if (IssueCopyCanonicalSyncLog()) {
+           REXLOG_WARN("MetalCanonicalSync colour-clear FALLBACK draw={} canonical={} "
+diff --git a/src/gpu/xenos/metal/metal_render_target_cache.mm b/src/gpu/xenos/metal/metal_render_target_cache.mm
+index a439ad8..c304b2f 100644
+--- a/src/gpu/xenos/metal/metal_render_target_cache.mm
++++ b/src/gpu/xenos/metal/metal_render_target_cache.mm
+@@ -6986,6 +6986,70 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
+   return true;
+ }
+ 
++bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
++    const void* command_buffer, uint32_t colour_span_base,
++    uint32_t colour_row_length, uint32_t colour_rows,
++    uint32_t colour_span_pitch, uint32_t colour_msaa_samples,
++    uint32_t source_x, uint32_t source_y, uint32_t width, uint32_t height,
++    uint32_t depth_clear_value) {
++  if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
++      !width || !height || !colour_row_length || !colour_rows ||
++      colour_msaa_samples == 0 ||
++      colour_msaa_samples > uint32_t(xenos::MSAASamples::k4X)) {
++    return false;
++  }
++  // The depth surface sharing the render target the colour clear just ran
++  // on: the accumulated depth attachment of the last update set (the
++  // half-passes draw colour and depth together; a depth-only prepass names
++  // the same surface, and a colour-only draw keeps the accumulated depth
++  // while its pitch and MSAA match).
++  RenderTarget* const* accumulated = GetLastUpdateAccumulatedRenderTargets();
++  if (!accumulated || !accumulated[0]) {
++    return false;
++  }
++  const RenderTargetKey& depth_key = accumulated[0]->GetKey();
++  if (!depth_key.is_depth ||
++      uint32_t(depth_key.msaa_samples) != colour_msaa_samples) {
++    return false;
++  }
++  const uint32_t depth_pitch = depth_key.GetPitchTiles();
++  uint32_t x_shift, y_shift;
++  GetMsaaShifts(colour_msaa_samples, x_shift, y_shift);
++  const uint32_t tile_width = ::rex::xenos::kEDRAMTileWidthSamples >> x_shift;
++  const uint32_t tile_height = ::rex::xenos::kEDRAMTileHeightSamples >> y_shift;
++  // Only the whole-surface column split: the colour clear covers full tile
++  // rows from the left edge, and the depth surface has the same pitch and
++  // MSAA layout, so the colour rows are the depth rows.
++  if (depth_pitch != colour_span_pitch ||
++      colour_row_length != colour_span_pitch || source_x != 0 ||
++      source_y % tile_height != 0 ||
++      width != colour_row_length * tile_width ||
++      height != colour_rows * tile_height) {
++    return false;
++  }
++  const uint32_t depth_base = depth_key.base_tiles;
++  const uint32_t depth_span_base =
++      depth_base + (source_y / tile_height) * depth_pitch;
++  if (uint64_t(depth_span_base) +
++          uint64_t(colour_rows - 1) * depth_pitch + colour_row_length >
++      ::rex::xenos::kEDRAMTileCount) {
++    return false;
++  }
++  // Never clear a depth span that aliases the colour span being cleared.
++  for (uint32_t row = 0; row < colour_rows; ++row) {
++    const uint32_t c0 = colour_span_base + row * colour_span_pitch;
++    const uint32_t d0 = depth_span_base + row * depth_pitch;
++    if (c0 < d0 + colour_row_length && d0 < c0 + colour_row_length) {
++      return false;
++    }
++  }
++  return PerformCanonicalResolveClear(
++      command_buffer, depth_span_base, colour_row_length, colour_rows,
++      depth_pitch, depth_base, depth_pitch, colour_msaa_samples,
++      /*is_depth=*/true, /*is_64bpp=*/false, source_x, source_y, width,
++      height, depth_clear_value, depth_clear_value);
++}
++
+ void MetalRenderTargetCache::PerformResolveClear(
+     const void* command_buffer, uint32_t span_base, uint32_t row_length_used,
+     uint32_t rows, uint32_t span_pitch, bool is_depth, uint32_t clear_value) {

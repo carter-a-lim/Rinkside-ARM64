@@ -45,13 +45,14 @@ inline constexpr int64_t kPulseLiftMs = 70;
 inline constexpr int64_t kPulseDiveMs = 100;
 inline constexpr int64_t kPulseMenuMs = 70;
 inline constexpr int64_t kPulseStartMs = 70;
+inline constexpr int64_t kPulseFaceoffMs = 160;
 
 inline int64_t NowMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-enum class Mode { Hidden, Gameplay, Menu, Plays };
+enum class Mode { Hidden, Gameplay, Menu, Plays, Faceoff };
 enum class Scheme { SkillStick, Nhl94 };
 enum class Side { Offense, Defense };
 
@@ -129,6 +130,10 @@ enum class Control : int {
   PlaysLeft,
   PlaysY,
   PlaysClose,
+  FaceoffPull,      // PULL: right stick back (win draw)
+  FaceoffForward,   // GO FWD: right stick forward (push puck)
+  FaceoffForehand,  // WIN FH: right stick back-left (forehand draw)
+  FaceoffBackhand,  // WIN BH: right stick back-right (backhand draw)
   Count
 };
 inline constexpr int kControlCount = int(Control::Count);
@@ -264,6 +269,9 @@ class Recognizer {
     bool sweep = false;
     float sweep_dx = 0, sweep_dy = 0;
     float stick_origin_x = 0, stick_origin_y = 0;
+    bool faceoff_hold = false;  // faceoff button: hold the right stick while pressed
+    int faceoff_dir = 0;
+    int16_t faceoff_rx = 0, faceoff_ry = 0;
   };
 
   struct Pulse {

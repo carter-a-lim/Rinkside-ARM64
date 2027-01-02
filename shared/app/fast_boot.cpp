@@ -8,7 +8,11 @@
 #include <cstdlib>
 #include <mutex>
 
+#ifdef __APPLE__
+#include <rex/chrono.h>
+#else
 #include <rex/chrono/clock.h>
+#endif
 #include <rex/logging.h>
 
 namespace nhl::fast_boot {
@@ -17,8 +21,15 @@ std::atomic<bool> g_active{false};
 bool automatic = false;
 std::mutex title_mutex;
 bool title_loading = false;
-void Speed(double speed) {
+void SetClock(double speed) {
+#ifdef __APPLE__
+  rex::Clock::SetGuestTimeScalar(speed);
+#else
   rex::chrono::Clock::set_guest_time_scalar(speed);
+#endif
+}
+void Speed(double speed) {
+  SetClock(speed);
   REXLOG_INFO("[fast-boot] guest clock x{}", speed);
 }
 }
@@ -32,7 +43,7 @@ void Start() {
   }
   const double speed = v ? std::atof(v) : 0.0;
   if (speed <= 1.0) return;
-  rex::chrono::Clock::set_guest_time_scalar(speed);
+  SetClock(speed);
   g_active = true;
   REXLOG_INFO("[fast-boot] guest clock x{} until the main menu", speed);
 }

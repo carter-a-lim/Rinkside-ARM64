@@ -1,0 +1,84 @@
+diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+index 3e47731..52bf4d1 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+@@ -31,6 +31,12 @@
+ #import <Foundation/Foundation.h>
+ #endif
+ 
++#if defined(__APPLE__)
++#include <pthread.h>
++#include <pthread/qos.h>
++#include <sys/qos.h>
++#endif
++
+ #include "xxhash.h"
+ #include "rex/cvar.h"
+ #include <rex/logging/log_category.h>
+@@ -1976,6 +1982,20 @@ void MetalPipelineCache::StopAsyncPipelineWorkers() {
+ }
+ 
+ void MetalPipelineCache::AsyncPipelineWorker() {
++#if defined(__APPLE__)
++  // ARMN-315: the workers build the pipelines the command processor waits on
++  // inside a frame. A thread created without a QoS class runs with the default
++  // class, which can land on the E-cores while the encode stream and the guest
++  // threads hold the P-cores; the user-initiated class keeps a build on a
++  // P-core. XE_IOS_QOS=0 leaves the class alone.
++  static const bool s_qos_initiated = [] {
++    const char* value = std::getenv("XE_IOS_QOS");
++    return !(value && value[0] == '0' && !value[1]);
++  }();
++  if (s_qos_initiated) {
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++  }
++#endif
+   MetalShaderBuildCensus::AsyncBuildThread() = true;
+   std::unique_ptr<::rex::gpu::DXBCShaderTranslator> translator = CreateShaderTranslator();
+   MetalShaderConverter metal_converter;
+diff --git a/src/kernel/kernel_thread.cpp b/src/kernel/kernel_thread.cpp
+index 3c80d44..474939c 100644
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -13,6 +13,7 @@
+ #include <atomic>
+ #include <bit>
+ #include <condition_variable>
++#include <cstdlib>
+ #include <cstring>
+ #include <mutex>
+ 
+@@ -44,7 +45,13 @@
+ #include "kernel/thread_registry.h"
+ #include "kernel/guest_stack.h"
+ #include "kernel/settings_access.h"
+ #include "kernel/title_state.h"
++
++#if defined(__APPLE__)
++#include <pthread.h>
++#include <pthread/qos.h>
++#include <sys/qos.h>
++#endif
+ 
+ namespace rex::kernel {
+ 
+@@ -446,6 +453,19 @@ X_STATUS KernelThread::Create() {
+     if (abandoned_.load(std::memory_order_acquire)) {
+       return;
+     }
++#if defined(__APPLE__)
++    // ARMN-315: this thread runs emulated guest code. A thread created without
++    // a QoS class is scheduled with the default class, which the 2-P-core
++    // devices are free to place on the E-cores while other work runs; the
++    // interactive class keeps it on a P-core. XE_IOS_QOS=0 leaves it alone.
++    static const bool s_qos_interactive = [] {
++      const char* value = std::getenv("XE_IOS_QOS");
++      return !(value && value[0] == '0' && !value[1]);
++    }();
++    if (s_qos_interactive) {
++      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++    }
++#endif
+     rex::InitializeSEHThread();
+     kernel::ThreadState::Bind(thread_state_.get());
+ 

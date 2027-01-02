@@ -6,6 +6,11 @@
 #include <string_view>
 #include <vector>
 namespace nhl::branding {
+#ifdef __APPLE__
+// The directory holding the numbered branding resources (10202, 10205, ...):
+// RinkSide.app/Contents/Resources/branding on macOS, RinkSide.app/branding on iOS.
+std::filesystem::path BrandingDirectory();
+#endif
 // Decode a menu movie's picture directly from the installed BIG (mods first).
 // The caller schedules this off the presentation thread.
 struct MenuImage {
@@ -14,6 +19,9 @@ struct MenuImage {
 };
 MenuImage LoadClubPortrait(int club, unsigned index);
 MenuImage LoadMenuImage(const std::string &relative, bool playstation);
+// True when `relative` (a menu picture path such as "artassets/jerseys/jersey_1_22_0.big")
+// comes from a mod folder, the online roster root or <game>/_mods rather than _compiled.
+bool MenuImageProvided(const std::string &relative);
 
 // Starts fetching the player's latest ranked game for the menu notification, so
 // PrepareAssets need not wait for the match server. Call once, early.

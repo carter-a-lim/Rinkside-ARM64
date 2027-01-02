@@ -19,6 +19,30 @@
 
 using namespace nhl::touch;
 
+namespace nhl::ios {
+namespace {
+
+OverlayTouchSink g_touch_sink = nullptr;
+// UITouch pointers the sink consumed on touchesBegan.
+std::vector<const void*> g_sink_touches;
+// The RinkSide front end covers the screen: keep taking touches, draw nothing.
+bool g_touch_only = false;
+
+bool ForwardOverlayTouch(UIView* view, UITouch* touch, OverlayTouchPhase phase) {
+  if (!g_touch_sink || !view) return false;
+  const CGSize size = view.bounds.size;
+  if (size.width <= 0 || size.height <= 0) return false;
+  const CGPoint p = [touch locationInView:view];
+  return g_touch_sink(float(p.x / size.width), float(p.y / size.height), phase);
+}
+
+bool OverlayTouchCaptured(const void* touch) {
+  return std::find(g_sink_touches.begin(), g_sink_touches.end(), touch) != g_sink_touches.end();
+}
+
+}  // namespace
+}  // namespace nhl::ios
+
 namespace {
 
 constexpr uint32_t kOrange = 0xFF9E2C;
@@ -157,6 +181,18 @@ Visual VisualFor(Control c, Scheme scheme, Side side) {
     case Control::PlaysLeft: v = {"\xE2\x97\x80", "DEF. PRESS", kDpad, 0}; break;
     case Control::PlaysY: v = {"Y", "LINES", kYellow, 0}; break;
     case Control::PlaysClose: v = {"\xC3\x97", "", kDpad, 0}; break;
+    case Control::FaceoffPull:
+      v = {"PULL", "win draw", kOrange, ArrowBit(kDirDown)};
+      break;
+    case Control::FaceoffForward:
+      v = {"GO FWD", "push puck", kBlue, ArrowBit(kDirUp)};
+      break;
+    case Control::FaceoffForehand:
+      v = {"WIN FH", "forehand draw", kGreen, ArrowBit(kDirDown) | ArrowBit(kDirLeft)};
+      break;
+    case Control::FaceoffBackhand:
+      v = {"WIN BH", "backhand draw", kYellow, ArrowBit(kDirDown) | ArrowBit(kDirRight)};
+      break;
     default: break;
   }
   return v;
@@ -297,6 +333,13 @@ void DrawOverlay(CGContextRef ctx, const UiState& ui) {
   const bool hints = ui.settings.gesture_hints;
   if (ui.mode == Mode::Hidden) return;
 
+  if (ui.mode == Mode::Faceoff) {
+    const CGRect pill = CGRectMake(L.safe_left + 14 * s, L.safe_top + 10 * s, 212 * s, 20 * s);
+    FillRoundRect(ctx, pill, 10 * s, RGB(kDark, 0.86 * opacity), RGB(kIce, 0.5 * opacity), 1.5);
+    DrawText(@"FACEOFF  \xC2\xB7  hold as the puck drops", pill, 9.5 * s, RGB(kIce, opacity),
+             UIFontWeightBold, NSTextAlignmentCenter);
+  }
+
   if (ui.mode == Mode::Plays) {
     const auto& close = L.geom[int(Control::PlaysClose)];
     const auto& left = L.geom[int(Control::PlaysLeft)];
@@ -410,9 +453,13 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    if (nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Down)) {
+      nhl::ios::g_sink_touches.push_back((__bridge void*)t);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchDown(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -420,9 +467,14 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Move);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchMove(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -430,9 +482,15 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Up);
+      std::erase(nhl::ios::g_sink_touches, key);
+      continue;
+    }
+    if (!self.recognizer) continue;
     const CGPoint p = [t locationInView:self];
     self.recognizer->TouchUp(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), p.x, p.y, now);
@@ -440,16 +498,22 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-  if (!self.recognizer) return;
   const int64_t now = NowMs();
   for (UITouch* t in touches) {
+    const void* key = (__bridge void*)t;
+    if (nhl::ios::OverlayTouchCaptured(key)) {
+      nhl::ios::ForwardOverlayTouch(self, t, nhl::ios::OverlayTouchPhase::Cancel);
+      std::erase(nhl::ios::g_sink_touches, key);
+      continue;
+    }
+    if (!self.recognizer) continue;
     self.recognizer->TouchCancel(
         static_cast<int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)t)), now);
   }
   [self setNeedsDisplay];
 }
 - (void)drawRect:(CGRect)rect {
-  if (!self.recognizer) return;
+  if (!self.recognizer || nhl::ios::g_touch_only) return;
   CGContextRef ctx = UIGraphicsGetCurrentContext();
   if (!ctx) return;
   DrawOverlay(ctx, self.recognizer->ui());
@@ -711,6 +775,11 @@ void SetOverlayMenuTargets(const MenuTarget* targets, int count) {
   g_recognizer.SetMenuTargets(targets, count);
 }
 void SetOverlayStatus(const OverlayStatus& status) { g_status = status; }
+void SetOverlayTouchSink(OverlayTouchSink sink) {
+  g_touch_sink = sink;
+  g_sink_touches.clear();
+}
+void SetOverlayTouchOnly(bool on) { g_touch_only = on; }
 
 PadOutput ReadOverlayPad(int64_t now_ms) {
   g_recognizer.Tick(now_ms);
@@ -731,8 +800,8 @@ void TickOverlay(int fps) {
     const int64_t now = NowMs();
     g_recognizer.Tick(now);
     if (g_overlay) {
-      const bool visible =
-          g_app_active && !g_panel_open && g_recognizer.ui().mode != Mode::Hidden;
+      const bool visible = g_app_active && !g_panel_open &&
+                           (g_touch_only || g_recognizer.ui().mode != Mode::Hidden);
       if (g_overlay.hidden != !visible) g_overlay.hidden = !visible;
       g_overlay.userInteractionEnabled = visible;
       if (g_overlay.drawnVersion != g_recognizer.version()) {
@@ -777,7 +846,8 @@ void SetOverlayAppActive(bool active) {
   if (active == g_app_active) return;
   g_app_active = active;
   if (!active) {
-    const bool was_gameplay = g_recognizer.ui().mode == Mode::Gameplay;
+    const Mode mode = g_recognizer.ui().mode;
+    const bool was_gameplay = mode == Mode::Gameplay || mode == Mode::Faceoff;
     g_recognizer.ReleaseAll(NowMs());
     if (was_gameplay) g_pending_pause_tap = true;
   }

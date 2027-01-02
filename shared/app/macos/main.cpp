@@ -30,12 +30,18 @@
 #if REX_PLATFORM_IOS
 #include <rex/platform.h>
 #include <rex/settings_registry.h>
+#include "shared/app/ios/imgui_probe.h"
+#ifdef RINKSIDE_IOS_FRONTEND
+#include "shared/app/ios/frontend.h"
+#endif
 #include "shared/app/ios/install_shell.h"
 #include "shared/app/ios/touch_pad.h"
+#include "shared/app/fast_boot.h"
 #endif
 #include "shared/app/macos/keyboard.h"
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/frontend/modern_teams.h"
+#include "shared/input/menu_kbm.h"
 #include "online/client/spectating/spectate_ui.h"
 #include "online/client/spectating/spectate_ui_assets.h"
 #include "online/client/spectating/observer.h"
@@ -90,18 +96,27 @@ namespace {
 
 // Like LooseTreeDevice on Windows, redraw only the arena files the title actually opens.
 std::shared_ptr<const std::vector<uint8_t>> ResourceOverlay(const std::filesystem::path& path) {
+  auto guest_path = path.string();
+  std::replace(guest_path.begin(), guest_path.end(), '/', '\\');
+  // Overlay callbacks supply the full host path. The UI uses disc-relative names.
+  const auto fe = guest_path.rfind("\\fe\\");
+  if (fe != std::string::npos) guest_path.erase(0, fe + 1);
+#if REX_PLATFORM_IOS
+  nhl::fast_boot::OnAssetOpen(guest_path);
+#endif
+  nhl::menu_kbm::OnAssetOpen(guest_path.c_str(), guest_path.size());
   if (path.extension() == ".big") {
-    auto guest_path = path.string();
-    std::replace(guest_path.begin(), guest_path.end(), '/', '\\');
-    // Overlay callbacks supply the full host path. The UI uses disc-relative names.
-    const auto fe = guest_path.rfind("\\fe\\");
-    if (fe != std::string::npos) guest_path.erase(0, fe + 1);
     nhl::observer::OnAssetOpen(guest_path);
     if (auto settings = nhl::branding::QuickSettings(guest_path, path)) return settings;
     if (auto icon = nhl::ps_buttons::Serve(guest_path, path)) return icon;
     nhl::online::OnAssetOpen(guest_path);
     nhl::chat::OnAssetOpen(guest_path);
     if (auto movie = nhl::spectate_ui::ServeAsset(guest_path)) return movie;
+    if (guest_path.starts_with("fe\\ion\\artassets\\teamlogos") ||
+        guest_path.starts_with("fe\\ion\\artassets\\leaguelogos") ||
+        guest_path.starts_with("fe\\ion\\artassets\\divisionlogos")) {
+      if (auto logo = nhl::branding::MenuLogo(guest_path, path)) return logo;
+    }
   }
   if (path.extension() != ".rx2") return {};
   const auto folder = path.parent_path().filename();
@@ -303,7 +318,7 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       rex::filesystem::MountEntry entry;
       entry.path = std::string(kCacheDevice) + "\\" + name;
       entry.source = layers.front();
-      if (name == "rendering" || name == "fe") entry.read_overlay = ResourceOverlay;
+      if (name == "rendering" || name == "fe" || name == "scrape") entry.read_overlay = ResourceOverlay;
       entry.fallbacks.assign(layers.begin() + 1, layers.end());
       if (auto mounted = files.Mount(entry); !mounted) return mounted;
     }
@@ -319,6 +334,9 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
         return std::unexpected(rex::Error(rex::ErrorCategory::kIO, "Spectator state overlay unavailable"));
       REXLOG_INFO("[macOS] Spectator state verified");
     }
+#if REX_PLATFORM_IOS
+    nhl::fast_boot::Start();
+#endif
     return {};
   }
 
@@ -423,6 +441,15 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       nhl::ios::TouchPad touch;
       while (run_frame()) {
         touch.Update();
+#ifdef RINKSIDE_IOS_FRONTEND
+        // RINKSIDE_FRONTEND=0 (diag.env) falls back to the probe/native menus.
+        if (nhl::ios::FrontEndEnabled())
+          nhl::ios::UpdateFrontEnd(GetUI());
+        else
+          nhl::ios::UpdateImGuiProbe(GetUI());
+#else
+        nhl::ios::UpdateImGuiProbe(GetUI());
+#endif
       }
 #else
       while (run_frame()) {}
@@ -480,13 +507,20 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
 #if REX_PLATFORM_IOS
 namespace {
 int RunIosTitleApp(NhlLegacyMetalApp& app, const rex::CLIArgList& args) {
-  // The game data lives in the app container: show the install screen first
-  // when it is missing, then set the Mac launcher's environment defaults and
-  // REX_* settings before the engine starts.
-  if (!nhl::ios::RunInstallShellIfNeeded()) {
-    return 0;
+  // Initialize ReXGlue/SDL first, so UIKit has an active application window.
+  // The install screen is then driven by RunFrame rather than by a nested
+  // UIKit run loop inside SDL's postFinishLaunch callback (which iOS kills
+  // with its 0x8BADF00D launch watchdog).
+  nhl::ios::PrepareInstallEnvironment();
+  if (!app.Init(args)) {
+    return app.Shutdown();
   }
-  if (app.Init(args) && app.LaunchTitle()) {
+  while (!nhl::ios::RunInstallShellIfNeeded()) {
+    if (!app.RunFrame()) {
+      return app.Shutdown();
+    }
+  }
+  if (app.LaunchTitle()) {
     app.Run();
   }
   return app.Shutdown();

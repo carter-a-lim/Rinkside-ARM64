@@ -36,6 +36,8 @@ class TouchPad {
   int64_t next_scan_ms_ = 0;
   bool capture_menu_ = false;
   bool menu_open_ = false;
+  bool faceoff_active_ = false;
+  int64_t faceoff_grace_until_ms_ = 0;
   bool scheme_skill_stick_ = true;
   nhl::touch::Scheme scheme_ = nhl::touch::Scheme::SkillStick;
   nhl::touch::Side side_ = nhl::touch::Side::Offense;

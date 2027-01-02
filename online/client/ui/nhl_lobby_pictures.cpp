@@ -17,6 +17,7 @@
 #include "shared/renderer/core/rinkside_style.h"
 #include "online/client/lobby/lobby_pictures.h"
 #include "online/client/profile/name_tags.h"
+#include "shared/renderer/core/nhl_front_texture.h"
 
 namespace nhl::ui {
 namespace {
@@ -73,7 +74,7 @@ bool DrawPicture(ImDrawList* draw, rex::ui::ImGuiDrawer* drawer, const std::stri
   rex::ui::ImmediateTexture* texture = picture ? TextureOf(drawer, *picture) : nullptr;
   if (!texture) return false;
   const float r = diameter / 2;
-  draw->AddImageRounded(reinterpret_cast<ImTextureID>(texture), ImVec2(center.x - r, center.y - r),
+  draw->AddImageRounded(NHL_TEXREF(texture), ImVec2(center.x - r, center.y - r),
                         ImVec2(center.x + r, center.y + r), ImVec2(0, 0), ImVec2(1, 1),
                         IM_COL32(255, 255, 255, int(255 * alpha)), r);
   return true;
@@ -84,7 +85,7 @@ void DrawPerson(ImDrawList* draw, rex::ui::ImGuiDrawer* drawer, const std::strin
   const float r = diameter / 2;
   const auto picture = nhl::lobby_pictures::PictureForName(name);
   if (rex::ui::ImmediateTexture* texture = picture ? TextureOf(drawer, *picture) : nullptr) {
-    draw->AddImageRounded(reinterpret_cast<ImTextureID>(texture), ImVec2(center.x - r, center.y - r),
+    draw->AddImageRounded(NHL_TEXREF(texture), ImVec2(center.x - r, center.y - r),
                           ImVec2(center.x + r, center.y + r), ImVec2(0, 0), ImVec2(1, 1),
                           IM_COL32(255, 255, 255, int(255 * alpha)), r);
     return;
@@ -198,7 +199,7 @@ void NhlLobbyPictures::OnDraw(ImGuiIO& io) {
     const ImVec2 center(origin.x + label.x * scale + r, origin.y + label.y * scale);
     rex::ui::ImmediateTexture* texture = label.picture ? TextureOf(drawer_, *label.picture) : nullptr;
     if (texture) {
-      draw->AddImageRounded(reinterpret_cast<ImTextureID>(texture), ImVec2(center.x - r, center.y - r),
+      draw->AddImageRounded(NHL_TEXREF(texture), ImVec2(center.x - r, center.y - r),
                             ImVec2(center.x + r, center.y + r), ImVec2(0, 0), ImVec2(1, 1),
                             IM_COL32(255, 255, 255, int(255 * label.alpha)), r);
     } else {

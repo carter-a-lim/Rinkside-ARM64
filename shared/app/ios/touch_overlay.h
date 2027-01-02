@@ -45,4 +45,16 @@ nhl::touch::Settings OverlaySettings();
 void SetOverlaySettings(const nhl::touch::Settings& settings);
 nhl::touch::Recognizer& OverlayRecognizer();
 
+// Optional consumer for the touch overlay's touches (the iOS ImGui dialog).
+// Coordinates are normalised 0..1 across the view. Down returns true when the
+// touch is consumed; the touch's move/up/cancel then go to the sink too and
+// never reach the gamepad recogniser.
+enum class OverlayTouchPhase { Down, Move, Up, Cancel };
+using OverlayTouchSink = bool (*)(float nx, float ny, OverlayTouchPhase phase);
+void SetOverlayTouchSink(OverlayTouchSink sink);
+
+// The RinkSide front end covers the screen: the overlay view keeps receiving
+// touches (for the sink) but draws none of its own controls.
+void SetOverlayTouchOnly(bool on);
+
 }  // namespace nhl::ios

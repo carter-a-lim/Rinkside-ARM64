@@ -1,0 +1,146 @@
+diff --git a/include/rex/graphics/metal/metal_render_target_cache.h b/include/rex/graphics/metal/metal_render_target_cache.h
+index ee97cad..abd01e4 100644
+--- a/include/rex/graphics/metal/metal_render_target_cache.h
++++ b/include/rex/graphics/metal/metal_render_target_cache.h
+@@ -1215,6 +1215,11 @@ class MetalRenderTargetCache final : public ::rex::gpu::RenderTargetCache {
+   // is open, and the 1x / multisample kernels.
+   void* direct_color_source_ = nullptr;   // MetalRenderTarget*
+   void* direct_color_texture_ = nullptr;  // id<MTLTexture>, unretained
++  // Key of the depth attachment the last update bound (depth slot of the
++  // used render targets), for the column-split resolve clear: the depth-only
++  // prepass draw before each column resolve leaves the accumulated slots
++  // unable to name the scene depth attachment.
++  uint32_t last_depth_render_target_key_ = 0;
+   bool direct_color_ms_ = false;
+   uint32_t direct_color_rt_format_ = 0;
+   void* direct_color_cs_pipelines_[2] = {};
+diff --git a/src/gpu/xenos/metal/metal_render_target_cache.mm b/src/gpu/xenos/metal/metal_render_target_cache.mm
+index b74d228..4c82f34 100644
+--- a/src/gpu/xenos/metal/metal_render_target_cache.mm
++++ b/src/gpu/xenos/metal/metal_render_target_cache.mm
+@@ -1107,6 +1107,12 @@ bool MetalRenderTargetCache::UpdateWithWindowOffset(bool is_rasterization_done,
+   if (!EnsureCurrentRenderTargetHeights() || !EnsureCurrentMsaaCompanions()) {
+     return false;
+   }
++  {
++    RenderTarget* const* update_used = GetLastUpdateUsedRenderTargets();
++    if (update_used && update_used[0] && update_used[0]->GetKey().is_depth) {
++      last_depth_render_target_key_ = update_used[0]->GetKey().key;
++    }
++  }
+   static const bool s_rt_census = std::getenv("XE_METAL_RT_CENSUS") != nullptr;
+   if (s_rt_census) {
+     NoteRenderTargetCensus();
+@@ -7011,6 +7017,7 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+                        key.GetPitchTiles(), uint32_t(key.msaa_samples),
+                        uint32_t(key.is_depth));
+   };
++  RenderTarget* derived_depth_rt = nullptr;
+   auto diag = [&](const char* reason) {
+     if (!s_diag || s_diag_logs >= 2048 ||
+         colour_msaa_samples != uint32_t(xenos::MSAASamples::k2X) ||
+@@ -7020,17 +7027,22 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+     ++s_diag_logs;
+     RenderTarget* const* acc = GetLastUpdateAccumulatedRenderTargets();
+     RenderTarget* const* used = GetLastUpdateUsedRenderTargets();
++    const RenderTarget* last_depth =
++        last_depth_render_target_key_
++            ? FindCachedRenderTarget(last_depth_render_target_key_)
++            : nullptr;
+     REXLOG_WARN(
+         "MetalColumnClearDiag {}: raster={} canonical_edram={} cb={} "
+         "colour(base={} rowlen={} rows={} pitch={} msaa={}) "
+         "rect=({},{} {}x{}) acc_depth=[{}] acc_colour=[{}] used_depth=[{}] "
+-        "used_colour=[{}]",
++        "used_colour=[{}] last_depth=[{}] derived_depth=[{}]",
+         reason, uint32_t(sample_edram_raster_enabled_),
+         uint32_t(canonical_edram_ != nullptr), uint32_t(command_buffer != nullptr),
+         colour_span_base, colour_row_length, colour_rows, colour_span_pitch,
+         colour_msaa_samples, source_x, source_y, width, height,
+         slot_text(acc ? acc[0] : nullptr), slot_text(acc ? acc[1] : nullptr),
+-        slot_text(used ? used[0] : nullptr), slot_text(used ? used[1] : nullptr));
++        slot_text(used ? used[0] : nullptr), slot_text(used ? used[1] : nullptr),
++        slot_text(last_depth), slot_text(derived_depth_rt));
+   };
+   if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
+       !width || !height || !colour_row_length || !colour_rows ||
+@@ -7040,21 +7052,68 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+     return false;
+   }
+   // The depth surface sharing the render target the colour clear just ran
+-  // on: the accumulated depth attachment of the last update set (the
+-  // half-passes draw colour and depth together; a depth-only prepass names
+-  // the same surface, and a colour-only draw keeps the accumulated depth
+-  // while its pitch and MSAA match).
++  // on: the depth attachment the last update bound (the half-passes draw
++  // colour and depth together; a depth-only prepass names the same surface,
++  // and a colour-only draw keeps the accumulated depth while its pitch and
++  // MSAA match). The accumulation slot is invalidated and zeroed by any
++  // update with no render targets or another pitch/MSAA, so the used depth
++  // slot and the last depth attachment an update bound are tried first.
++  RenderTarget* const* used = GetLastUpdateUsedRenderTargets();
+   RenderTarget* const* accumulated = GetLastUpdateAccumulatedRenderTargets();
+-  if (!accumulated || !accumulated[0]) {
+-    diag("no-accumulated-depth");
+-    return false;
++  RenderTarget* candidates[3] = {
++      used ? used[0] : nullptr,
++      last_depth_render_target_key_
++          ? FindCachedRenderTarget(last_depth_render_target_key_)
++          : nullptr,
++      accumulated ? accumulated[0] : nullptr};
++  auto usable = [&](const RenderTarget* candidate) {
++    if (!candidate) {
++      return false;
++    }
++    const RenderTargetKey key = candidate->GetKey();
++    return key.is_depth && uint32_t(key.msaa_samples) == colour_msaa_samples &&
++           key.GetPitchTiles() == colour_span_pitch;
++  };
++  RenderTarget* depth_rt = nullptr;
++  for (RenderTarget* candidate : candidates) {
++    if (!candidate) {
++      continue;
++    }
++    if (usable(candidate)) {
++      depth_rt = candidate;
++      break;
++    }
++    // The guest's own clear draw into the shared depth runs at 1x (the MSAA
++    // clear fold rewrites RB_SURFACE_INFO to its 1x view), so the used,
++    // remembered and accumulated depth slots can name the 1x view of the
++    // surface while the half-passes draw with the MSAA-sized view of it.
++    // Derive that view's key: same base, pitch, depth flag and format, the
++    // colour clear's MSAA.
++    const RenderTargetKey key = candidate->GetKey();
++    if (key.is_depth && uint32_t(key.msaa_samples) != colour_msaa_samples &&
++        key.GetPitchTiles() == colour_span_pitch) {
++      RenderTargetKey derived = key;
++      derived.msaa_samples =
++          static_cast<xenos::MSAASamples>(colour_msaa_samples);
++      RenderTarget* derived_rt = FindCachedRenderTarget(derived.key);
++      if (!derived_depth_rt) {
++        derived_depth_rt = derived_rt;
++      }
++      if (derived_rt && derived_rt != candidate && usable(derived_rt)) {
++        depth_rt = derived_rt;
++        break;
++      }
++    }
+   }
+-  const RenderTargetKey& depth_key = accumulated[0]->GetKey();
+-  if (!depth_key.is_depth ||
+-      uint32_t(depth_key.msaa_samples) != colour_msaa_samples) {
+-    diag("accumulated-not-matching-depth");
++  if (!depth_rt) {
++    bool any = false;
++    for (const RenderTarget* candidate : candidates) {
++      any = any || candidate != nullptr;
++    }
++    diag(any ? "depth-candidate-not-matching" : "no-depth-candidate");
+     return false;
+   }
++  const RenderTargetKey& depth_key = depth_rt->GetKey();
+   const uint32_t depth_pitch = depth_key.GetPitchTiles();
+   uint32_t x_shift, y_shift;
+   GetMsaaShifts(colour_msaa_samples, x_shift, y_shift);

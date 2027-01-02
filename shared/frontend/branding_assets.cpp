@@ -51,6 +51,21 @@
 #include <wrl/client.h>
 #endif
 namespace nhl::branding {
+#ifdef __APPLE__
+std::filesystem::path BrandingDirectory() {
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::vector<char> path(size);
+  if (_NSGetExecutablePath(path.data(), &size)) return {};
+  const auto exe = std::filesystem::path(path.data());
+  // iOS: RinkSide.app/nhllegacy with the artwork in RinkSide.app/branding.
+  // macOS: RinkSide.app/Contents/MacOS/nhllegacy with Contents/Resources/branding.
+  const auto flat = exe.parent_path() / "branding";
+  std::error_code ec;
+  if (std::filesystem::is_directory(flat, ec)) return flat;
+  return exe.parent_path().parent_path() / "Resources/branding";
+}
+#endif
 namespace {
 using Bytes = std::vector<uint8_t>;
 #ifndef __APPLE__
@@ -212,12 +227,9 @@ std::vector<Entry> Parse(const Bytes &input) {
 }
 Bytes Resource(unsigned id) {
 #ifdef __APPLE__
-  uint32_t size = 0;
-  _NSGetExecutablePath(nullptr, &size);
-  std::vector<char> path(size);
-  if (_NSGetExecutablePath(path.data(), &size))
+  const auto dir = BrandingDirectory();
+  if (dir.empty())
     throw std::runtime_error("Cannot locate RinkSide resources");
-  auto dir = std::filesystem::path(path.data()).parent_path().parent_path() / "Resources/branding";
   return Read(dir / std::to_string(id));
 #else
   auto module = GetModuleHandleW(nullptr);

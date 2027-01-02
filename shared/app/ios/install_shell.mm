@@ -123,6 +123,23 @@ void ApplyGameEnvironment() {
   SetEnvIfUnset("REX_UI_WINDOW_HEIGHT", "360");
   SetEnvIfUnset("REX_UI_VIDEO_MODE_WIDTH", "640");
   SetEnvIfUnset("REX_UI_VIDEO_MODE_HEIGHT", "480");
+  // Diagnostics: KEY=VALUE lines in <Profile>/diag.env override the defaults
+  // above (and any SDK switch read with getenv), so a device run can turn on
+  // timing and A/B switches without rebuilding the app.
+  NSString* diag = [profileRoot stringByAppendingPathComponent:@"diag.env"];
+  NSString* text = [NSString stringWithContentsOfFile:diag
+                                             encoding:NSUTF8StringEncoding
+                                                error:nil];
+  NSCharacterSet* ws = NSCharacterSet.whitespaceCharacterSet;
+  for (NSString* line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+    NSString* trimmed = [line stringByTrimmingCharactersInSet:ws];
+    if (trimmed.length == 0 || [trimmed hasPrefix:@"#"]) continue;
+    NSRange eq = [trimmed rangeOfString:@"="];
+    if (eq.location == NSNotFound) continue;
+    NSString* key = [[trimmed substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+    NSString* value = [[trimmed substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+    if (key.length) setenv(key.UTF8String, value.UTF8String, 1);
+  }
 }
 
 UIWindow* InstallWindow(UIViewController* root) {
@@ -138,7 +155,21 @@ UIWindow* InstallWindow(UIViewController* root) {
     [window makeKeyAndVisible];
     return window;
   }
-  return nil;
+
+  // SDL's iOS entry point uses the traditional UIApplication delegate unless
+  // the bundle declares a scene manifest. RinkSide deliberately has no scene
+  // manifest: SDL owns the Metal window and adding one would give UIKit a
+  // second lifecycle owner. In that configuration `connectedScenes` is empty,
+  // even though the application is fully active. A scene-only installer then
+  // returned nullptr and the process left the user on an opaque black SDL
+  // surface. Use the classic application window in that case.
+  UIWindow* window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  window.windowLevel = UIWindowLevelNormal + 2;
+  window.backgroundColor = Color(kDark);
+  window.rootViewController = root;
+  window.hidden = NO;
+  [window makeKeyAndVisible];
+  return window;
 }
 
 }  // namespace
@@ -422,7 +453,7 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
   if (_installing) return;
   UIDocumentPickerViewController* picker =
       [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeData, UTTypeFolder ]
-                                                                  asCopy:NO];
+                                                                  asCopy:YES];
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   [self presentViewController:picker animated:YES completion:nil];
@@ -574,43 +605,43 @@ static void BuilderProgress(int32_t kind, int32_t stage, int32_t stage_count, do
 
 namespace nhl::ios {
 
+namespace {
+
+// These are deliberately retained for the whole pre-game phase. The caller
+// polls RunInstallShellIfNeeded() once per ReXGlue frame, so it must never
+// run a nested NSRunLoop here: that keeps SDL's postFinishLaunch callback from
+// returning and iOS terminates the app with the 0x8BADF00D launch watchdog.
+UIWindow* gInstallWindow = nil;
+RSInstallViewController* gInstallController = nil;
+
+void DismissInstallShell() {
+  gInstallWindow.hidden = YES;
+  gInstallWindow = nil;
+  gInstallController = nil;
+}
+
+}  // namespace
+
+void PrepareInstallEnvironment() {
+  ApplyGameEnvironment();
+}
+
 bool RunInstallShellIfNeeded() {
   @autoreleasepool {
     if (GameInstalled()) {
+      DismissInstallShell();
       ApplyGameEnvironment();
       return true;
     }
-    NSFileManager* fm = NSFileManager.defaultManager;
-    NSString* profile = ProfileRoot();
-    if (profile) {
-      [fm createDirectoryAtPath:profile withIntermediateDirectories:YES attributes:nil error:nil];
-    }
-    RSInstallViewController* controller = [[RSInstallViewController alloc] init];
-    __block BOOL installed = NO;
-    controller.onInstalled = ^{
-      installed = YES;
-    };
-    UIWindow* window = nil;
-    for (int attempt = 0; attempt < 100 && window == nil; ++attempt) {
-      window = InstallWindow(controller);
-      if (!window) {
-        [[NSRunLoop currentRunLoop] runMode:NSRunLoopCommonModes
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+
+    if (!gInstallWindow) {
+      gInstallController = [[RSInstallViewController alloc] init];
+      gInstallWindow = InstallWindow(gInstallController);
+      if (!gInstallWindow) {
+        std::fprintf(stderr, "RinkSide: could not create the install window\n");
       }
     }
-    if (!window) {
-      std::fprintf(stderr, "RinkSide: no window scene for the install screen\n");
-      return false;
-    }
-    while (!installed) {
-      @autoreleasepool {
-        [[NSRunLoop currentRunLoop] runMode:NSRunLoopCommonModes
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-      }
-    }
-    window.hidden = YES;
-    ApplyGameEnvironment();
-    return true;
+    return false;
   }
 }
 

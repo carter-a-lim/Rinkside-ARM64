@@ -58,6 +58,7 @@ REX_HOOK_RAW(__imp__XamInputGetState) {
       if ((buttons & rex::input::X_INPUT_GAMEPAD_LEFT_THUMB) && nhl::online::LeftStickInvites())
         state->gamepad.buttons = buttons & ~rex::input::X_INPUT_GAMEPAD_LEFT_THUMB;
       nhl::konami::Sample(user, 0, state);
+      nhl::menu_kbm::TitleAnyButton(user, 0, state);
       nhl::pad_activity::Sample(user, *state);  // HUT's coins for an AFK match (online/client/hut/hut_coins.cpp)
     }
     return;

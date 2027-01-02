@@ -1,0 +1,171 @@
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+index a75b9cd..c642f57 100644
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -15806,6 +15806,18 @@ static bool IssueCopyCanonicalSyncLog() {
+       std::getenv("XE_METAL_CANONICAL_SYNC_LOG") != nullptr;
+   return s_enabled;
+ }
++// Column-split depth clear diagnostics (XE_METAL_COLUMN_CLEAR_DIAG=1, off by
++// default): reports whether the inter-half colour clear reaches the shared
++// scene depth clear, and with which operands. Only the scene column-clear
++// shape (2x MSAA, >= 90 tile rows: the 640x720 halves) is logged, up to 2048
++// lines a run, so a boot/menu clear cannot exhaust the budget before the
++// match.
++static bool ColumnClearDiagLog(uint32_t msaa_samples, uint32_t rows) {
++  static const bool s_enabled =
++      std::getenv("XE_METAL_COLUMN_CLEAR_DIAG") != nullptr;
++  static uint32_t s_logs = 0;
++  return s_enabled && msaa_samples == 1 && rows >= 90 && s_logs++ < 2048;
++}
+ 
+ bool MetalCommandProcessor::IssueCopy() {
+   // First slice of the EDRAM->guest resolve (the gameplay gray-screen blocker):
+@@ -17801,12 +17813,38 @@ bool MetalCommandProcessor::IssueCopy() {
+       // clear-load path (loadAction=Clear).
+       if (cleared && !resolve_info.IsClearingDepth() && canonical_clear &&
+           uint32_t(resolve_info.color_edram_info.msaa_samples) != 0) {
+-        render_target_cache_->PerformColumnSplitDepthResolveClear(
+-            frame_command_buffer_, cbase, crowlen, crows,
++        const bool depth_cleared =
++            render_target_cache_->PerformColumnSplitDepthResolveClear(
++                frame_command_buffer_, cbase, crowlen, crows,
++                uint32_t(resolve_info.color_edram_info.pitch_tiles),
++                uint32_t(resolve_info.color_edram_info.msaa_samples),
++                clear_source_x, clear_source_y, clear_width, clear_height,
++                resolve_info.rb_depth_clear);
++        if (ColumnClearDiagLog(
++                uint32_t(resolve_info.color_edram_info.msaa_samples),
++                crows)) {
++          REXLOG_WARN(
++              "MetalColumnClearDiag call: taken={} cleared=1 clearing_depth=0 "
++              "canonical=1 base={} rowlen={} rows={} pitch={} msaa={} "
++              "rect=({},{} {}x{}) depth_value={:08X}",
++              depth_cleared ? 1 : 0, cbase, crowlen, crows,
++              uint32_t(resolve_info.color_edram_info.pitch_tiles),
++              uint32_t(resolve_info.color_edram_info.msaa_samples),
++              clear_source_x, clear_source_y, clear_width, clear_height,
++              resolve_info.rb_depth_clear);
++        }
++      } else if (ColumnClearDiagLog(
++                     uint32_t(resolve_info.color_edram_info.msaa_samples),
++                     crows)) {
++        REXLOG_WARN(
++            "MetalColumnClearDiag call: skipped cleared={} clearing_depth={} "
++            "canonical={} base={} rowlen={} rows={} pitch={} msaa={} "
++            "rect=({},{} {}x{})",
++            cleared ? 1 : 0, resolve_info.IsClearingDepth() ? 1 : 0,
++            canonical_clear ? 1 : 0, cbase, crowlen, crows,
+             uint32_t(resolve_info.color_edram_info.pitch_tiles),
+             uint32_t(resolve_info.color_edram_info.msaa_samples),
+-            clear_source_x, clear_source_y, clear_width, clear_height,
+-            resolve_info.rb_depth_clear);
++            clear_source_x, clear_source_y, clear_width, clear_height);
+       }
+       if (!cleared) {
+         if (IssueCopyCanonicalSyncLog()) {
+diff --git a/src/gpu/xenos/metal/metal_render_target_cache.mm b/src/gpu/xenos/metal/metal_render_target_cache.mm
+index c304b2f..b74d228 100644
+--- a/src/gpu/xenos/metal/metal_render_target_cache.mm
++++ b/src/gpu/xenos/metal/metal_render_target_cache.mm
+@@ -6992,10 +6992,51 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+     uint32_t colour_span_pitch, uint32_t colour_msaa_samples,
+     uint32_t source_x, uint32_t source_y, uint32_t width, uint32_t height,
+     uint32_t depth_clear_value) {
++  // XE_METAL_COLUMN_CLEAR_DIAG=1 names the condition that keeps the shared
++  // scene depth from being cleared alongside the inter-half colour clear (off
++  // by default). Only the scene column-clear shape (2x MSAA, >= 90 tile rows:
++  // the 640x720 halves) is logged, up to 2048 lines a run, so the boot/menu
++  // clears cannot exhaust the budget; every line carries the accumulated and
++  // used depth/colour slots as they stand at the call.
++  static const bool s_diag =
++      std::getenv("XE_METAL_COLUMN_CLEAR_DIAG") != nullptr;
++  static uint32_t s_diag_logs = 0;
++  auto slot_text = [](const RenderTarget* rt) -> std::string {
++    if (!rt) {
++      return "none";
++    }
++    const RenderTargetKey key = rt->GetKey();
++    return fmt::format("key={:08X} base={} pitch={} msaa={} is_depth={}",
++                       uint32_t(key.key), uint32_t(key.base_tiles),
++                       key.GetPitchTiles(), uint32_t(key.msaa_samples),
++                       uint32_t(key.is_depth));
++  };
++  auto diag = [&](const char* reason) {
++    if (!s_diag || s_diag_logs >= 2048 ||
++        colour_msaa_samples != uint32_t(xenos::MSAASamples::k2X) ||
++        colour_rows < 90) {
++      return;
++    }
++    ++s_diag_logs;
++    RenderTarget* const* acc = GetLastUpdateAccumulatedRenderTargets();
++    RenderTarget* const* used = GetLastUpdateUsedRenderTargets();
++    REXLOG_WARN(
++        "MetalColumnClearDiag {}: raster={} canonical_edram={} cb={} "
++        "colour(base={} rowlen={} rows={} pitch={} msaa={}) "
++        "rect=({},{} {}x{}) acc_depth=[{}] acc_colour=[{}] used_depth=[{}] "
++        "used_colour=[{}]",
++        reason, uint32_t(sample_edram_raster_enabled_),
++        uint32_t(canonical_edram_ != nullptr), uint32_t(command_buffer != nullptr),
++        colour_span_base, colour_row_length, colour_rows, colour_span_pitch,
++        colour_msaa_samples, source_x, source_y, width, height,
++        slot_text(acc ? acc[0] : nullptr), slot_text(acc ? acc[1] : nullptr),
++        slot_text(used ? used[0] : nullptr), slot_text(used ? used[1] : nullptr));
++  };
+   if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
+       !width || !height || !colour_row_length || !colour_rows ||
+       colour_msaa_samples == 0 ||
+       colour_msaa_samples > uint32_t(xenos::MSAASamples::k4X)) {
++    diag("precondition");
+     return false;
+   }
+   // The depth surface sharing the render target the colour clear just ran
+@@ -7005,11 +7046,13 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+   // while its pitch and MSAA match).
+   RenderTarget* const* accumulated = GetLastUpdateAccumulatedRenderTargets();
+   if (!accumulated || !accumulated[0]) {
++    diag("no-accumulated-depth");
+     return false;
+   }
+   const RenderTargetKey& depth_key = accumulated[0]->GetKey();
+   if (!depth_key.is_depth ||
+       uint32_t(depth_key.msaa_samples) != colour_msaa_samples) {
++    diag("accumulated-not-matching-depth");
+     return false;
+   }
+   const uint32_t depth_pitch = depth_key.GetPitchTiles();
+@@ -7025,6 +7068,7 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+       source_y % tile_height != 0 ||
+       width != colour_row_length * tile_width ||
+       height != colour_rows * tile_height) {
++    diag("span-mismatch");
+     return false;
+   }
+   const uint32_t depth_base = depth_key.base_tiles;
+@@ -7033,6 +7077,7 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+   if (uint64_t(depth_span_base) +
+           uint64_t(colour_rows - 1) * depth_pitch + colour_row_length >
+       ::rex::xenos::kEDRAMTileCount) {
++    diag("span-out-of-bounds");
+     return false;
+   }
+   // Never clear a depth span that aliases the colour span being cleared.
+@@ -7040,14 +7085,17 @@ bool MetalRenderTargetCache::PerformColumnSplitDepthResolveClear(
+     const uint32_t c0 = colour_span_base + row * colour_span_pitch;
+     const uint32_t d0 = depth_span_base + row * depth_pitch;
+     if (c0 < d0 + colour_row_length && d0 < c0 + colour_row_length) {
++      diag("alias");
+       return false;
+     }
+   }
+-  return PerformCanonicalResolveClear(
++  const bool cleared = PerformCanonicalResolveClear(
+       command_buffer, depth_span_base, colour_row_length, colour_rows,
+       depth_pitch, depth_base, depth_pitch, colour_msaa_samples,
+       /*is_depth=*/true, /*is_64bpp=*/false, source_x, source_y, width,
+       height, depth_clear_value, depth_clear_value);
++  diag(cleared ? "taken" : "canonical-clear-refused");
++  return cleared;
+ }
+ 
+ void MetalRenderTargetCache::PerformResolveClear(

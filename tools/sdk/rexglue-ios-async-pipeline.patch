@@ -1,0 +1,31 @@
+diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+index ea2f96e..3e47731 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+@@ -1995,18 +1995,25 @@ void MetalPipelineCache::AsyncPipelineWorker() {
+       async_queue_.pop_front();
+     }
+     @autoreleasepool {
++      // On iOS the runtime converter is a stub that never initializes, but
++      // every shader the app can use is already translated from the
++      // precompiled store; TranslateShader returns those without touching the
++      // converter. Gating on converter_ok here left every deferred pipeline
++      // unresolved (pipeline-null) on iOS.
+       job->vertex_ok =
+-          converter_ok &&
++          (converter_ok || job->vertex->IsTranslated()) &&
+           TranslateShader(*job->vertex, *translator, metal_converter);
+       if (job->vertex_ok && job->deferred && job->pixel_used) {
+         // pixel_used is also read by the command processor. Keep the
+         // pointer immutable and fail the job if its function cannot load.
+         job->vertex_ok =
++            (converter_ok || job->pixel_used->IsTranslated()) &&
+             TranslateShader(*job->pixel_used, *translator, metal_converter);
+       }
+       if (job->vertex_ok && !job->deferred) {
+         job->pixel_used =
+             job->pixel &&
++                    (converter_ok || job->pixel->IsTranslated()) &&
+                     TranslateShader(*job->pixel, *translator, metal_converter)
+                 ? job->pixel
+                 : nullptr;

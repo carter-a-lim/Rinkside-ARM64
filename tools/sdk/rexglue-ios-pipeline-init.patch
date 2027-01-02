@@ -1,0 +1,20 @@
+diff --git a/src/gpu/xenos/metal/metal_pipeline_cache.mm b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+index 186b3e9..ea2f96e 100644
+--- a/src/gpu/xenos/metal/metal_pipeline_cache.mm
++++ b/src/gpu/xenos/metal/metal_pipeline_cache.mm
+@@ -85,6 +85,7 @@ bool MetalPipelineCache::Initialize() {
+   // schema fingerprint (3.3b) cannot drift from what is actually built here.
+   shader_translator_ = CreateShaderTranslator();
+ 
++#if !REX_PLATFORM_IOS
+   std::string error;
+   if (!dxil_converter_raw_.Initialize(&error)) {
+     REXLOG_ERROR("MetalPipelineCache: DXBC->DXIL converter init failed: {}", error);
+@@ -95,6 +96,7 @@ bool MetalPipelineCache::Initialize() {
+     REXLOG_ERROR("MetalPipelineCache: Metal Shader Converter init failed: {}", error);
+     return false;
+   }
++#endif
+ 
+   // EFFECTIVE durable-cache state, logged unconditionally so a gate can assert
+   // on it instead of trusting that a flag was applied.

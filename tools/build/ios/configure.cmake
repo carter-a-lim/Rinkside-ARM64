@@ -15,6 +15,12 @@ set(REXGLUE_USE_VULKAN OFF)
 set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "")
 # SDL has Objective-C sources. Enable both languages before the SDK configures SDL.
 enable_language(OBJC OBJCXX)
+# Compile for the iOS 18 CPU floor (A12, ARMv8.3-A: LSE atomics, FP16) instead
+# of AppleClang's apple-a10 default for an 18.0 deployment target, and schedule
+# for the A16. The recompiled guest code emulates lwarx/stwcx. with a
+# std::atomic compare_exchange, which is one casal with LSE and an LL/SC loop
+# without.
+add_compile_options(-mcpu=apple-a12 -mtune=apple-a16)
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 if(NOT TARGET rexgpu-xenos-metal)
     message(FATAL_ERROR
@@ -57,25 +63,45 @@ add_custom_command(OUTPUT "${replay_source}"
     VERBATIM)
 
 set(CMAKE_OBJCXX_STANDARD 23)
+# RinkSide full-screen front end on the SDK's ImGui overlay (shared/app/ios/frontend.cpp):
+# the PC fullscreen menu (mode select, team + side select, match loading) with touch
+# input. Off by default: the build behaves exactly as before.
+option(RINKSIDE_IOS_FRONTEND "RinkSide full-screen front end on the iOS ImGui overlay" OFF)
+set(RINKSIDE_IOS_FRONTEND_SOURCES)
+if(RINKSIDE_IOS_FRONTEND)
+    set(RINKSIDE_IOS_FRONTEND_SOURCES
+        shared/app/ios/frontend.cpp
+        shared/app/ios/frontend_bg.cpp
+        online/client/ui/nhl_lobby_pictures.cpp)
+endif()
 set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/community.mm
     shared/app/ios/social_ios.mm shared/app/ios/touch_overlay.mm shared/app/ios/touch_pad.mm
     shared/app/ios/install_shell.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(nhllegacy shared/app/macos/main.cpp
+    shared/runtime/kernel_stubs.cpp
+    shared/app/fast_boot.cpp
     shared/input/menu_kbm.cpp
     shared/app/macos/frame_pacing.cpp
     shared/app/ios/social_ios.mm
     shared/app/ios/touch_overlay.mm
     shared/app/ios/touch_pad.mm
+    shared/app/ios/imgui_probe.cpp
     shared/app/ios/install_shell.mm
     shared/app/macos/chat_account.mm
     shared/app/macos/match.cpp
     shared/app/macos/league.cpp
+    ${RINKSIDE_IOS_FRONTEND_SOURCES}
     "${goalie_source}" "${replay_source}")
 include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
 rexglue_setup_target(nhllegacy NO_COPY)
 target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash"
     launcher/builder/include)
+if(RINKSIDE_IOS_FRONTEND)
+    # iOS stand-ins for the PC SDK's rex/ui headers the front end's file set uses.
+    target_include_directories(nhllegacy PRIVATE shared/app/ios/frontend_compat)
+    target_compile_definitions(nhllegacy PRIVATE RINKSIDE_IOS_FRONTEND=1)
+endif()
 # The ISO installer is the Rust builder (launcher/builder) built for
 # aarch64-apple-ios as a static library; tools/build/ios/build.sh builds it or
 # takes the CI artifact through RINKSIDE_IOS_BUILDER_LIB.

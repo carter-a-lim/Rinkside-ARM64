@@ -899,6 +899,13 @@ roots containing `cache/shaders/shareable`.
 python3 tools/build/macos/shader_warmup.py "$GAME" "$FIRST_PROFILE" "$SECOND_PROFILE"
 ```
 
+A pair that no Mac warmup run records (the opening cutscene's vertex
+1E6883FCCDE1F688 / pixel A4A965C189287B99 was one) is embedded by hand in
+`shared/gpu/macos/rinkside_metal_warmup_supplemental.inc` with the same
+Pipeline rows; this is the only place guest shader code is committed, it
+needs approval and it applies to the iOS precompiled store, which has no
+runtime shader conversion.
+
 Only commit the generated metadata. Keep the game files, raw shader caches
 and device libraries local. Rebuild the Metal module and launch a fresh
 profile. Check `RinkSide Metal warmup` and `shader storage rebuilt` before

@@ -1,0 +1,47 @@
+diff --git a/src/gpu/xenos/metal/metal_command_processor.mm b/src/gpu/xenos/metal/metal_command_processor.mm
+--- a/src/gpu/xenos/metal/metal_command_processor.mm
++++ b/src/gpu/xenos/metal/metal_command_processor.mm
+@@ -21,6 +21,7 @@
+ #include "rex/graphics/metal/metal_fetch_constant_type.h"
+ 
+ #import <Metal/Metal.h>
++#import <Foundation/Foundation.h>
+ 
+ #include <mach/mach.h>
+ #include <objc/message.h>
+@@ -2728,5 +2729,6 @@ bool MetalCommandProcessor::SetupContext() {
+   }
+   if (!device) {
+     REXLOG_ERROR("MetalCommandProcessor: no Metal device from provider");
++    NSLog(@"RinkSide GPU setup failed: no Metal device from the provider");
+     return false;
+   }
+@@ -2761,5 +2763,6 @@ bool MetalCommandProcessor::SetupContext() {
+       device, GetXenosSettings(), draw_resolution_scale_x_, draw_resolution_scale_y_);
+   if (!pipeline_cache_->Initialize()) {
+     REXLOG_ERROR("MetalCommandProcessor: pipeline cache init failed");
++    NSLog(@"RinkSide GPU setup failed: pipeline cache initialization");
+     return false;
+   }
+@@ -2766,6 +2769,7 @@ bool MetalCommandProcessor::SetupContext() {
+       *register_file_, physical_memory_, GetXenosSettings(), *this, device,
+       draw_resolution_scale_x_, draw_resolution_scale_y_);
+   if (!render_target_cache_->Initialize()) {
+     REXLOG_ERROR("MetalCommandProcessor: render target cache init failed");
++    NSLog(@"RinkSide GPU setup failed: render-target cache initialization");
+     return false;
+   }
+@@ -2801,5 +2805,6 @@ bool MetalCommandProcessor::SetupContext() {
+   });
+   if (!shared_memory_->Initialize()) {
+     REXLOG_ERROR("MetalCommandProcessor: shared memory init failed");
++    NSLog(@"RinkSide GPU setup failed: shared-memory initialization");
+     return false;
+   }
+@@ -2970,5 +2975,6 @@ bool MetalCommandProcessor::SetupContext() {
+   }
+   if (!InitializeDrawResources(device)) {
+     REXLOG_ERROR("MetalCommandProcessor: draw resource init failed");
++    NSLog(@"RinkSide GPU setup failed: draw-resource initialization");
+     return false;
+   }

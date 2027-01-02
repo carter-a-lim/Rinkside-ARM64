@@ -311,8 +311,9 @@ void OnMenuTrace(std::string_view text) {
   g_jerseys[team] = "artassets/jerseys/jersey_" + std::string(part) + ".big";
 }
 
-// The replacement front end and its clock overrides are Vulkan only.
-#ifndef __APPLE__
+// Boot, match-loading and jersey state from the title's asset opens: the
+// full-screen front end reads it on every platform (macOS/iOS feed it from
+// shared/app/macos/main.cpp ResourceOverlay).
 void OnAssetOpen(const char* path, size_t size) {
   const std::string_view p(path, size);
   constexpr std::string_view prefix = "fe\\ion\\artassets\\jerseys\\jersey_";
@@ -538,5 +539,4 @@ void TitleAnyButton(uint32_t user, uint32_t result, rex::input::X_INPUT_STATE* s
   }
 }
 
-#endif
 }  // namespace nhl::menu_kbm

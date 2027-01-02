@@ -85,12 +85,18 @@ fn safe_name(name: &str) -> bool {
 
 /// SHA-256 of a file, streamed (the game program is 100+ MB).
 pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
     let mut file = std::fs::File::open(path)?;
+    sha256_reader(&mut file)
+}
+
+/// SHA-256 of any reader, streamed in fixed-size chunks.  Keeping this public
+/// lets the disc installer hash a file inside an image without mapping that
+/// whole image into the process address space.
+pub fn sha256_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = file.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
