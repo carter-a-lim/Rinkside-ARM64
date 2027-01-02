@@ -313,7 +313,7 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       rex::filesystem::MountEntry entry;
       entry.path = std::string(kCacheDevice) + "\\" + name;
       entry.source = layers.front();
-      if (name == "rendering" || name == "fe") entry.read_overlay = ResourceOverlay;
+      if (name == "rendering" || name == "fe" || name == "scrape") entry.read_overlay = ResourceOverlay;
       entry.fallbacks.assign(layers.begin() + 1, layers.end());
       if (auto mounted = files.Mount(entry); !mounted) return mounted;
     }
