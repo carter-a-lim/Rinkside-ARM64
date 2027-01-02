@@ -25,6 +25,8 @@ namespace {
 OverlayTouchSink g_touch_sink = nullptr;
 // UITouch pointers the sink consumed on touchesBegan.
 std::vector<const void*> g_sink_touches;
+// The RinkSide front end covers the screen: keep taking touches, draw nothing.
+bool g_touch_only = false;
 
 bool ForwardOverlayTouch(UIView* view, UITouch* touch, OverlayTouchPhase phase) {
   if (!g_touch_sink || !view) return false;
@@ -511,7 +513,7 @@ void SaveTouchSettings(const Settings& s) {
   [self setNeedsDisplay];
 }
 - (void)drawRect:(CGRect)rect {
-  if (!self.recognizer) return;
+  if (!self.recognizer || nhl::ios::g_touch_only) return;
   CGContextRef ctx = UIGraphicsGetCurrentContext();
   if (!ctx) return;
   DrawOverlay(ctx, self.recognizer->ui());
@@ -777,6 +779,7 @@ void SetOverlayTouchSink(OverlayTouchSink sink) {
   g_touch_sink = sink;
   g_sink_touches.clear();
 }
+void SetOverlayTouchOnly(bool on) { g_touch_only = on; }
 
 PadOutput ReadOverlayPad(int64_t now_ms) {
   g_recognizer.Tick(now_ms);
@@ -797,8 +800,8 @@ void TickOverlay(int fps) {
     const int64_t now = NowMs();
     g_recognizer.Tick(now);
     if (g_overlay) {
-      const bool visible =
-          g_app_active && !g_panel_open && g_recognizer.ui().mode != Mode::Hidden;
+      const bool visible = g_app_active && !g_panel_open &&
+                           (g_touch_only || g_recognizer.ui().mode != Mode::Hidden);
       if (g_overlay.hidden != !visible) g_overlay.hidden = !visible;
       g_overlay.userInteractionEnabled = visible;
       if (g_overlay.drawnVersion != g_recognizer.version()) {

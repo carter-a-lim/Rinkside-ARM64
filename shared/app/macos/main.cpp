@@ -31,6 +31,9 @@
 #include <rex/platform.h>
 #include <rex/settings_registry.h>
 #include "shared/app/ios/imgui_probe.h"
+#ifdef RINKSIDE_IOS_FRONTEND
+#include "shared/app/ios/frontend.h"
+#endif
 #include "shared/app/ios/install_shell.h"
 #include "shared/app/ios/touch_pad.h"
 #endif
@@ -426,7 +429,11 @@ class NhlLegacyMetalApp final : public rex::app::TitleApp {
       nhl::ios::TouchPad touch;
       while (run_frame()) {
         touch.Update();
+#ifdef RINKSIDE_IOS_FRONTEND
+        nhl::ios::UpdateFrontEnd(GetUI());
+#else
         nhl::ios::UpdateImGuiProbe(GetUI());
+#endif
       }
 #else
       while (run_frame()) {}

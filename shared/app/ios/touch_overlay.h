@@ -53,4 +53,8 @@ enum class OverlayTouchPhase { Down, Move, Up, Cancel };
 using OverlayTouchSink = bool (*)(float nx, float ny, OverlayTouchPhase phase);
 void SetOverlayTouchSink(OverlayTouchSink sink);
 
+// The RinkSide front end covers the screen: the overlay view keeps receiving
+// touches (for the sink) but draws none of its own controls.
+void SetOverlayTouchOnly(bool on);
+
 }  // namespace nhl::ios

@@ -3,6 +3,8 @@
 // controller remaps and changes to the installed menu pack.
 // The render thread owns GPU objects. Decode on demand off-thread, retaining
 // a small LRU so switching uniforms never invalidates this frame's draw list.
+#include "shared/renderer/core/nhl_front_texture.h"
+
 struct FrontArt {
   struct Entry {
     std::future<branding::MenuImage> pending;
@@ -231,7 +233,7 @@ struct FrontCanvas {
     if (auto* image = art.get(path)) {
       const float w = size * std::min(1.f, image->aspect) / 2;
       const float h = size * std::min(1.f, 1.f / image->aspect) / 2;
-      d->AddImage(reinterpret_cast<ImTextureID>(image->texture.get()), at(x - w, y - h), at(x + w, y + h),
+      d->AddImage(NHL_TEXREF(image->texture.get()), at(x - w, y - h), at(x + w, y + h),
                   {0, 0}, {1, 1}, IM_COL32(255, 255, 255, alpha));
     }
   }

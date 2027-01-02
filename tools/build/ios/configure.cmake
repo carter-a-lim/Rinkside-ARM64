@@ -57,6 +57,17 @@ add_custom_command(OUTPUT "${replay_source}"
     VERBATIM)
 
 set(CMAKE_OBJCXX_STANDARD 23)
+# RinkSide full-screen front end on the SDK's ImGui overlay (shared/app/ios/frontend.cpp):
+# the PC fullscreen menu (mode select, team + side select, match loading) with touch
+# input. Off by default: the build behaves exactly as before.
+option(RINKSIDE_IOS_FRONTEND "RinkSide full-screen front end on the iOS ImGui overlay" OFF)
+set(RINKSIDE_IOS_FRONTEND_SOURCES)
+if(RINKSIDE_IOS_FRONTEND)
+    set(RINKSIDE_IOS_FRONTEND_SOURCES
+        shared/app/ios/frontend.cpp
+        shared/app/ios/frontend_bg.cpp
+        online/client/ui/nhl_lobby_pictures.cpp)
+endif()
 set_source_files_properties(shared/app/macos/chat_account.mm shared/app/macos/community.mm
     shared/app/ios/social_ios.mm shared/app/ios/touch_overlay.mm shared/app/ios/touch_pad.mm
     shared/app/ios/install_shell.mm
@@ -72,11 +83,17 @@ add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/macos/chat_account.mm
     shared/app/macos/match.cpp
     shared/app/macos/league.cpp
+    ${RINKSIDE_IOS_FRONTEND_SOURCES}
     "${goalie_source}" "${replay_source}")
 include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
 rexglue_setup_target(nhllegacy NO_COPY)
 target_include_directories(nhllegacy PRIVATE shared/app/macos/compat "${REXSDK_DIR}/thirdparty/xxHash"
     launcher/builder/include)
+if(RINKSIDE_IOS_FRONTEND)
+    # iOS stand-ins for the PC SDK's rex/ui headers the front end's file set uses.
+    target_include_directories(nhllegacy PRIVATE shared/app/ios/frontend_compat)
+    target_compile_definitions(nhllegacy PRIVATE RINKSIDE_IOS_FRONTEND=1)
+endif()
 # The ISO installer is the Rust builder (launcher/builder) built for
 # aarch64-apple-ios as a static library; tools/build/ios/build.sh builds it or
 # takes the CI artifact through RINKSIDE_IOS_BUILDER_LIB.
